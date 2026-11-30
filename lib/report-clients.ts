@@ -130,7 +130,7 @@ export function buildPending(input: PendingInput): PendingClient[] {
 export async function pendingReportClients(userId: string, scope: AccountScope): Promise<PendingClient[]> {
   if (!scope.all && !scope.meta.size && !scope.google.size && !scope.tiktok.size) return [];
   const [boards, mine, alertClients] = await Promise.all([
-    prisma.dashboard.findMany({ select: { metaAccountId: true, googleCustomerId: true, sources: { where: { kind: "tiktok" }, select: { externalId: true } } } }),
+    prisma.dashboard.findMany({ where: { kind: "client" }, select: { metaAccountId: true, googleCustomerId: true, sources: { where: { kind: "tiktok" }, select: { externalId: true } } } }),
     prisma.userAdAccount.findMany({ where: { userId }, select: { platform: true, accountId: true, label: true } }),
     prisma.alertClient.findMany({ where: { gone: false }, select: { name: true, accountsJson: true } }).catch(() => []),
   ]);

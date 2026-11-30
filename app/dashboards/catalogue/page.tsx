@@ -88,7 +88,7 @@ export default function CataloguePage() {
   return (
     <div className="p-4 sm:p-6 max-w-6xl mx-auto space-y-6">
       <div className="flex flex-col gap-3">
-        <Link href="/dashboards" className="inline-flex items-center gap-1.5 text-xs text-ui-fg2 hover:text-ui-fg w-fit"><ArrowLeft className="w-3.5 h-3.5" /> Mes dashboards</Link>
+        <Link href="/dashboards/html" className="inline-flex items-center gap-1.5 text-xs text-ui-fg2 hover:text-ui-fg w-fit"><ArrowLeft className="w-3.5 h-3.5" /> Mes dashboards</Link>
         <PageHeader
           title="Métriques & dimensions"
           subtitle="Le catalogue de l'équipe : des métriques (une formule sur les champs d'une ligne) et des dimensions (un champ, un extrait ou un classement). Les dashboards les utilisent avec dash.metric, dash.dimension et dash.rollup ; le copilote IA les connaît et s'en sert quand vous les nommez."

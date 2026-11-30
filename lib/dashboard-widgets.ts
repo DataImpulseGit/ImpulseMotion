@@ -43,6 +43,7 @@ import { fmtMoney } from "@/components/portfolio/format";
 import { AB_TESTS_ADS_SHOWN, AB_TESTS_DEFAULT_MATCH, isTestRow, ratioLabel, summarizeTests, type TestAdRow } from "@/lib/ab-tests";
 import { getAccountInsightsCachedWithMeta } from "@/lib/insights";
 import { getAccountProfileSettings } from "@/lib/account-settings";
+import { templateWidgets, type DashboardKind, type DashboardTemplateId } from "@/lib/dashboard-templates";
 import { relayDirectTool } from "@/lib/relay-tool";
 import { computePacing, findBudgetForMetaAccount, pickBudget } from "@/lib/budgets";
 import { prevRange as prevRangeOf } from "@/lib/date-ranges";
@@ -1893,16 +1894,40 @@ export async function grantDashboardAccess(
   }
 }
 
+/** Layout of an existing dashboard (pages + widgets), to start a new one from it. */
+export async function readDashboardLayout(dashboardId: string): Promise<{
+  pages: Array<{ id: string; name: string; position: number; intent: string | null }>;
+  widgets: Array<{ pageId: string | null; type: string; title: string | null; width: string; position: number; config: string }>;
+} | null> {
+  const d = await prisma.dashboard.findUnique({
+    where: { id: dashboardId },
+    select: {
+      pages: { orderBy: { position: "asc" }, select: { id: true, name: true, position: true, intent: true } },
+      widgets: { orderBy: { position: "asc" }, select: { pageId: true, type: true, title: true, width: true, position: true, config: true } },
+    },
+  });
+  return d ? { pages: d.pages, widgets: d.widgets } : null;
+}
+
 /** Staff-created dashboard explicitly bound to a client login + account(s).
  *  Also grants the matching ACL rows so the client can actually see it.
  *  `tiktok`: advertisers already checked (lib/tiktok-binding.checkTikTokBinding),
- *  stored as DashboardSource rows. */
+ *  stored as DashboardSource rows.
+ *  `kind`: "consultant" = a staff member's own working dashboard (never opened to a client).
+ *  `template` picks the first widgets (lib/dashboard-templates.ts); `copyFromId`
+ *  copies the pages and widgets of another dashboard instead (the caller checked
+ *  that the creator may read it). */
 export async function createDashboardForUser(input: {
   userId: string;
   name?: string;
   metaAccountId?: string | null;
   googleCustomerId?: string | null;
   tiktok?: TikTokAdvertiser[];
+  kind?: DashboardKind;
+  template?: DashboardTemplateId;
+  copyFromId?: string | null;
+  /** Label of the ACL rows granted to the owner (the client's name); defaults to the dashboard's name. */
+  accountLabel?: string | null;
 }) {
   const metaAccountId = input.metaAccountId ? normMeta(String(input.metaAccountId)) : null;
   const googleCustomerId = input.googleCustomerId ? normGoogle(String(input.googleCustomerId)) : null;
@@ -1913,18 +1938,23 @@ export async function createDashboardForUser(input: {
   const name = (input.name ?? "").trim()
     || (!metaAccountId && !googleCustomerId ? tiktok[0].name : dashboardName(null, metaAccountId ?? googleCustomerId ?? ""));
 
+  const copied = input.copyFromId ? await readDashboardLayout(input.copyFromId) : null;
+  if (input.copyFromId && !copied) throw new Error("Dashboard à copier introuvable");
+  const platforms = { meta: !!metaAccountId, google: !!googleCustomerId, tiktok: tiktok.length > 0 };
+  const firstWidgets = copied
+    ? copied.widgets.filter((w) => w.pageId === null).map((w) => ({ type: w.type, title: w.title, width: w.width, position: w.position, config: w.config }))
+    : (templateWidgets(input.template ?? "overview", platforms, name)?.map((w, position) => ({ ...w, position }))
+        ?? defaultWidgets(platforms.meta, platforms.google, name, false, platforms.tiktok))
+        .map((w) => ({ type: w.type as string, title: w.title as string | null, width: w.width as string, position: w.position, config: JSON.stringify(w.config) }));
+
   const dashboard = await prisma.dashboard.create({
     data: {
       userId: input.userId,
       name,
+      kind: input.kind ?? "client",
       metaAccountId,
       googleCustomerId,
-      widgets: {
-        create: defaultWidgets(!!metaAccountId, !!googleCustomerId, name, false, tiktok.length > 0).map((w) => ({
-          type: w.type, title: w.title, width: w.width, position: w.position,
-          config: JSON.stringify(w.config),
-        })),
-      },
+      widgets: { create: firstWidgets },
       ...(tiktok.length ? {
         sources: {
           create: tiktok.map((a) => ({
@@ -1935,7 +1965,19 @@ export async function createDashboardForUser(input: {
       } : {}),
     },
   });
-  await grantDashboardAccess(input.userId, { ...dashboard, tiktokAdvertiserIds: tiktok.map((a) => a.id) });
+  // Copied tabs: each page with its widgets (the first page's widgets went in above).
+  for (const page of copied?.pages ?? []) {
+    await prisma.dashboardPage.create({
+      data: {
+        dashboardId: dashboard.id, name: page.name, position: page.position, intent: page.intent,
+        widgets: {
+          create: copied!.widgets.filter((w) => w.pageId === page.id)
+            .map((w) => ({ dashboardId: dashboard.id, type: w.type, title: w.title, width: w.width, position: w.position, config: w.config })),
+        },
+      },
+    });
+  }
+  await grantDashboardAccess(input.userId, { ...dashboard, name: (input.accountLabel ?? "").trim() || dashboard.name, tiktokAdvertiserIds: tiktok.map((a) => a.id) });
   return dashboard;
 }
 

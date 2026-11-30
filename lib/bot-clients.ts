@@ -261,6 +261,7 @@ export async function loadBotClientInputs(): Promise<{ clients: ClientInput[]; d
   const [clients, dashboards] = await Promise.all([
     prisma.alertClient.findMany({ where: { gone: false }, select: { id: true, name: true, dormant: true, accountsJson: true }, orderBy: { name: "asc" } }),
     prisma.dashboard.findMany({
+      where: { kind: "client" },
       orderBy: { name: "asc" },
       select: {
         id: true,

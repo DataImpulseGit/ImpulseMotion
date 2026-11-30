@@ -169,7 +169,7 @@ export default function StaffDashboardPage({ params }: { params: Promise<{ id: s
       const res = await fetch(`/api/staff-dashboards/${encodeURIComponent(id)}`, { method: "DELETE" });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(apiErrorText(body, res.status));
-      router.push("/dashboards");
+      router.push("/dashboards/html");
     } catch (e) {
       setNotice({ ok: false, text: e instanceof Error ? e.message : String(e) });
       setBusy(null);
@@ -219,7 +219,7 @@ export default function StaffDashboardPage({ params }: { params: Promise<{ id: s
   if (loadError && !dashboard) {
     return (
       <div className="p-4 sm:p-6 max-w-2xl mx-auto space-y-4">
-        <Link href="/dashboards" className="inline-flex items-center gap-1.5 text-xs text-ui-fg2 hover:text-ui-fg"><ArrowLeft className="w-3.5 h-3.5" /> Mes dashboards</Link>
+        <Link href="/dashboards/html" className="inline-flex items-center gap-1.5 text-xs text-ui-fg2 hover:text-ui-fg"><ArrowLeft className="w-3.5 h-3.5" /> Mes dashboards</Link>
         <Card padded className="border-red-900/40">
           <p className="text-sm text-red-400">
             {loadError.status === 404 ? "Ce dashboard n'existe pas, a été supprimé, ou n'est pas partagé avec vous."
@@ -241,7 +241,7 @@ export default function StaffDashboardPage({ params }: { params: Promise<{ id: s
 
   return (
     <div className={`p-4 sm:p-6 max-w-[1600px] mx-auto space-y-5 ${showCopilot ? "sm:pr-[460px]" : ""}`}>
-      <Link href="/dashboards" className="inline-flex items-center gap-1.5 text-xs text-ui-fg2 hover:text-ui-fg">
+      <Link href="/dashboards/html" className="inline-flex items-center gap-1.5 text-xs text-ui-fg2 hover:text-ui-fg">
         <ArrowLeft className="w-3.5 h-3.5" /> Mes dashboards
       </Link>
 

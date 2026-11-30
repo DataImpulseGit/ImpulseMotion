@@ -127,7 +127,7 @@ export default function NewStaffDashboardPage() {
 
   return (
     <div className="p-4 sm:p-6 max-w-4xl mx-auto space-y-5">
-      <Link href="/dashboards" className="inline-flex items-center gap-1.5 text-xs text-ui-fg2 hover:text-ui-fg">
+      <Link href="/dashboards/html" className="inline-flex items-center gap-1.5 text-xs text-ui-fg2 hover:text-ui-fg">
         <ArrowLeft className="w-3.5 h-3.5" /> Mes dashboards
       </Link>
       <PageHeader title="Nouveau dashboard" subtitle="Décrit à l'IA, à partir d'un modèle prêt à l'emploi, ou collé depuis Claude." />

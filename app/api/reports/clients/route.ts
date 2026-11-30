@@ -7,7 +7,7 @@
  * their first report.
  */
 
-import { getAccountScope, dashboardWhere } from "@/lib/scope";
+import { getAccountScope, clientDashboardWhere } from "@/lib/scope";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireStaff } from "@/lib/auth-helpers";
@@ -21,7 +21,7 @@ export async function GET() {
 
   const scope = await getAccountScope(guard.session);
   const dashboards = await prisma.dashboard.findMany({
-    where: dashboardWhere(scope),
+    where: clientDashboardWhere(scope),
     orderBy: [{ name: "asc" }, { createdAt: "asc" }],
     select: {
       id: true, name: true, metaAccountId: true, googleCustomerId: true, reportFrequency: true, createdAt: true,

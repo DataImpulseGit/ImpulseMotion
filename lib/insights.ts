@@ -107,7 +107,7 @@ export async function getAdAccountsCached(accessToken: string): Promise<MetaAdAc
 async function accountsKnownInDb(): Promise<MetaAdAccount[]> {
   const [acl, dashboards] = await Promise.all([
     prisma.userAdAccount.findMany({ where: { platform: "meta" }, select: { accountId: true, label: true } }),
-    prisma.dashboard.findMany({ where: { metaAccountId: { not: null } }, select: { metaAccountId: true, name: true } }),
+    prisma.dashboard.findMany({ where: { kind: "client", metaAccountId: { not: null } }, select: { metaAccountId: true, name: true } }),
   ]);
   const byId = new Map<string, string>();
   for (const d of dashboards) byId.set(norm(d.metaAccountId!), d.name);

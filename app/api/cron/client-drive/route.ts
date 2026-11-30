@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
   if (process.env.CLIENT_DRIVE_CRON?.trim().toLowerCase() === "off") return NextResponse.json({ stopped: true, created: 0 });
 
   const pending = await prisma.dashboard.findMany({
-    where: { driveFolderId: null, OR: [{ metaAccountId: { not: null } }, { googleCustomerId: { not: null } }] },
+    where: { kind: "client", driveFolderId: null, OR: [{ metaAccountId: { not: null } }, { googleCustomerId: { not: null } }] },
     select: { id: true, name: true },
     orderBy: { createdAt: "asc" },
     take: MAX_PER_FIRING,

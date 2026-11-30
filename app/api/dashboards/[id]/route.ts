@@ -102,6 +102,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       id: dashboard.id,
       userId: dashboard.userId,
       name: dashboard.name,
+      kind: dashboard.kind,
       metaAccountId: dashboard.metaAccountId,
       googleCustomerId: dashboard.googleCustomerId,
       monthlyBudget: dashboard.monthlyBudget,

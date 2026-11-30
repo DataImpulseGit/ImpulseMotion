@@ -135,6 +135,16 @@ export function dashboardWhere(scope: AccountScope): Prisma.DashboardWhereInput 
   return or.length ? { OR: or } : { id: "__none__" };
 }
 
+/**
+ * The dashboards that stand for a CLIENT (Dashboard.kind = "client") within the
+ * viewer's scope. Every surface that lists clients (portfolio, reports, bots,
+ * registry) reads through this: a consultant's working dashboard sits on the
+ * same ad accounts and must never be counted as a second dashboard of the client.
+ */
+export function clientDashboardWhere(scope: AccountScope): Prisma.DashboardWhereInput {
+  return scope.all ? { kind: "client" } : { AND: [{ kind: "client" }, dashboardWhere(scope)] };
+}
+
 /** Loads the accounts of a dashboard and tells whether the viewer may see it. */
 export async function dashboardIdInScope(scope: AccountScope, dashboardId: string): Promise<boolean> {
   if (scope.all) return true;

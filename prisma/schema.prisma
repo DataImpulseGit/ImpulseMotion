@@ -213,6 +213,11 @@ model Dashboard {
   id               String            @id @default(cuid())
   userId           String
   name             String            @default("Pilotage")
+  /// "client" = the dashboard of a client (the one the agency opens to them, the unit every
+  /// client-facing surface counts: portfolio, reports, bots, alerts). "consultant" = a working
+  /// dashboard a staff member builds for themselves on the same accounts: staff only, never
+  /// opened to a client, ignored by everything that lists clients (lib/dashboard-kind.ts).
+  kind             String            @default("client")
   metaAccountId    String?
   googleCustomerId String?
   // Opt-in AI reporting per client: null = off, "weekly" | "monthly"
@@ -248,6 +253,7 @@ model Dashboard {
   designFiles      DesignFile[]
 
   @@index([userId])
+  @@index([kind])
 }
 
 /// Persona draft of a client, written by the AI from the client's reviews,

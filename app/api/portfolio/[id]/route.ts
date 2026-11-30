@@ -40,6 +40,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
   // Merge with the dashboards that map to the same client (same accounts).
   const all = await prisma.dashboard.findMany({
+    where: { kind: "client" },
     select: { id: true, name: true, metaAccountId: true, googleCustomerId: true, createdAt: true, monthlyBudget: true, budgetCurrency: true, reportFrequency: true, hqSlug: true, hqContextAt: true, sources: TIKTOK_ACCOUNT_SOURCES_SELECT },
   });
   const { groups } = groupDashboardsByAccount(all);

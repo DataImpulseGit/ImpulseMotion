@@ -183,7 +183,7 @@ export function suggestFor(
 export async function buildMatchRows(projects: HqProjectInfo[]): Promise<ClientMatchRow[]> {
   const [clients, dashboards] = await Promise.all([
     prisma.alertClient.findMany({ where: { gone: false }, select: { id: true, name: true, accountsJson: true, hqSlug: true, dormant: true }, orderBy: { name: "asc" } }),
-    prisma.dashboard.findMany({ select: { id: true, name: true, metaAccountId: true, googleCustomerId: true, hqSlug: true } }),
+    prisma.dashboard.findMany({ where: { kind: "client" }, select: { id: true, name: true, metaAccountId: true, googleCustomerId: true, hqSlug: true } }),
   ]);
   return clients.map((c) => {
     let accounts: Array<{ platform: string; accountId: string }> = [];

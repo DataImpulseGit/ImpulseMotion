@@ -43,6 +43,11 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   const body = await req.json().catch(() => ({}));
   const role = body?.role === "consultant" || body?.role === "client" ? body.role : null;
   if (!role) return NextResponse.json({ error: "role doit être consultant ou client" }, { status: 400 });
+  // A consultant's working dashboard stays inside the agency.
+  const target = await prisma.dashboard.findUnique({ where: { id }, select: { kind: true } });
+  if (target?.kind === "consultant" && role === "client") {
+    return NextResponse.json({ error: "Un dashboard consultant n'est jamais ouvert à un client" }, { status: 400 });
+  }
 
   try {
     const result = await addDashboardMember({

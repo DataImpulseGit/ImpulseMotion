@@ -14,7 +14,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { clientInScope, parseAlertAccounts, type AlertAccount } from "@/lib/auto-alerts/clients";
-import { dashboardWhere, type AccountScope } from "@/lib/scope";
+import { type AccountScope, clientDashboardWhere } from "@/lib/scope";
 import { TIKTOK_ACCOUNT_SOURCES_SELECT } from "@/lib/tiktok-dashboard";
 
 export interface ClientAccountRef { platform: "meta" | "google" | "tiktok"; id: string; name: string }
@@ -71,7 +71,7 @@ export async function listClientRegistry(scope: AccountScope, opts: { fresh?: bo
 async function readClientRegistry(scope: AccountScope): Promise<ClientRef[]> {
   const [clients, dashboards] = await Promise.all([
     prisma.alertClient.findMany({ select: { id: true, name: true, accountsJson: true, dashboardId: true }, orderBy: { name: "asc" } }),
-    prisma.dashboard.findMany({ where: dashboardWhere(scope), select: { id: true, name: true, metaAccountId: true, googleCustomerId: true, driveFolderId: true, hqSlug: true, createdAt: true, sources: TIKTOK_ACCOUNT_SOURCES_SELECT }, orderBy: { createdAt: "asc" } }),
+    prisma.dashboard.findMany({ where: clientDashboardWhere(scope), select: { id: true, name: true, metaAccountId: true, googleCustomerId: true, driveFolderId: true, hqSlug: true, createdAt: true, sources: TIKTOK_ACCOUNT_SOURCES_SELECT }, orderBy: { createdAt: "asc" } }),
   ]);
   // Index dashboards by account.
   const byAccount = new Map<string, typeof dashboards>();

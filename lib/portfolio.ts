@@ -23,7 +23,7 @@
  *   `summary.timedOut` + the unresolved clients instead of a 504.
  */
 
-import { ALL_ACCOUNTS, dashboardWhere, type AccountScope } from "@/lib/scope";
+import { ALL_ACCOUNTS, type AccountScope, clientDashboardWhere } from "@/lib/scope";
 import { prisma } from "@/lib/prisma";
 import { resolveWidgets, loadDashboardCrm, findHubspotSourceDashboard, sourceFor, tiktokPacingIds } from "@/lib/dashboard-widgets";
 import { sameCurrencyAccounts, tiktokAccountsFromSources, TIKTOK_ACCOUNT_SOURCES_SELECT, type TikTokBoundAccount } from "@/lib/tiktok-dashboard";
@@ -500,7 +500,7 @@ export interface PortfolioClientRef {
  *  `scope` (lib/scope) hides the clients whose accounts are not assigned to the viewer. */
 export async function listPortfolioClients(scope: AccountScope = ALL_ACCOUNTS): Promise<{ clients: PortfolioClientRef[]; unlinked: Array<{ id: string; name: string }> }> {
   const rows = await prisma.dashboard.findMany({
-    where: dashboardWhere(scope),
+    where: clientDashboardWhere(scope),
     select: { id: true, name: true, userId: true, metaAccountId: true, googleCustomerId: true, createdAt: true, sources: TIKTOK_ACCOUNT_SOURCES_SELECT },
   });
   const { groups, unlinked } = groupDashboardsByAccount(rows);
@@ -557,7 +557,7 @@ export async function loadPortfolio(opts: LoadPortfolioOptions = {}): Promise<Po
   const scope = opts.scope ?? ALL_ACCOUNTS;
   const [rows, openAlerts, budgets] = await Promise.all([
     prisma.dashboard.findMany({
-      where: dashboardWhere(scope),
+      where: clientDashboardWhere(scope),
       include: {
         user: { select: { id: true, name: true, email: true } },
         _count: { select: { members: true } },

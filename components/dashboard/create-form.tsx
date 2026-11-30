@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { InviteList } from "@/components/dashboard/members-manager";
+import { TemplatePicker, type CopySource, type StartingPoint } from "@/components/dashboard/template-picker";
 
 interface InviteResult { email: string; role: string; created: boolean; tempPassword?: string; error?: string }
 interface AvailableClient { id: string; name: string; metaAccountId: string | null; googleCustomerId: string | null; tiktokAdvertiserId?: string }
@@ -33,9 +34,15 @@ export function CreateDashboardForm() {
   const [tiktokId, setTikTokId] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [start, setStart] = useState<StartingPoint>({ template: "overview", copyFromId: "" });
+  const [sources, setSources] = useState<CopySource[] | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    fetch("/api/dashboards/new-options")
+      .then((r) => (r.ok ? r.json() : { dashboards: [] }))
+      .then((j) => setSources(j.dashboards ?? []))
+      .catch(() => setSources([]));
     fetch("/api/clients/available")
       .then((r) => (r.ok ? r.json() : { clients: [] }))
       .then((j) => setAvailable(j.clients ?? []))
@@ -65,6 +72,7 @@ export function CreateDashboardForm() {
         metaAccountId: metaId.trim() || undefined,
         googleCustomerId: googleId.trim() || undefined,
         tiktokAdvertiserId: tiktokId.trim() || undefined,
+        ...(start.copyFromId ? { copyFromId: start.copyFromId } : { template: start.template }),
       }),
     });
     setSaving(false);
@@ -156,6 +164,10 @@ export function CreateDashboardForm() {
           <span className="text-ui-muted">Email inconnu → compte créé, mot de passe temporaire affiché une seule fois après la création.</span>
         </label>
       )}
+      <div className="space-y-2">
+        <span className="block text-xs font-medium text-ui-fg2">Modèle de départ</span>
+        <TemplatePicker value={start} onChange={setStart} sources={sources} />
+      </div>
       {error && <div className="text-xs text-red-400">{error}</div>}
       <button
         type="submit" disabled={saving}

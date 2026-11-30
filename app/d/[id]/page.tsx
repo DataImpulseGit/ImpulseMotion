@@ -25,7 +25,7 @@ import { PilotHistoryTab } from "@/components/pilot/history-tab";
 import { describeRange, lastFullDays, prevRange } from "@/lib/date-ranges";
 
 interface DashboardPayload {
-  dashboard: { id: string; userId: string; name: string; metaAccountId: string | null; googleCustomerId: string | null; timezone?: string | null };
+  dashboard: { id: string; userId: string; name: string; kind?: string; metaAccountId: string | null; googleCustomerId: string | null; timezone?: string | null };
   since: string;
   until: string;
   rangeLabel?: string;
@@ -124,13 +124,14 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
   const [payload, setPayload] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [editMode, setEditMode] = useState(false);
+  const [editMode, setEditMode] = useState(() => searchParams.get("edit") === "1");
   const [showAdd, setShowAdd] = useState(false);
   const [showPageForm, setShowPageForm] = useState(false);
   const [pageNote, setPageNote] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [editingWidget, setEditingWidget] = useState<ResolvedWidget | null>(null);
-  const [showCopilot, setShowCopilot] = useState(false);
+  // A dashboard just created opens with the copilot (?copilot=1) and in edit mode (?edit=1).
+  const [showCopilot, setShowCopilot] = useState(() => searchParams.get("copilot") === "1");
   // Optimistic widget order (edit mode). Keyed on the payload's widgets array:
   // as soon as load() delivers a new payload the local order is dropped and the
   // server order wins, so the two can never drift.
@@ -191,6 +192,7 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
 
   useEffect(() => { load(); }, [load]);
 
+  const isConsultantKind = payload?.dashboard.kind === "consultant";
   const sourceWidgets = payload?.widgets ?? NO_WIDGETS;
   const orderedIds = useMemo(() => {
     const serverIds = sourceWidgets.map((w) => w.id);
@@ -327,7 +329,7 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-3xl font-normal leading-tight text-ui-fg flex items-center gap-3">
-            <Link href="/d" className="text-ui-muted hover:text-ui-fg2 text-xl transition-colors duration-150" title="Tous les comptes" aria-label="Tous les comptes">←</Link>
+            <Link href={isStaff ? `/dashboards?tab=${isConsultantKind ? "consultant" : "client"}` : "/d"} className="text-ui-muted hover:text-ui-fg2 text-xl transition-colors duration-150" title="Tous les dashboards" aria-label="Tous les dashboards">←</Link>
             {payload?.dashboard.name ?? "Pilotage"}
           </h1>
           <p className="text-sm text-ui-fg2 mt-2 flex items-center gap-3 flex-wrap">
@@ -337,8 +339,14 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
                 aujourd&apos;hui partiel
               </span>
             )}
-            <span className="text-xs text-ui-muted" title="Seules les personnes rattachées à ce dashboard par un admin (consultants, clients) y ont accès.">Espace privé</span>
-            {isStaff && <span className="text-xs text-ui-muted">· vue client</span>}
+            {isConsultantKind ? (
+              <span className="text-xs text-ui-accent-ink" title="Dashboard de travail de l'équipe : aucun client ne peut l'ouvrir.">Dashboard consultant · jamais visible du client</span>
+            ) : (
+              <>
+                <span className="text-xs text-ui-muted" title="Seules les personnes rattachées à ce dashboard par un admin (consultants, clients) y ont accès.">Espace privé</span>
+                {isStaff && <span className="text-xs text-ui-muted">· dashboard client (vous pouvez le modifier)</span>}
+              </>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

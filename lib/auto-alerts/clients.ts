@@ -308,6 +308,7 @@ export async function syncAlertClients(): Promise<SyncResult> {
   const [cockpit, boardRows, names] = await Promise.all([
     prisma.cockpitAccount.findMany({ select: { platform: true, accountId: true, clientKey: true, name: true, currency: true } }),
     prisma.dashboard.findMany({
+      where: { kind: "client" },
       select: {
         id: true, name: true, metaAccountId: true, googleCustomerId: true, createdAt: true, slackChannel: true, slackChannelId: true, autoAlerts: true, autoAlertConfig: true,
         sources: { where: { kind: "tiktok", status: { not: "disabled" } }, select: { externalId: true, label: true, config: true } },
