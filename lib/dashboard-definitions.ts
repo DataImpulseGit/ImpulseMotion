@@ -1,0 +1,420 @@
+/**
+ * Per-dashboard definitions: what an agency used to keep in its reporting hub
+ * (custom dimensions and custom metrics), rebuilt here so the dashboards read
+ * the ad platforms directly.
+ *
+ *   segments — a label computed from names (« Zone » = NA when the campaign
+ *              name contains "NA ", Brand / Non-Brand, …), first matching rule wins.
+ *   metrics  — a named count or amount made of precise platform events
+ *              (« Leads » = these Google conversion actions + this Meta action).
+ *   ratios   — one metric divided by another (« CP Lead » = cost / Leads).
+ *
+ * Client-safe (no Node, no Prisma). `fromFunnelFields` converts the rule JSON
+ * of a Funnel workspace (Fields API) into these definitions and reports what
+ * it could not translate instead of guessing.
+ */
+
+export type DefPlatform = "meta" | "google" | "tiktok";
+export const DEF_PLATFORMS: readonly DefPlatform[] = ["meta", "google", "tiktok"];
+
+export const TEXT_OPS = ["contains", "icontains", "notcontains", "noticontains", "startswith", "istartswith", "eq"] as const;
+export type TextOp = (typeof TEXT_OPS)[number];
+export interface TextTest { op: TextOp; value: string }
+
+export const NAME_FIELDS = ["campaign", "adGroup", "ad"] as const;
+export type NameField = (typeof NAME_FIELDS)[number];
+
+/** One condition: the field passes when ANY of its tests passes. */
+export interface Condition { field: NameField; any: TextTest[] }
+/** One rule: applies when ALL its conditions pass (and the platform matches, when set). */
+export interface SegmentRule { platform?: DefPlatform; when: Condition[]; value: string }
+export interface SegmentDef { id: string; name: string; rules: SegmentRule[]; fallback: string }
+
+export const TERM_KINDS = ["google_conversion", "google_conversion_value", "meta_action", "meta_action_value", "tiktok_field"] as const;
+export type TermKind = (typeof TERM_KINDS)[number];
+/** One addend of a metric: a Google conversion action id, a Meta action type or a TikTok report field. */
+export interface MetricTerm { platform: DefPlatform; kind: TermKind; key: string; label?: string; factor?: number }
+export interface MetricDef { id: string; name: string; unit: "number" | "money"; terms: MetricTerm[] }
+
+export const BASE_MEASURES = ["cost", "clicks", "impressions"] as const;
+export interface RatioDef { id: string; name: string; unit: "number" | "money" | "percent"; numerator: string; denominator: string }
+
+export interface DashboardDefinitions { segments: SegmentDef[]; metrics: MetricDef[]; ratios: RatioDef[] }
+export const EMPTY_DEFINITIONS: DashboardDefinitions = { segments: [], metrics: [], ratios: [] };
+
+const MAX = { segments: 12, rules: 80, conditions: 6, tests: 12, metrics: 40, terms: 40, ratios: 40, text: 120 };
+
+const str = (v: unknown, max = MAX.text): string => (typeof v === "string" ? v.slice(0, max) : "");
+const slug = (v: unknown): string => str(v, 60).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+
+function parseTest(v: unknown): TextTest | null {
+  if (!isObj(v)) return null;
+  const op = TEXT_OPS.find((o) => o === v.op);
+  const value = str(v.value);
+  return op && value ? { op, value } : null;
+}
+
+function parseCondition(v: unknown): Condition | null {
+  if (!isObj(v)) return null;
+  const field = NAME_FIELDS.find((f) => f === v.field);
+  const any = arr(v.any).slice(0, MAX.tests).map(parseTest).filter((t): t is TextTest => !!t);
+  return field && any.length ? { field, any } : null;
+}
+
+/** Tolerant parser: anything malformed is dropped, ids are unique slugs. */
+export function parseDefinitions(input: unknown): DashboardDefinitions {
+  let raw: unknown = input;
+  if (typeof input === "string") {
+    try { raw = JSON.parse(input); } catch { return { ...EMPTY_DEFINITIONS }; }
+  }
+  if (!isObj(raw)) return { segments: [], metrics: [], ratios: [] };
+  const seen = new Set<string>();
+  const uniqueId = (wanted: unknown, name: string): string => {
+    const base = slug(wanted) || slug(name) || "def";
+    let id = base;
+    for (let n = 2; seen.has(id); n++) id = `${base}_${n}`;
+    seen.add(id);
+    return id;
+  };
+
+  const segments: SegmentDef[] = [];
+  for (const s of arr(raw.segments).slice(0, MAX.segments)) {
+    if (!isObj(s)) continue;
+    const name = str(s.name).trim();
+    if (!name) continue;
+    const rules: SegmentRule[] = [];
+    for (const r of arr(s.rules).slice(0, MAX.rules)) {
+      if (!isObj(r)) continue;
+      const value = str(r.value).trim();
+      const when = arr(r.when).slice(0, MAX.conditions).map(parseCondition).filter((c): c is Condition => !!c);
+      const platform = DEF_PLATFORMS.find((p) => p === r.platform);
+      // A rule without condition is only meaningful per platform (« every Google row is … »).
+      if (!value || (!when.length && !platform)) continue;
+      rules.push({ ...(platform ? { platform } : {}), when, value });
+    }
+    segments.push({ id: uniqueId(s.id, name), name, rules, fallback: str(s.fallback).trim() || "Autre" });
+  }
+
+  const metrics: MetricDef[] = [];
+  for (const m of arr(raw.metrics).slice(0, MAX.metrics)) {
+    if (!isObj(m)) continue;
+    const name = str(m.name).trim();
+    if (!name) continue;
+    const terms: MetricTerm[] = [];
+    for (const t of arr(m.terms).slice(0, MAX.terms)) {
+      if (!isObj(t)) continue;
+      const platform = DEF_PLATFORMS.find((p) => p === t.platform);
+      const kind = TERM_KINDS.find((k) => k === t.kind);
+      const key = str(t.key, 200).trim();
+      if (!platform || !kind || !key || !kindFitsPlatform(kind, platform)) continue;
+      const factor = typeof t.factor === "number" && Number.isFinite(t.factor) && t.factor !== 1 ? t.factor : undefined;
+      const label = str(t.label).trim();
+      terms.push({ platform, kind, key, ...(label ? { label } : {}), ...(factor !== undefined ? { factor } : {}) });
+    }
+    if (!terms.length) continue;
+    metrics.push({ id: uniqueId(m.id, name), name, unit: m.unit === "money" ? "money" : "number", terms });
+  }
+
+  const known = new Set<string>([...BASE_MEASURES, ...metrics.map((m) => m.id)]);
+  const ratios: RatioDef[] = [];
+  for (const r of arr(raw.ratios).slice(0, MAX.ratios)) {
+    if (!isObj(r)) continue;
+    const name = str(r.name).trim();
+    const numerator = str(r.numerator);
+    const denominator = str(r.denominator);
+    if (!name || !known.has(numerator) || !known.has(denominator) || numerator === denominator) continue;
+    const unit = r.unit === "money" || r.unit === "percent" ? r.unit : "number";
+    ratios.push({ id: uniqueId(r.id, name), name, unit, numerator, denominator });
+  }
+  return { segments, metrics, ratios };
+}
+
+function kindFitsPlatform(kind: TermKind, platform: DefPlatform): boolean {
+  if (kind.startsWith("google_")) return platform === "google";
+  if (kind.startsWith("meta_")) return platform === "meta";
+  return platform === "tiktok";
+}
+
+export function testText(test: TextTest, text: string | null | undefined): boolean {
+  const t = text ?? "";
+  switch (test.op) {
+    case "contains": return t.includes(test.value);
+    case "icontains": return t.toLowerCase().includes(test.value.toLowerCase());
+    case "notcontains": return !t.includes(test.value);
+    case "noticontains": return !t.toLowerCase().includes(test.value.toLowerCase());
+    case "startswith": return t.startsWith(test.value);
+    case "istartswith": return t.toLowerCase().startsWith(test.value.toLowerCase());
+    case "eq": return t === test.value;
+  }
+}
+
+export type RowNames = Partial<Record<NameField, string | null>>;
+
+/** The segment value of one row (campaign / ad group / ad names) on one platform. */
+export function segmentValue(def: SegmentDef, platform: DefPlatform, names: RowNames): string {
+  for (const rule of def.rules) {
+    if (rule.platform && rule.platform !== platform) continue;
+    if (rule.when.every((c) => c.any.some((t) => testText(t, names[c.field])))) return rule.value;
+  }
+  return def.fallback;
+}
+
+/** Name fields a segment needs, so a reader knows which level to fetch (campaign is enough most of the time). */
+export function segmentFields(def: SegmentDef, platform: DefPlatform): NameField[] {
+  const out = new Set<NameField>();
+  for (const r of def.rules) if (!r.platform || r.platform === platform) for (const c of r.when) out.add(c.field);
+  return NAME_FIELDS.filter((f) => out.has(f));
+}
+
+export function termsFor(def: MetricDef, platform: DefPlatform): MetricTerm[] {
+  return def.terms.filter((t) => t.platform === platform);
+}
+
+/** Division with the unit's convention: a percent ratio is returned ×100; 0 when the denominator is 0. */
+export function ratioValue(def: RatioDef, values: Record<string, number>): number {
+  const d = values[def.denominator] ?? 0;
+  if (!d) return 0;
+  const v = (values[def.numerator] ?? 0) / d;
+  return def.unit === "percent" ? v * 100 : v;
+}
+
+// ---------------------------------------------------------------------------
+// Funnel → definitions
+// ---------------------------------------------------------------------------
+
+export interface FunnelField {
+  field_id?: string; field_name?: string; is_dimension?: boolean; unit?: string;
+  formula?: string | null; has_rules?: boolean; rules?: unknown;
+  dependencies?: { id: string; name?: string }[];
+}
+export interface FunnelSkip { name: string; reason: string }
+export interface FunnelConversion { definitions: DashboardDefinitions; skipped: FunnelSkip[]; partial: FunnelSkip[] }
+
+const SOURCE_PLATFORM: Record<string, DefPlatform> = { adwords: "google", facebookads: "meta", tiktok: "tiktok" };
+const OTHER_SOURCES: Record<string, string> = {
+  linkedin_api: "LinkedIn", bing: "Microsoft Advertising", pinterest: "Pinterest", googleanalytics: "GA4", googlesheets: "Google Sheets",
+  funnel_plan: "Funnel Plan (budgets)", hubspot_contacts: "HubSpot", instagraminsights: "Instagram organique", facebookpages: "Page Facebook",
+  applesearchads_api: "Apple Search Ads", snapchat: "Snapchat", magento2: "Magento", linkedin_organic: "LinkedIn organique",
+};
+const FUNNEL_NAME_FIELD: Record<string, { field: NameField; platform?: DefPlatform }> = {
+  campaign: { field: "campaign" },
+  adGroup: { field: "adGroup" },
+  ad: { field: "ad" },
+  "adwords-campaign": { field: "campaign", platform: "google" },
+  "adwords-ad_group_name": { field: "adGroup", platform: "google" },
+  "facebookads-campaign_name": { field: "campaign", platform: "meta" },
+  "facebookads-adset_name": { field: "adGroup", platform: "meta" },
+  "facebookads-ad_name": { field: "ad", platform: "meta" },
+};
+const FUNNEL_OP: Record<string, TextOp> = {
+  "=contains": "contains", "=icontains": "icontains", "=notcontains": "notcontains", "=noticontains": "noticontains",
+  "=startswith": "startswith", "=istartswith": "istartswith", "=eq": "eq",
+};
+const NEGATIVE: ReadonlySet<TextOp> = new Set(["notcontains", "noticontains"]);
+
+class Untranslatable extends Error {}
+const sourceOf = (fieldId: string): string => fieldId.split(/[-:.]/)[0];
+
+/** `{ "=or": [{"=icontains":"a"}, …] }` or a single test → TextTest[] (ANY). */
+function funnelTests(node: unknown): TextTest[] {
+  if (!isObj(node)) throw new Untranslatable("test illisible");
+  if (Array.isArray(node["=or"])) return node["=or"].flatMap(funnelTests);
+  const out: TextTest[] = [];
+  for (const [k, v] of Object.entries(node)) {
+    const op = FUNNEL_OP[k];
+    if (!op || typeof v !== "string") throw new Untranslatable(`test « ${k} » non repris`);
+    out.push({ op, value: v });
+  }
+  if (!out.length) throw new Untranslatable("test vide");
+  // {"=notcontains":"a","=notcontains":"b"} cannot exist in JSON; several keys in one object mean AND in Funnel.
+  if (out.length > 1) throw new Untranslatable("plusieurs tests dans une même condition");
+  return out;
+}
+
+interface When { platform?: DefPlatform; other?: string; conditions: Condition[]; always: boolean }
+
+/** A Funnel `=when` → platform + name conditions. Throws on anything else (dates, other custom fields, …). */
+function funnelWhen(node: unknown): When {
+  if (node === true) return { conditions: [], always: true };
+  if (!isObj(node)) throw new Untranslatable("condition illisible");
+  const out: When = { conditions: [], always: false };
+  const visit = (n: unknown) => {
+    if (!isObj(n)) throw new Untranslatable("condition illisible");
+    for (const [k, v] of Object.entries(n)) {
+      if (k === "=and") { arr(v).forEach(visit); continue; }
+      if (k === "=or") throw new Untranslatable("« ou » entre champs différents");
+      if (k === "sourceType") {
+        const src = isObj(v) && typeof v["=eq"] === "string" ? v["=eq"] : null;
+        if (!src) throw new Untranslatable("condition sur le connecteur non reprise");
+        if (SOURCE_PLATFORM[src]) out.platform = SOURCE_PLATFORM[src];
+        else out.other = OTHER_SOURCES[src] ?? src;
+        continue;
+      }
+      const name = FUNNEL_NAME_FIELD[k];
+      if (!name) throw new Untranslatable(`condition sur « ${k} » non reprise`);
+      if (name.platform) out.platform = name.platform;
+      const tests = funnelTests(v);
+      // « contains a OR notcontains b » is not expressible; a pure-negative OR is not ANY either.
+      if (tests.length > 1 && tests.some((t) => NEGATIVE.has(t.op))) throw new Untranslatable("« ou » avec une négation");
+      out.conditions.push({ field: name.field, any: tests });
+    }
+  };
+  visit(node);
+  return out;
+}
+
+const constantOf = (then: unknown): string | null => {
+  const value = isObj(then) ? arr(then["=value"]) : [];
+  const first = value[0];
+  return value.length === 1 && isObj(first) && typeof first["=string"] === "string" ? first["=string"] : null;
+};
+
+function funnelSegment(field: FunnelField, partial: FunnelSkip[]): SegmentDef {
+  const name = field.field_name ?? "Segment";
+  const rules: SegmentRule[] = [];
+  let fallback: string | null = null;
+  const dropped = new Set<string>();
+  const walk = (node: unknown, outer: When) => {
+    for (const branch of arr(isObj(node) ? node["=case"] : null)) {
+      if (!isObj(branch)) continue;
+      let when: When;
+      try { when = funnelWhen(branch["=when"]); } catch (e) { dropped.add((e as Error).message); continue; }
+      const merged: When = {
+        platform: when.platform ?? outer.platform, other: when.other ?? outer.other,
+        conditions: [...outer.conditions, ...when.conditions], always: outer.always && when.always,
+      };
+      if (merged.other) { dropped.add(`règles ${merged.other} (plateforme non reliée)`); continue; }
+      const then = branch["=then"];
+      if (isObj(then) && then["=case"]) { walk(then, merged); continue; }
+      const value = constantOf(then);
+      if (value === null) { dropped.add("valeur calculée (pas un texte fixe)"); continue; }
+      if (!merged.conditions.length && !merged.platform) { fallback ??= value; continue; }
+      rules.push({ ...(merged.platform ? { platform: merged.platform } : {}), when: merged.conditions, value });
+    }
+  };
+  walk(field.rules, { conditions: [], always: true });
+  if (!rules.length) throw new Untranslatable(dropped.size ? [...dropped].join(" ; ") : "aucune règle sur un nom de campagne, d'ensemble ou d'annonce");
+  if (dropped.size) partial.push({ name, reason: [...dropped].join(" ; ") });
+  return { id: slug(name), name, rules, fallback: fallback ?? "Autre" };
+}
+
+/** `adwords-conversions.123` → a term; null for anything that is not a platform event we read. */
+function funnelTerm(id: string, labels: Map<string, string>): MetricTerm | null {
+  const label = labels.get(id);
+  const withLabel = (t: MetricTerm): MetricTerm => (label ? { ...t, label } : t);
+  let m = /^adwords-(conversions|allConv)\.(\d+)$/.exec(id);
+  if (m) return withLabel({ platform: "google", kind: "google_conversion", key: m[2] });
+  m = /^adwords-(allConvValue|totalConvValue|conversion_value|conversionValue)\.(\d+)$/.exec(id);
+  if (m) return withLabel({ platform: "google", kind: "google_conversion_value", key: m[2] });
+  m = /^facebookads-(?:actions|conversions)\.(.+)$/.exec(id);
+  if (m) return withLabel({ platform: "meta", kind: "meta_action", key: m[1] });
+  m = /^facebookads-(?:action_values|conversion_values)\.(.+)$/.exec(id);
+  if (m) return withLabel({ platform: "meta", kind: "meta_action_value", key: m[1] });
+  m = /^tiktok-(.+)$/.exec(id);
+  if (m) return withLabel({ platform: "tiktok", kind: "tiktok_field", key: m[1] });
+  return null;
+}
+
+function funnelMetric(field: FunnelField, byId: Map<string, FunnelField>, partial: FunnelSkip[], depth = 0): MetricTerm[] {
+  const name = field.field_name ?? "Métrique";
+  const labels = new Map((field.dependencies ?? []).map((d) => [d.id, d.name ?? ""]));
+  const terms: MetricTerm[] = [];
+  const dropped = new Set<string>();
+  const addId = (id: string, factor = 1) => {
+    const term = funnelTerm(id, labels);
+    if (term) { terms.push(factor !== 1 ? { ...term, factor } : term); return; }
+    const nested = byId.get(id);
+    if (nested?.rules && depth < 3) {
+      for (const t of funnelMetric(nested, byId, [], depth + 1)) terms.push(factor !== 1 ? { ...t, factor: (t.factor ?? 1) * factor } : t);
+      return;
+    }
+    const src = sourceOf(id);
+    dropped.add(OTHER_SOURCES[src] ? `${OTHER_SOURCES[src]} (plateforme non reliée)` : `champ « ${labels.get(id) || id} » non repris`);
+  };
+  const addValue = (then: unknown) => {
+    for (const part of arr(isObj(then) ? then["=value"] : null)) {
+      if (!isObj(part)) continue;
+      const get = part["=get"] ?? (isObj(part["=add"]) ? part["=add"]["=get"] : undefined);
+      if (typeof get === "string") { addId(get); continue; }
+      if (Array.isArray(part["=addall"])) { part["=addall"].forEach((id) => typeof id === "string" && addId(id)); continue; }
+      const mult = part["=multiply"];
+      if (isObj(mult) && typeof mult["=number"] === "number" && terms.length) {
+        const last = terms[terms.length - 1];
+        terms[terms.length - 1] = { ...last, factor: (last.factor ?? 1) * mult["=number"] };
+        continue;
+      }
+      dropped.add("opération non reprise dans la formule");
+    }
+  };
+  const walk = (node: unknown) => {
+    for (const branch of arr(isObj(node) ? node["=case"] : null)) {
+      if (!isObj(branch)) continue;
+      let when: When;
+      try { when = funnelWhen(branch["=when"]); } catch (e) { dropped.add((e as Error).message); continue; }
+      if (when.other) { dropped.add(`${when.other} (plateforme non reliée)`); continue; }
+      if (when.conditions.length) { dropped.add("condition sur un nom (campagne, annonce) dans une métrique"); continue; }
+      const then = branch["=then"];
+      if (isObj(then) && then["=case"]) walk(then); else addValue(then);
+    }
+  };
+  walk(field.rules);
+  // The same event listed twice (Funnel repeats it per source) counts once.
+  const unique = new Map<string, MetricTerm>();
+  for (const t of terms) unique.set(`${t.kind}:${t.key}:${t.factor ?? 1}`, t);
+  if (!unique.size) throw new Untranslatable(dropped.size ? [...dropped].join(" ; ") : "aucun événement Meta, Google ou TikTok");
+  if (dropped.size && depth === 0) partial.push({ name, reason: [...dropped].join(" ; ") });
+  return [...unique.values()];
+}
+
+const FUNNEL_BASE: Record<string, string> = { "common-cost": "cost", "common-clicks": "clicks", "common-impressions": "impressions" };
+
+/**
+ * Converts the custom fields of a Funnel workspace. `skipped` lists the fields
+ * left out entirely, `partial` those converted with something missing (a
+ * platform ImpulseMotion does not read, a rule it cannot express).
+ */
+export function fromFunnelFields(fields: FunnelField[]): FunnelConversion {
+  const skipped: FunnelSkip[] = [];
+  const partial: FunnelSkip[] = [];
+  const byId = new Map(fields.filter((f) => f.field_id).map((f) => [f.field_id as string, f]));
+  const segments: SegmentDef[] = [];
+  const metrics: MetricDef[] = [];
+  const metricIdOf = new Map<string, string>(Object.entries(FUNNEL_BASE));
+  const pendingRatios: FunnelField[] = [];
+
+  for (const f of fields) {
+    const name = f.field_name ?? f.field_id ?? "?";
+    try {
+      if (f.is_dimension) {
+        if (!f.rules) throw new Untranslatable("dimension sans règle");
+        segments.push(funnelSegment(f, partial));
+      } else if (f.rules) {
+        const terms = funnelMetric(f, byId, partial);
+        const id = slug(name);
+        metrics.push({ id, name, unit: f.unit === "monetary" ? "money" : "number", terms });
+        if (f.field_id) metricIdOf.set(f.field_id, id);
+      } else if (f.formula) {
+        pendingRatios.push(f);
+      } else {
+        throw new Untranslatable("ni règle ni formule");
+      }
+    } catch (e) {
+      skipped.push({ name, reason: e instanceof Untranslatable ? e.message : "définition illisible" });
+    }
+  }
+
+  const ratios: RatioDef[] = [];
+  for (const f of pendingRatios) {
+    const name = f.field_name ?? "?";
+    const m = /^\s*'([^']+)'\s*\/\s*'([^']+)'\s*$/.exec(f.formula ?? "");
+    const numerator = m ? metricIdOf.get(m[1]) : undefined;
+    const denominator = m ? metricIdOf.get(m[2]) : undefined;
+    if (!m) { skipped.push({ name, reason: "formule autre qu'une division simple" }); continue; }
+    if (!numerator || !denominator) { skipped.push({ name, reason: "dépend d'un champ non repris" }); continue; }
+    ratios.push({ id: slug(name), name, unit: f.unit === "monetary" ? "money" : f.unit === "percent" ? "percent" : "number", numerator, denominator });
+  }
+
+  return { definitions: parseDefinitions({ segments, metrics, ratios }), skipped, partial };
+}
