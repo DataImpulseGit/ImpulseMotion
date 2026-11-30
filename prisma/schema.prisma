@@ -218,6 +218,8 @@ model Dashboard {
   /// dashboard a staff member builds for themselves on the same accounts: staff only, never
   /// opened to a client, ignored by everything that lists clients (lib/dashboard-kind.ts).
   kind             String            @default("client")
+  /// JSON DashboardDefinitions (lib/dashboard-definitions.ts): the dashboard's own segments, metrics and ratios
+  definitions      String            @default("{}") @db.Text
   metaAccountId    String?
   googleCustomerId String?
   // Opt-in AI reporting per client: null = off, "weekly" | "monthly"

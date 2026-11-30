@@ -72,6 +72,9 @@ function formToConfig(f: WidgetFormState): Record<string, unknown> {
 
 function typedConfig(f: WidgetFormState): Record<string, unknown> {
   switch (f.type) {
+    // The ids come from the dashboard's definitions (selects below); the server checks them.
+    case "segment_table": return { segment: f.kind, ...(f.conversionEvent ? { metric: f.conversionEvent } : { metric: "" }) };
+    case "custom_kpi": return { metric: f.metric };
     case "ga4_kpi":
     case "ga4_timeseries": return { metric: isGa4Metric(f.metric) ? f.metric : "sessions" };
     case "ga4_table": return { dimension: isGa4Dimension(f.kind) ? f.kind : "channel", limit: Math.min(Math.max(f.limit || 10, 1), 30) };
@@ -109,10 +112,11 @@ function widgetToForm(w: ResolvedWidget): WidgetFormState {
     metric: String(c.metric ?? "spend"),
     source: String(c.source ?? "meta"),
     // geo_device stores its dimension in `dimension`; reuse the shared `kind` slot.
-    kind: String(c.kind ?? c.dimension ?? "campaigns"),
+    kind: String(c.kind ?? c.dimension ?? c.segment ?? "campaigns"),
     limit: Number(c.limit ?? 10),
     markdown: String(c.markdown ?? ""),
-    conversionEvent: typeof c.conversionEvent === "string" ? c.conversionEvent : "",
+    // segment_table keeps its custom metric id in the same slot.
+    conversionEvent: w.type === "segment_table" ? String(c.metric ?? "") : typeof c.conversionEvent === "string" ? c.conversionEvent : "",
     actions: Array.isArray(c.actions) ? c.actions.map(String) : [],
     match: String(c.match ?? "labo"),
   };
@@ -121,6 +125,30 @@ function widgetToForm(w: ResolvedWidget): WidgetFormState {
 interface MetaActionsCatalog {
   accountDefaultLabel: string;
   actions: Array<{ actionType: string; label: string; count: number }>;
+}
+
+interface DefinitionsCatalog {
+  segments: Array<{ id: string; name: string }>;
+  metrics: Array<{ id: string; name: string }>;
+  fields: Array<{ id: string; name: string }>;
+}
+
+/** Segments and custom metrics of the dashboard (staff API), for the widgets that read them. */
+function useDefinitions(dashboardId: string, enabled: boolean): DefinitionsCatalog | null {
+  const [catalog, setCatalog] = useState<DefinitionsCatalog | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    fetch(`/api/dashboards/${dashboardId}/definitions`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b) => {
+        if (cancelled) return;
+        setCatalog({ segments: b?.definitions?.segments ?? [], metrics: b?.definitions?.metrics ?? [], fields: b?.fields ?? [] });
+      })
+      .catch(() => { if (!cancelled) setCatalog({ segments: [], metrics: [], fields: [] }); });
+    return () => { cancelled = true; };
+  }, [dashboardId, enabled]);
+  return catalog;
 }
 
 /** Action types of the dashboard's Meta account on the period (staff API). */
@@ -263,6 +291,8 @@ export function WidgetForm({
   }
 
   const metricOptions = form.type === "kpi" ? KPI_METRICS : SERIES_METRICS;
+  const isCustom = form.type === "segment_table" || form.type === "custom_kpi";
+  const defs = useDefinitions(dashboardId, isCustom);
 
   return (
     <Card padded className="border-ui-accent">
@@ -290,6 +320,27 @@ export function WidgetForm({
           ))}
         </select>
 
+        {form.type === "segment_table" && defs && (
+          <>
+            <select value={defs.segments.some((x) => x.id === form.kind) ? form.kind : ""} onChange={(e) => set({ kind: e.target.value })} className={inputCls} title="Segment">
+              <option value="" disabled>Segment…</option>
+              {defs.segments.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+            <select value={form.conversionEvent} onChange={(e) => set({ conversionEvent: e.target.value })} className={inputCls} title="Ce que comptent les conversions">
+              <option value="">Conversions de la plateforme</option>
+              {defs.metrics.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+          </>
+        )}
+        {form.type === "custom_kpi" && defs && (
+          <select value={defs.fields.some((x) => x.id === form.metric) ? form.metric : ""} onChange={(e) => set({ metric: e.target.value })} className={inputCls} title="Métrique personnalisée">
+            <option value="" disabled>Métrique…</option>
+            {defs.fields.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select>
+        )}
+        {isCustom && defs && (form.type === "segment_table" ? defs.segments.length === 0 : defs.fields.length === 0) && (
+          <span className="text-[11px] text-ui-muted self-center">Ce dashboard n&apos;a pas encore de {form.type === "segment_table" ? "segment" : "métrique personnalisée"} dans ses définitions.</span>
+        )}
         {(form.type === "ga4_kpi" || form.type === "ga4_timeseries") && (
           <select value={isGa4Metric(form.metric) ? form.metric : "sessions"} onChange={(e) => set({ metric: e.target.value })} className={inputCls} title="Métrique GA4">
             {GA4_METRICS.map((m) => <option key={m} value={m}>{GA4_METRIC_INFO[m].label}</option>)}

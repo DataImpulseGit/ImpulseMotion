@@ -31,6 +31,7 @@ import {
 import { METRIC_LABELS } from "@/lib/dashboard-types";
 import { AbTestsWidget } from "@/components/dashboard/ab-tests-widget";
 import { Ga4KpiWidget, Ga4TableWidget, Ga4TimeseriesWidget } from "@/components/dashboard/ga4-widgets";
+import { CustomKpiWidget } from "@/components/dashboard/custom-widgets";
 import { VIDEO_METRICS, videoMetricNote } from "@/lib/video-metrics";
 
 const KPI_LABELS: Record<string, string> = METRIC_LABELS;
@@ -38,7 +39,7 @@ const KPI_LABELS: Record<string, string> = METRIC_LABELS;
 
 /** Placeholder of a widget whose figures are still being read (streamed dashboard): about the height of the real one. */
 function PendingWidget({ type }: { type: string }) {
-  const height = type === "kpi" || type === "ga4_kpi" ? "h-16" : type === "text" ? "h-10" : type === "pacing" || type === "alerts" ? "h-24" : "h-56";
+  const height = type === "kpi" || type === "ga4_kpi" || type === "custom_kpi" ? "h-16" : type === "text" ? "h-10" : type === "pacing" || type === "alerts" ? "h-24" : "h-56";
   return <div role="status" aria-label="Chargement" className={`${height} rounded-lg bg-ui-line/40 animate-pulse`} />;
 }
 
@@ -67,6 +68,8 @@ export function WidgetBody({ widget }: { widget: ResolvedWidget }) {
     case "crm_funnel": return <CrmFunnelWidget widget={widget} />;
     case "crm_attribution": return <CrmAttributionWidget widget={widget} />;
     case "meta_actions": return <MetaActionsWidget widget={widget} />;
+    case "segment_table": return <PlatformTableWidget widget={widget} />;
+    case "custom_kpi": return <CustomKpiWidget widget={widget} />;
     case "ga4_kpi": return <Ga4KpiWidget widget={widget} />;
     case "ga4_timeseries": return <Ga4TimeseriesWidget widget={widget} />;
     case "ga4_table": return <Ga4TableWidget widget={widget} />;
@@ -181,9 +184,11 @@ function PlatformTableWidget({ widget }: { widget: ResolvedWidget }) {
       <table className="w-full text-sm min-w-[640px]">
         <thead>
           <tr className="text-ui-muted text-xs border-b border-ui-line">
-            <th className="py-2 px-1 font-medium text-left">Platform</th>
+            <th className="py-2 px-1 font-medium text-left">{d.firstColumn ?? "Platform"}</th>
             {PLATFORM_COLUMNS.map((c) => (
-              <th key={c.key} className="py-2 px-1 font-medium text-right">{c.label}</th>
+              <th key={c.key} className="py-2 px-1 font-medium text-right" title={c.key === "conversions" && d.conversionLabel ? d.conversionLabel : undefined}>
+                {c.key === "conversions" && d.conversionLabel ? d.conversionLabel : c.label}
+              </th>
             ))}
           </tr>
         </thead>
@@ -204,6 +209,7 @@ function PlatformTableWidget({ widget }: { widget: ResolvedWidget }) {
           ))}
         </tbody>
       </table>
+      {d.partial && d.errors?.length ? <div className="text-xs text-ui-warn/90 mt-2 px-1">{d.errors.join(" · ")}</div> : null}
     </div>
   );
 }

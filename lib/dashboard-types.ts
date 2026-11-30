@@ -9,7 +9,7 @@ import { GA4_DIMENSIONS, GA4_METRICS, isGa4Dimension, isGa4Metric } from "@/lib/
  * Server-side resolution lives in lib/dashboard-widgets.ts.
  */
 
-export const WIDGET_TYPES = ["kpi", "platform_table", "timeseries", "table", "top_creatives", "pacing", "text", "funnel", "demographics", "geo_device", "alerts", "crm_funnel", "crm_attribution", "meta_actions", "ab_tests", "ga4_kpi", "ga4_timeseries", "ga4_table"] as const;
+export const WIDGET_TYPES = ["kpi", "platform_table", "timeseries", "table", "top_creatives", "pacing", "text", "funnel", "demographics", "geo_device", "alerts", "crm_funnel", "crm_attribution", "meta_actions", "ab_tests", "ga4_kpi", "ga4_timeseries", "ga4_table", "segment_table", "custom_kpi"] as const;
 export type WidgetType = (typeof WIDGET_TYPES)[number];
 
 export const KPI_METRICS = ["spend", "revenue", "roas", "ctr", "cpa", "cpc", "cr", "purchases", "clicks", "impressions", ...VIDEO_METRICS] as const;
@@ -49,6 +49,14 @@ export const WIDGET_TYPE_INFO: Record<WidgetType, { label: string; configDoc: st
   table: {
     label: "Table de performance",
     configDoc: `{ kind: ${TABLE_KINDS.join("|")}, source: "google"|"meta"|"tiktok", limit?: 1-30 } — sources meta et tiktok uniquement pour kind=campaigns`,
+  },
+  segment_table: {
+    label: "Tableau par segment",
+    configDoc: `{ segment: id d'un segment du dashboard, metric?: id d'une métrique personnalisée } — une ligne par valeur du segment (zone, marque / hors marque…) avec Cost, Impr., CTR, Clics, CPC, CR%, Conversions, CPA et leur %Δ ; metric choisit ce que comptent les conversions (sinon celles de la plateforme). Les ids sont ceux des définitions du dashboard.`,
+  },
+  custom_kpi: {
+    label: "KPI personnalisé",
+    configDoc: `{ metric: id d'une métrique ou d'un ratio des définitions du dashboard } — ex. Leads (actions de conversion choisies), CP Lead ; avec comparaison`,
   },
   ga4_kpi: {
     label: "GA4 — KPI",
@@ -134,6 +142,9 @@ export interface ResolvedWidget {
   pending?: boolean;
 }
 
+/** An id of the dashboard's definitions (slug); "" when absent or malformed. */
+const defId = (v: unknown): string => (typeof v === "string" && /^[a-z0-9_]{1,80}$/.test(v) ? v : "");
+
 export interface WidgetConfigError extends Error {
   widgetIssue: true;
 }
@@ -202,6 +213,17 @@ function validateTypedConfig(type: WidgetType, cfg: Record<string, unknown>): Re
       }
       const limit = Math.min(Math.max(Number(cfg.limit ?? 10) || 10, 1), 30);
       return { kind, source, limit };
+    }
+    case "segment_table": {
+      const segment = defId(cfg.segment);
+      if (!segment) throw widgetIssue("segment requis : l'identifiant d'un segment des définitions du dashboard");
+      const metric = defId(cfg.metric);
+      return { segment, ...(metric ? { metric } : {}) };
+    }
+    case "custom_kpi": {
+      const metric = defId(cfg.metric);
+      if (!metric) throw widgetIssue("metric requis : l'identifiant d'une métrique ou d'un ratio des définitions du dashboard");
+      return { metric };
     }
     case "ga4_kpi":
     case "ga4_timeseries": {

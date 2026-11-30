@@ -49,6 +49,9 @@ export interface MetaActionsData extends WidgetFlags {
 export interface PlatformTableData extends WidgetFlags {
   rows: Array<Record<string, number | string | null>>;
   compareKind?: string | null;
+  /** segment_table: the segment's name heads the first column, the custom metric the conversions. */
+  firstColumn?: string;
+  conversionLabel?: string | null;
 }
 
 export interface TimeseriesData extends WidgetFlags {

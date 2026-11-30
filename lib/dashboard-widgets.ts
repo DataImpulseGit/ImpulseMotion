@@ -15,6 +15,11 @@
 import { prisma } from "@/lib/prisma";
 import { cached, cachedWithMeta, ttlForRange } from "@/lib/kpi-cache";
 import { ga4Date, getDashboardGa4Property, runGa4Report, type Ga4Property } from "@/lib/ga4";
+import { parseDefinitions, segmentFields, type DashboardDefinitions } from "@/lib/dashboard-definitions";
+import {
+  aggregateBySegment, customTotals, customValue, googleCustomRows, metaCustomRows, metricPlatforms,
+  type CustomRow, type CustomUnit,
+} from "@/lib/dashboard-custom";
 import { GA4_TABLE_METRICS, ga4Display, type Ga4DimensionId, type Ga4KpiData, type Ga4MetricId, type Ga4TableData, type Ga4TimeseriesData } from "@/lib/ga4-metrics";
 import {
   getMetaSystemToken,
@@ -392,6 +397,8 @@ interface ResolveContext {
   customNames: { promise?: Promise<Record<string, string>> };
   /** GA4 property of the dashboard, looked up once per resolve (same holder trick). */
   ga4: { promise?: Promise<Ga4Property | null> };
+  /** The dashboard's own definitions, read once per resolve. */
+  defs: { promise?: Promise<DashboardDefinitions> };
 }
 
 /** Shape of a resolved KPI value (also returned by the kpi widget). */
@@ -1663,12 +1670,148 @@ async function resolveWidgetData(
     case "crm_funnel": return resolveCrmFunnel(cfg, ctx);
     case "crm_attribution": return resolveCrmAttribution(cfg, ctx);
     case "meta_actions": return resolveMetaActions(cfg, ctx);
+    case "segment_table": return resolveSegmentTable(cfg, ctx);
+    case "custom_kpi": return resolveCustomKpi(cfg, ctx);
     case "ga4_kpi": return resolveGa4Kpi(cfg, ctx);
     case "ga4_timeseries": return resolveGa4Timeseries(cfg, ctx);
     case "ga4_table": return resolveGa4Table(cfg, ctx);
     case "text": return { markdown: String(cfg.markdown ?? "") };
     default: throw issue(`Type inconnu: ${type}`);
   }
+}
+
+// ---------------------------------------------------------------------------
+// The dashboard's own definitions: segments and custom metrics
+// ---------------------------------------------------------------------------
+
+async function definitionsOf(ctx: ResolveContext): Promise<DashboardDefinitions> {
+  if (!ctx.defs.promise) {
+    ctx.defs.promise = prisma.dashboard
+      .findUnique({ where: { id: ctx.dashboardId }, select: { definitions: true } })
+      .then((d) => parseDefinitions(d?.definitions ?? "{}"));
+  }
+  return ctx.defs.promise;
+}
+
+async function gaqlRows(customerId: string, key: string, query: string, since: string, until: string): Promise<Array<Record<string, unknown>>> {
+  return cached(
+    `google:${key}:${customerId}:${since}_${until}`,
+    async () => extractRows(await relayDirectTool("mcp-google-ads.Custom_GAQL_Query", {
+      input: JSON.stringify({ customer_id: customerId, gaql_query: query.replace(/\s+/g, " ") }),
+    }, 30000)),
+    { ttlMs: ttlForRange({ since, until }) },
+  );
+}
+
+/**
+ * Google rows with the conversions of each action. At ad group level when a
+ * segment reads ad group names; campaigns without ad groups (Performance Max)
+ * are then added from the campaign level so their spend is not lost.
+ */
+async function googleCustomRowsFor(customerId: string, since: string, until: string, adGroupLevel: boolean): Promise<CustomRow[]> {
+  const where = `WHERE segments.date BETWEEN '${since}' AND '${until}'`;
+  const read = async (level: "campaign" | "ad_group") => {
+    const names = level === "ad_group" ? "campaign.id, campaign.name, ad_group.id, ad_group.name" : "campaign.id, campaign.name";
+    const [metrics, actions] = await Promise.all([
+      gaqlRows(customerId, `custom:${level}:metrics`, `SELECT ${names}, metrics.cost_micros, metrics.clicks, metrics.impressions, metrics.conversions FROM ${level} ${where} AND metrics.impressions > 0`, since, until),
+      gaqlRows(customerId, `custom:${level}:actions`, `SELECT ${names}, segments.conversion_action, metrics.conversions, metrics.conversions_value FROM ${level} ${where} AND metrics.conversions > 0`, since, until),
+    ]);
+    return { metrics, actions };
+  };
+  const campaigns = await read("campaign");
+  if (!adGroupLevel) return googleCustomRows(campaigns.metrics, campaigns.actions);
+  const groups = await read("ad_group");
+  const idOf = (r: Record<string, unknown>) => String((r.campaign as Record<string, unknown> | undefined)?.id ?? "");
+  const covered = new Set(groups.metrics.map(idOf));
+  const rest = (rows: Array<Record<string, unknown>>) => rows.filter((r) => !covered.has(idOf(r)));
+  return [...googleCustomRows(groups.metrics, groups.actions), ...googleCustomRows(rest(campaigns.metrics), rest(campaigns.actions))];
+}
+
+interface CustomLoad { rows: CustomRow[]; errors: string[]; currency: string | null }
+
+/** Campaign rows of every bound platform that the definitions can read (Meta, Google). */
+async function loadCustomRows(ctx: ResolveContext, since: string, until: string, opts: { googleAdGroups: boolean; platforms?: string[] }): Promise<CustomLoad> {
+  const rows: CustomRow[] = [];
+  const errors: string[] = [];
+  const wants = (p: string) => !opts.platforms || opts.platforms.includes(p);
+  const jobs: Array<Promise<void>> = [];
+  if (ctx.binding.googleCustomerId && wants("google")) {
+    jobs.push(googleCustomRowsFor(ctx.binding.googleCustomerId, since, until, opts.googleAdGroups)
+      .then((r) => { rows.push(...r); })
+      .catch((e) => { errors.push(`Google : ${errMsg(e)}`); }));
+  }
+  if (ctx.binding.metaAccountId && wants("meta")) {
+    const accountId = ctx.binding.metaAccountId;
+    jobs.push(cachedWithMeta(
+      `meta:campaigns:${accountId}:${since}_${until}`,
+      () => getCampaignInsightsPaged(ctx.token, accountId, { since, until }),
+      { ttlMs: ttlForRange({ since, until }) },
+    ).then((res) => { rows.push(...metaCustomRows(res.data.data, (i) => purchasesFor(i, ctx.conversionEvent))); })
+      .catch((e) => { errors.push(`Meta : ${errMsg(e)}`); }));
+  }
+  await Promise.all(jobs);
+  if (ctx.binding.tiktokAdvertiserIds.length > 0 && wants("tiktok")) errors.push("TikTok n'est pas encore compté dans les segments et métriques personnalisées");
+  if (rows.length === 0 && errors.length > 0 && !ctx.binding.tiktokAdvertiserIds.length) throw issue(errors.join(" · "));
+  return { rows, errors, currency: ctx.currency };
+}
+
+async function resolveSegmentTable(cfg: Record<string, unknown>, ctx: ResolveContext) {
+  const defs = await definitionsOf(ctx);
+  const segment = defs.segments.find((s) => s.id === cfg.segment);
+  if (!segment) throw issue(`Segment « ${String(cfg.segment)} » introuvable dans les définitions de ce dashboard`);
+  const metric = cfg.metric ? defs.metrics.find((m) => m.id === cfg.metric) ?? null : null;
+  if (cfg.metric && !metric) throw issue(`Métrique « ${String(cfg.metric)} » introuvable dans les définitions de ce dashboard`);
+  const opts = { googleAdGroups: segmentFields(segment, "google").includes("adGroup") };
+  const current = await loadCustomRows(ctx, ctx.since, ctx.until, opts);
+  let previous: CustomLoad | null = null;
+  if (ctx.compare) {
+    try { previous = await loadCustomRows(ctx, ctx.compare.since, ctx.compare.until, opts); } catch { /* comparison is optional */ }
+  }
+  const cur = aggregateBySegment(current.rows, segment, metric);
+  const prev = previous ? aggregateBySegment(previous.rows, segment, metric) : null;
+  const stats = (s: { cost: number; impressions: number; clicks: number; conversions: number }) => statsFrom(s.cost, s.impressions, s.clicks, s.conversions);
+  const sumAll = (m: Map<string, { cost: number; impressions: number; clicks: number; conversions: number }>) =>
+    [...m.values()].reduce((t, s) => ({ cost: t.cost + s.cost, impressions: t.impressions + s.impressions, clicks: t.clicks + s.clicks, conversions: t.conversions + s.conversions }), { cost: 0, impressions: 0, clicks: 0, conversions: 0 });
+  const rows: Array<Record<string, unknown>> = [...cur.entries()]
+    .sort((a, b) => b[1].cost - a[1].cost)
+    .map(([value, s]) => ({ platform: value, ...withDeltas(stats(s), prev?.has(value) ? stats(prev.get(value)!) : null) }));
+  if (rows.length > 1) rows.push({ platform: "Total", ...withDeltas(stats(sumAll(cur)), prev ? stats(sumAll(prev)) : null) });
+  return {
+    rows,
+    firstColumn: segment.name,
+    conversionLabel: metric?.name ?? null,
+    compareKind: ctx.compare?.kind ?? null,
+    ...(current.currency ? { currency: current.currency } : {}),
+    ...(current.errors.length ? { partial: true, errors: current.errors } : {}),
+  };
+}
+
+async function resolveCustomKpi(cfg: Record<string, unknown>, ctx: ResolveContext) {
+  const defs = await definitionsOf(ctx);
+  const id = String(cfg.metric);
+  const load = async (since: string, until: string) => {
+    const l = await loadCustomRows(ctx, since, until, { googleAdGroups: false });
+    return { ...l, found: customValue(id, defs, customTotals(l.rows, defs)) };
+  };
+  const current = await load(ctx.since, ctx.until);
+  if (!current.found) throw issue(`Métrique « ${id} » introuvable dans les définitions de ce dashboard`);
+  let previous: number | null = null;
+  let deltaPct: number | null = null;
+  if (ctx.compare) {
+    try {
+      previous = (await load(ctx.compare.since, ctx.compare.until)).found?.value ?? null;
+      if (previous !== null && previous > 0) deltaPct = Math.round(((current.found.value - previous) / previous) * 1000) / 10;
+    } catch { /* comparison is optional */ }
+  }
+  const round = (v: number) => Math.round(v * 100) / 100;
+  return {
+    metric: id, name: current.found.field.name, unit: current.found.field.unit as CustomUnit,
+    value: round(current.found.value), previous: previous === null ? null : round(previous), deltaPct,
+    compareKind: ctx.compare?.kind ?? null, compareSince: ctx.compare?.since ?? null, compareUntil: ctx.compare?.until ?? null,
+    platforms: metricPlatforms(id, defs),
+    ...(current.currency ? { currency: current.currency } : {}),
+    ...(current.errors.length ? { partial: true, errors: current.errors } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1784,6 +1927,7 @@ async function buildResolveContext(
     compare: effectiveCompare,
     customNames: {},
     ga4: {},
+    defs: {},
   };
 }
 
@@ -1975,15 +2119,18 @@ export async function grantDashboardAccess(
 export async function readDashboardLayout(dashboardId: string): Promise<{
   pages: Array<{ id: string; name: string; position: number; intent: string | null }>;
   widgets: Array<{ pageId: string | null; type: string; title: string | null; width: string; position: number; config: string }>;
+  /** The source's own segments and metrics: its widgets refer to them by id. */
+  definitions: string;
 } | null> {
   const d = await prisma.dashboard.findUnique({
     where: { id: dashboardId },
     select: {
+      definitions: true,
       pages: { orderBy: { position: "asc" }, select: { id: true, name: true, position: true, intent: true } },
       widgets: { orderBy: { position: "asc" }, select: { pageId: true, type: true, title: true, width: true, position: true, config: true } },
     },
   });
-  return d ? { pages: d.pages, widgets: d.widgets } : null;
+  return d ? { pages: d.pages, widgets: d.widgets, definitions: d.definitions } : null;
 }
 
 /** Staff-created dashboard explicitly bound to a client login + account(s).
@@ -2029,6 +2176,7 @@ export async function createDashboardForUser(input: {
       userId: input.userId,
       name,
       kind: input.kind ?? "client",
+      ...(copied ? { definitions: JSON.stringify(parseDefinitions(copied.definitions)) } : {}),
       metaAccountId,
       googleCustomerId,
       widgets: { create: firstWidgets },
