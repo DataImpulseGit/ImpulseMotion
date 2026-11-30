@@ -4,7 +4,8 @@
  *        `pending`), then one `widget` line per widget as soon as its figures are read, then `done`.
  *        The fast widgets never wait for the slow ones.
  * PATCH  /api/dashboards/[id]               → staff: rename / rebind accounts
- *        (tiktokAdvertiserId: attaches a TikTok Ads advertiser, checked at TikTok — lib/tiktok-binding)
+ *        (tiktokAdvertiserId: attaches a TikTok Ads advertiser, checked at TikTok — lib/tiktok-binding ;
+ *         ga4PropertyId: attaches the GA4 property, checked at Google — lib/ga4 ; "" or null detaches it)
  * DELETE /api/dashboards/[id]               → staff
  */
 
@@ -17,6 +18,7 @@ import { loadDashboardFor, denyIfDashboardOutOfScope } from "@/lib/dashboard-aut
 import { bindingOutOfScope, getAccountScope, TIKTOK_SOURCES_SELECT } from "@/lib/scope";
 import { bindTikTokAdvertiser, checkTikTokBinding } from "@/lib/tiktok-binding";
 import type { TikTokAdvertiser } from "@/lib/tiktok-accounts";
+import { attachGa4Property, checkGa4Property, detachGa4Property, getDashboardGa4Property, type Ga4Property } from "@/lib/ga4";
 import { resolveWidgets, widgetShell, grantDashboardAccess, type CompareRange } from "@/lib/dashboard-widgets";
 import { dashboardTimezone } from "@/lib/dashboard-warm";
 import type { ResolvedWidget } from "@/lib/dashboard-types";
@@ -97,6 +99,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
   const staff = isStaff(guard.session);
   const described = describeRange({ since, until }, { tz: timezone });
+  // Shown in the staff settings form only (a client has no use for the property id).
+  const ga4 = staff ? await getDashboardGa4Property(dashboard.id).catch(() => null) : null;
   const head = {
     dashboard: {
       id: dashboard.id,
@@ -108,6 +112,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       monthlyBudget: dashboard.monthlyBudget,
       budgetCurrency: dashboard.budgetCurrency,
       timezone,
+      ...(ga4 ? { ga4: { id: ga4.id, name: ga4.name } } : {}),
     },
     since,
     until,
@@ -203,6 +208,14 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: checked.status });
     tiktok = checked.advertiser;
   }
+  // Same for the GA4 property: looked up at Google first, stored as a source below.
+  let ga4: Ga4Property | null = null;
+  const ga4Detach = "ga4PropertyId" in body && (body.ga4PropertyId === null || body.ga4PropertyId === "");
+  if (typeof body.ga4PropertyId === "string" && body.ga4PropertyId.trim()) {
+    const checked = await checkGa4Property(body.ga4PropertyId);
+    if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: checked.status });
+    ga4 = checked.property;
+  }
   // HQ folder of the client (projects/{slug}); changing it drops the cached brief.
   if (body.hqSlug === null || body.hqSlug === "" || typeof body.hqSlug === "string") {
     const slug = typeof body.hqSlug === "string" ? body.hqSlug.trim().toLowerCase() : "";
@@ -244,10 +257,12 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     if (!target) return NextResponse.json({ error: "target user not found" }, { status: 404 });
     data.userId = body.userId;
   }
-  if (Object.keys(data).length === 0 && !tiktok) {
+  if (Object.keys(data).length === 0 && !tiktok && !ga4 && !ga4Detach) {
     return NextResponse.json({ error: "nothing to update" }, { status: 400 });
   }
   if (tiktok) await bindTikTokAdvertiser(id, tiktok);
+  if (ga4) await attachGa4Property(id, ga4);
+  else if (ga4Detach) await detachGa4Property(id);
   if (Object.keys(data).length === 0) return NextResponse.json({ dashboard: existing });
   const dashboard = await prisma.dashboard.update({ where: { id }, data });
   // Access follows the binding: the owner (resolver's ACL re-check) and every

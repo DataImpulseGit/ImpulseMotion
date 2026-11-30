@@ -30,6 +30,7 @@ import {
 } from "@/components/dashboard/widget-display";
 import { METRIC_LABELS } from "@/lib/dashboard-types";
 import { AbTestsWidget } from "@/components/dashboard/ab-tests-widget";
+import { Ga4KpiWidget, Ga4TableWidget, Ga4TimeseriesWidget } from "@/components/dashboard/ga4-widgets";
 import { VIDEO_METRICS, videoMetricNote } from "@/lib/video-metrics";
 
 const KPI_LABELS: Record<string, string> = METRIC_LABELS;
@@ -37,7 +38,7 @@ const KPI_LABELS: Record<string, string> = METRIC_LABELS;
 
 /** Placeholder of a widget whose figures are still being read (streamed dashboard): about the height of the real one. */
 function PendingWidget({ type }: { type: string }) {
-  const height = type === "kpi" ? "h-16" : type === "text" ? "h-10" : type === "pacing" || type === "alerts" ? "h-24" : "h-56";
+  const height = type === "kpi" || type === "ga4_kpi" ? "h-16" : type === "text" ? "h-10" : type === "pacing" || type === "alerts" ? "h-24" : "h-56";
   return <div role="status" aria-label="Chargement" className={`${height} rounded-lg bg-ui-line/40 animate-pulse`} />;
 }
 
@@ -66,6 +67,9 @@ export function WidgetBody({ widget }: { widget: ResolvedWidget }) {
     case "crm_funnel": return <CrmFunnelWidget widget={widget} />;
     case "crm_attribution": return <CrmAttributionWidget widget={widget} />;
     case "meta_actions": return <MetaActionsWidget widget={widget} />;
+    case "ga4_kpi": return <Ga4KpiWidget widget={widget} />;
+    case "ga4_timeseries": return <Ga4TimeseriesWidget widget={widget} />;
+    case "ga4_table": return <Ga4TableWidget widget={widget} />;
     default: return <div className="text-sm text-ui-muted">Type inconnu : {widget.type}</div>;
   }
 }

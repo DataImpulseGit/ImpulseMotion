@@ -17,6 +17,7 @@ import {
   DEMOGRAPHICS_METRICS, GEO_DEVICE_DIMENSIONS, CONVERSION_WIDGET_TYPES, META_ACTIONS_MAX,
   type ResolvedWidget, type WidgetType,
 } from "@/lib/dashboard-types";
+import { GA4_DIMENSIONS, GA4_DIMENSION_INFO, GA4_METRICS, GA4_METRIC_INFO, isGa4Dimension, isGa4Metric, isGa4WidgetType } from "@/lib/ga4-metrics";
 import { CONVERSION_PRESETS } from "@/lib/meta-actions";
 
 const inputCls =
@@ -71,6 +72,9 @@ function formToConfig(f: WidgetFormState): Record<string, unknown> {
 
 function typedConfig(f: WidgetFormState): Record<string, unknown> {
   switch (f.type) {
+    case "ga4_kpi":
+    case "ga4_timeseries": return { metric: isGa4Metric(f.metric) ? f.metric : "sessions" };
+    case "ga4_table": return { dimension: isGa4Dimension(f.kind) ? f.kind : "channel", limit: Math.min(Math.max(f.limit || 10, 1), 30) };
     case "crm_funnel": return {};
     case "crm_attribution": return { limit: Math.min(Math.max(f.limit || 10, 1), 50) };
     case "kpi": return { metric: f.metric, source: f.source };
@@ -286,6 +290,22 @@ export function WidgetForm({
           ))}
         </select>
 
+        {(form.type === "ga4_kpi" || form.type === "ga4_timeseries") && (
+          <select value={isGa4Metric(form.metric) ? form.metric : "sessions"} onChange={(e) => set({ metric: e.target.value })} className={inputCls} title="Métrique GA4">
+            {GA4_METRICS.map((m) => <option key={m} value={m}>{GA4_METRIC_INFO[m].label}</option>)}
+          </select>
+        )}
+        {form.type === "ga4_table" && (
+          <>
+            <select value={isGa4Dimension(form.kind) ? form.kind : "channel"} onChange={(e) => set({ kind: e.target.value })} className={inputCls} title="Dimension GA4">
+              {GA4_DIMENSIONS.map((d) => <option key={d} value={d}>Par {GA4_DIMENSION_INFO[d].label.toLowerCase()}</option>)}
+            </select>
+            <input type="number" min={1} max={30} value={form.limit} onChange={(e) => set({ limit: Number(e.target.value) })} className={inputCls + " w-20"} title="Nombre de lignes" />
+          </>
+        )}
+        {isGa4WidgetType(form.type) && (
+          <span className="text-[11px] text-ui-muted self-center">Nécessite une propriété GA4 rattachée (Réglages du dashboard).</span>
+        )}
         {(form.type === "kpi" || form.type === "timeseries") && (
           <select value={form.metric} onChange={(e) => set({ metric: e.target.value })} className={inputCls}>
             {metricOptions.map((m) => <option key={m} value={m}>{METRIC_LABELS[m] ?? m}</option>)}
@@ -430,7 +450,7 @@ export function WidgetForm({
 export function DashboardSettingsForm({
   dashboard, onDone, onCancel,
 }: {
-  dashboard: { id: string; userId: string; name: string; metaAccountId: string | null; googleCustomerId: string | null };
+  dashboard: { id: string; userId: string; name: string; metaAccountId: string | null; googleCustomerId: string | null; ga4?: { id: string; name: string } | null };
   onDone: () => void;
   onCancel: () => void;
 }) {
@@ -438,6 +458,7 @@ export function DashboardSettingsForm({
   const [metaId, setMetaId] = useState(dashboard.metaAccountId ?? "");
   const [googleId, setGoogleId] = useState(dashboard.googleCustomerId ?? "");
   const [tiktokId, setTikTokId] = useState("");
+  const [ga4Id, setGa4Id] = useState(dashboard.ga4?.id ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -452,6 +473,8 @@ export function DashboardSettingsForm({
         metaAccountId: metaId.trim() || null,
         googleCustomerId: googleId.trim() || null,
         ...(tiktokId.trim() ? { tiktokAdvertiserId: tiktokId.trim() } : {}),
+        // Sent only when it changed: the property is looked up at Google on every save otherwise.
+        ...(ga4Id.trim() !== (dashboard.ga4?.id ?? "") ? { ga4PropertyId: ga4Id.trim() } : {}),
       }),
     });
     setSaving(false);
@@ -474,12 +497,14 @@ export function DashboardSettingsForm({
         <input value={metaId} onChange={(e) => setMetaId(e.target.value)} placeholder="Compte Meta (act_…)" className={inputCls + " w-48"} />
         <input value={googleId} onChange={(e) => setGoogleId(e.target.value)} placeholder="Customer Google Ads" className={inputCls + " w-48"} />
         <input value={tiktokId} onChange={(e) => setTikTokId(e.target.value)} inputMode="numeric" placeholder="Ajouter un compte TikTok Ads" className={inputCls + " w-56 font-mono"} />
+        <input value={ga4Id} onChange={(e) => setGa4Id(e.target.value)} inputMode="numeric" placeholder="Propriété GA4 (identifiant)" className={inputCls + " w-56 font-mono"} title={dashboard.ga4 ? `Rattachée : ${dashboard.ga4.name}` : "Identifiant numérique de la propriété Google Analytics 4"} />
       </div>
       <p className="text-[11px] text-ui-muted mt-2">
         Les accès (consultants, clients, bot) se gèrent par un admin depuis la liste des dashboards.
         Changer de compte met à jour les droits de toutes les personnes rattachées.
         Un compte TikTok Ads est retrouvé chez TikTok puis ajouté aux comptes déjà rattachés (liste et retrait : fiche client, Sources de données) ;
         « Réinitialiser les widgets par défaut » ajoute ensuite ses widgets.
+        Propriété GA4 : son identifiant numérique (Admin GA4 → Détails de la propriété) ; le compte Google de l'agence doit pouvoir la lire.{dashboard.ga4 ? ` Rattachée : ${dashboard.ga4.name}.` : ""}
       </p>
       {error && <div className="text-xs text-red-400 mt-2">{error}</div>}
       <div className="mt-3 flex items-center gap-2">

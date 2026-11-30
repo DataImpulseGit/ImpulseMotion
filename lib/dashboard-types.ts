@@ -1,6 +1,7 @@
 import { parseConversionEvent } from "@/lib/meta-actions";
 import { VIDEO_METRICS, VIDEO_METRIC_LABELS } from "@/lib/video-metrics";
 import { AB_TESTS_DEFAULT_MATCH, AB_TESTS_LEARNINGS_CHARS } from "@/lib/ab-tests";
+import { GA4_DIMENSIONS, GA4_METRICS, isGa4Dimension, isGa4Metric } from "@/lib/ga4-metrics";
 
 /**
  * Client-safe part of the dashboard widget system: types, catalogue and
@@ -8,7 +9,7 @@ import { AB_TESTS_DEFAULT_MATCH, AB_TESTS_LEARNINGS_CHARS } from "@/lib/ab-tests
  * Server-side resolution lives in lib/dashboard-widgets.ts.
  */
 
-export const WIDGET_TYPES = ["kpi", "platform_table", "timeseries", "table", "top_creatives", "pacing", "text", "funnel", "demographics", "geo_device", "alerts", "crm_funnel", "crm_attribution", "meta_actions", "ab_tests"] as const;
+export const WIDGET_TYPES = ["kpi", "platform_table", "timeseries", "table", "top_creatives", "pacing", "text", "funnel", "demographics", "geo_device", "alerts", "crm_funnel", "crm_attribution", "meta_actions", "ab_tests", "ga4_kpi", "ga4_timeseries", "ga4_table"] as const;
 export type WidgetType = (typeof WIDGET_TYPES)[number];
 
 export const KPI_METRICS = ["spend", "revenue", "roas", "ctr", "cpa", "cpc", "cr", "purchases", "clicks", "impressions", ...VIDEO_METRICS] as const;
@@ -48,6 +49,18 @@ export const WIDGET_TYPE_INFO: Record<WidgetType, { label: string; configDoc: st
   table: {
     label: "Table de performance",
     configDoc: `{ kind: ${TABLE_KINDS.join("|")}, source: "google"|"meta"|"tiktok", limit?: 1-30 } — sources meta et tiktok uniquement pour kind=campaigns`,
+  },
+  ga4_kpi: {
+    label: "GA4 — KPI",
+    configDoc: `{ metric: ${GA4_METRICS.join("|")} } — chiffre du site (Google Analytics 4) sur la période, avec comparaison ; nécessite une propriété GA4 rattachée au dashboard`,
+  },
+  ga4_timeseries: {
+    label: "GA4 — Courbe",
+    configDoc: `{ metric: ${GA4_METRICS.join("|")} } (quotidien, Google Analytics 4)`,
+  },
+  ga4_table: {
+    label: "GA4 — Tableau",
+    configDoc: `{ dimension: ${GA4_DIMENSIONS.join("|")}, limit?: 1-30 } — sessions, utilisateurs, taux d'engagement, événements clés et revenu par canal, source / support, campagne, page de destination, appareil ou pays`,
   },
   top_creatives: {
     label: "Top créas Meta",
@@ -189,6 +202,16 @@ function validateTypedConfig(type: WidgetType, cfg: Record<string, unknown>): Re
       }
       const limit = Math.min(Math.max(Number(cfg.limit ?? 10) || 10, 1), 30);
       return { kind, source, limit };
+    }
+    case "ga4_kpi":
+    case "ga4_timeseries": {
+      if (!isGa4Metric(cfg.metric)) throw widgetIssue(`metric GA4 invalide (${GA4_METRICS.join(", ")})`);
+      return { metric: cfg.metric };
+    }
+    case "ga4_table": {
+      if (!isGa4Dimension(cfg.dimension)) throw widgetIssue(`dimension GA4 invalide (${GA4_DIMENSIONS.join(", ")})`);
+      const limit = Number(cfg.limit ?? 10);
+      return { dimension: cfg.dimension, limit: Number.isFinite(limit) ? Math.min(Math.max(Math.round(limit), 1), 30) : 10 };
     }
     case "top_creatives": {
       const limit = Math.min(Math.max(Number(cfg.limit ?? 6) || 6, 1), 10);

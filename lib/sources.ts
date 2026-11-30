@@ -13,7 +13,7 @@
 import { prisma } from "@/lib/prisma";
 import { decryptSecret, encryptSecret } from "@/lib/secrets";
 
-export type SourceKind = "meta" | "google" | "hubspot" | "tiktok" | "merchant";
+export type SourceKind = "meta" | "google" | "hubspot" | "tiktok" | "merchant" | "ga4";
 export type SourceStatus = "active" | "error" | "disabled";
 
 export interface DashboardSourceRef {

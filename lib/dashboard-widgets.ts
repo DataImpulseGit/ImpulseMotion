@@ -14,6 +14,8 @@
 
 import { prisma } from "@/lib/prisma";
 import { cached, cachedWithMeta, ttlForRange } from "@/lib/kpi-cache";
+import { ga4Date, getDashboardGa4Property, runGa4Report, type Ga4Property } from "@/lib/ga4";
+import { GA4_TABLE_METRICS, ga4Display, type Ga4DimensionId, type Ga4KpiData, type Ga4MetricId, type Ga4TableData, type Ga4TimeseriesData } from "@/lib/ga4-metrics";
 import {
   getMetaSystemToken,
   getAdsByIds,
@@ -388,6 +390,8 @@ interface ResolveContext {
   /** Custom conversion names of the Meta account, loaded once on demand.
    *  A holder object so per-widget ctx copies share the same load. */
   customNames: { promise?: Promise<Record<string, string>> };
+  /** GA4 property of the dashboard, looked up once per resolve (same holder trick). */
+  ga4: { promise?: Promise<Ga4Property | null> };
 }
 
 /** Shape of a resolved KPI value (also returned by the kpi widget). */
@@ -1659,9 +1663,81 @@ async function resolveWidgetData(
     case "crm_funnel": return resolveCrmFunnel(cfg, ctx);
     case "crm_attribution": return resolveCrmAttribution(cfg, ctx);
     case "meta_actions": return resolveMetaActions(cfg, ctx);
+    case "ga4_kpi": return resolveGa4Kpi(cfg, ctx);
+    case "ga4_timeseries": return resolveGa4Timeseries(cfg, ctx);
+    case "ga4_table": return resolveGa4Table(cfg, ctx);
     case "text": return { markdown: String(cfg.markdown ?? "") };
     default: throw issue(`Type inconnu: ${type}`);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Google Analytics 4 (site figures, read through lib/ga4.ts)
+// ---------------------------------------------------------------------------
+
+async function ga4PropertyOf(ctx: ResolveContext): Promise<Ga4Property> {
+  if (!ctx.ga4.promise) {
+    ctx.ga4.promise = (async () => {
+      for (const id of [ctx.dashboardId, ...ctx.sourceDashboardIds.filter((x) => x !== ctx.dashboardId)]) {
+        const property = await getDashboardGa4Property(id);
+        if (property) return property;
+      }
+      return null;
+    })();
+  }
+  const property = await ctx.ga4.promise;
+  if (!property) throw issue("Aucune propriété GA4 rattachée à ce dashboard (Réglages du dashboard → Propriété GA4)");
+  return property;
+}
+
+async function ga4Total(property: Ga4Property, metric: Ga4MetricId, since: string, until: string): Promise<{ value: number; fetchedAt: string }> {
+  const report = await runGa4Report({ propertyId: property.id, since, until, metrics: [metric] }, property.timeZone);
+  return { value: ga4Display(metric, report.rows[0]?.metrics[0] ?? 0), fetchedAt: report.fetchedAt };
+}
+
+async function resolveGa4Kpi(cfg: Record<string, unknown>, ctx: ResolveContext): Promise<Ga4KpiData> {
+  const metric = cfg.metric as Ga4MetricId;
+  const property = await ga4PropertyOf(ctx);
+  const current = await ga4Total(property, metric, ctx.since, ctx.until);
+  let previous: number | null = null;
+  let deltaPct: number | null = null;
+  if (ctx.compare) {
+    try {
+      previous = (await ga4Total(property, metric, ctx.compare.since, ctx.compare.until)).value;
+      if (previous > 0) deltaPct = Math.round(((current.value - previous) / previous) * 1000) / 10;
+    } catch { /* comparison is optional */ }
+  }
+  return {
+    metric, value: current.value, previous, deltaPct,
+    compareKind: previous === null ? null : ctx.compare?.kind ?? null,
+    compareSince: ctx.compare?.since ?? null, compareUntil: ctx.compare?.until ?? null,
+    currency: property.currency, property: property.name, fetchedAt: current.fetchedAt,
+  };
+}
+
+async function resolveGa4Timeseries(cfg: Record<string, unknown>, ctx: ResolveContext): Promise<Ga4TimeseriesData> {
+  const metric = cfg.metric as Ga4MetricId;
+  const property = await ga4PropertyOf(ctx);
+  const report = await runGa4Report({ propertyId: property.id, since: ctx.since, until: ctx.until, metrics: [metric], dimension: "date" }, property.timeZone);
+  const points = report.rows
+    .map((r) => ({ date: ga4Date(r.dimensions[0] ?? ""), value: ga4Display(metric, r.metrics[0] ?? 0) }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return { metric, points, currency: property.currency, property: property.name };
+}
+
+async function resolveGa4Table(cfg: Record<string, unknown>, ctx: ResolveContext): Promise<Ga4TableData> {
+  const dimension = cfg.dimension as Ga4DimensionId;
+  const property = await ga4PropertyOf(ctx);
+  const report = await runGa4Report(
+    { propertyId: property.id, since: ctx.since, until: ctx.until, metrics: GA4_TABLE_METRICS, dimension, limit: Number(cfg.limit ?? 10) },
+    property.timeZone,
+  );
+  const rows = report.rows.map((r) => {
+    const row = { label: r.dimensions[0] || "(non défini)" } as Ga4TableData["rows"][number];
+    GA4_TABLE_METRICS.forEach((m, i) => { row[m] = ga4Display(m, r.metrics[i] ?? 0); });
+    return row;
+  });
+  return { dimension, rows, total: report.rowCount, currency: property.currency, property: property.name };
 }
 
 export interface ResolvableDashboard {
@@ -1707,6 +1783,7 @@ async function buildResolveContext(
     conversionEvent: profile.conversionEvent,
     compare: effectiveCompare,
     customNames: {},
+    ga4: {},
   };
 }
 

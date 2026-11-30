@@ -24,8 +24,8 @@ type TikTokCheck =
   | { ok: true; advertiser: TikTokAdvertiser; alreadyOn: string[] }
   | { ok: false; error: string };
 
-const KIND_LABEL: Record<DashboardSourceRef["kind"], string> = { meta: "Meta Ads", google: "Google Ads", hubspot: "HubSpot", tiktok: "TikTok Ads", merchant: "Merchant" };
-const KIND_TONE: Record<DashboardSourceRef["kind"], "blue" | "emerald" | "amber" | "violet"> = { meta: "blue", google: "emerald", hubspot: "amber", tiktok: "violet", merchant: "emerald" };
+const KIND_LABEL: Record<DashboardSourceRef["kind"], string> = { meta: "Meta Ads", google: "Google Ads", hubspot: "HubSpot", tiktok: "TikTok Ads", merchant: "Merchant", ga4: "Google Analytics 4" };
+const KIND_TONE: Record<DashboardSourceRef["kind"], "blue" | "emerald" | "amber" | "violet"> = { meta: "blue", google: "emerald", hubspot: "amber", tiktok: "violet", merchant: "emerald", ga4: "amber" };
 const STATUS: Record<DashboardSourceRef["status"], { label: string; tone: "emerald" | "red" | "default" }> = {
   active: { label: "Active", tone: "emerald" },
   error: { label: "Erreur", tone: "red" },
