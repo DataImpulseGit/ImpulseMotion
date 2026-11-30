@@ -1,5 +1,8 @@
 /**
  * GET    /api/dashboards/[id]?since&until   → dashboard + widgets with resolved data
+ *        &stream=1 → the same, as NDJSON lines: `shell` at once (the page and its widgets marked
+ *        `pending`), then one `widget` line per widget as soon as its figures are read, then `done`.
+ *        The fast widgets never wait for the slow ones.
  * PATCH  /api/dashboards/[id]               → staff: rename / rebind accounts
  *        (tiktokAdvertiserId: attaches a TikTok Ads advertiser, checked at TikTok — lib/tiktok-binding)
  * DELETE /api/dashboards/[id]               → staff
@@ -13,11 +16,11 @@ import { isStaff, requireSession, requireStaff } from "@/lib/auth-helpers";
 import { loadDashboardFor, denyIfDashboardOutOfScope } from "@/lib/dashboard-auth";
 import { bindingOutOfScope, getAccountScope, TIKTOK_SOURCES_SELECT } from "@/lib/scope";
 import { bindTikTokAdvertiser, checkTikTokBinding } from "@/lib/tiktok-binding";
-import { getDashboardTikTokAccounts } from "@/lib/tiktok-dashboard";
 import type { TikTokAdvertiser } from "@/lib/tiktok-accounts";
-import { resolveWidgets, grantDashboardAccess, type CompareRange } from "@/lib/dashboard-widgets";
+import { resolveWidgets, widgetShell, grantDashboardAccess, type CompareRange } from "@/lib/dashboard-widgets";
+import { dashboardTimezone } from "@/lib/dashboard-warm";
+import type { ResolvedWidget } from "@/lib/dashboard-types";
 import { revokeUncoveredAccess } from "@/lib/dashboard-members";
-import { getAccountProfileSettings } from "@/lib/account-settings";
 import { describeRange, prevRange, rangeFromParams, validateRange, yearAgoRange } from "@/lib/date-ranges";
 
 export const maxDuration = 60;
@@ -53,13 +56,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
   // Default window = last 30 FULL days ending yesterday in the account timezone
   // (same rule as the portfolio, so both surfaces show the same number).
-  let timezone: string | null = null;
-  if (dashboard.metaAccountId) {
-    try { timezone = (await getAccountProfileSettings("meta", dashboard.metaAccountId)).timezone; } catch { /* UTC */ }
-  } else if (!dashboard.googleCustomerId) {
-    // TikTok alone: the advertiser's timezone, kept when it was attached.
-    try { timezone = (await getDashboardTikTokAccounts(dashboard.id)).find((a) => a.timezone)?.timezone ?? null; } catch { /* UTC */ }
-  }
+  const timezone = await dashboardTimezone(dashboard);
   const parsed = rangeFromParams(req.nextUrl.searchParams, "last_30", { tz: timezone });
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
   const { since, until } = parsed.range;
@@ -98,27 +95,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const activePageId = pages.length ? (pages.find((p) => p.id === requestedPage)?.id ?? DEFAULT_PAGE_ID) : DEFAULT_PAGE_ID;
   const pageWidgets = dashboard.widgets.filter((w) => (activePageId === DEFAULT_PAGE_ID ? w.pageId === null : w.pageId === activePageId));
 
-  let widgets: Awaited<ReturnType<typeof resolveWidgets>> = [];
-  let error: string | null = null;
-  try {
-    widgets = await resolveWidgets(dashboard, pageWidgets, since, until, compare);
-  } catch (e) {
-    // e.g. unlinked dashboard (no Meta nor Google account) — surface the reason, not a 500
-    const message = e instanceof Error ? e.message : String(e);
-    error = message;
-    widgets = pageWidgets.map((w) => ({
-      id: w.id, type: w.type, title: w.title, width: w.width, position: w.position, pageId: w.pageId ?? null,
-      config: (() => { try { return JSON.parse(w.config || "{}") as Record<string, unknown>; } catch { return {}; } })(),
-      error: message,
-    }));
-  }
   const staff = isStaff(guard.session);
-  if (!staff) {
-    widgets = sanitizeWidgetsForClient(widgets);
-    if (error) error = CLIENT_UNAVAILABLE;
-  }
   const described = describeRange({ since, until }, { tz: timezone });
-  return NextResponse.json({
+  const head = {
     dashboard: {
       id: dashboard.id,
       userId: dashboard.userId,
@@ -134,6 +113,50 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     rangeLabel: described.label,
     partialDay: described.partialDay,
     compare,
+  };
+  const forViewer = (list: ResolvedWidget[]) => (staff ? list : sanitizeWidgetsForClient(list));
+  // e.g. unlinked dashboard (no Meta nor Google account) — surface the reason, not a 500
+  const allFailed = (message: string) => pageWidgets.map((w) => ({ ...widgetShell(w), error: message }));
+
+  if (req.nextUrl.searchParams.get("stream") === "1") {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        let open = true;
+        const send = (line: unknown) => {
+          if (!open) return;
+          try { controller.enqueue(encoder.encode(JSON.stringify(line) + "\n")); } catch { open = false; }
+        };
+        send({ type: "shell", ...head, pages, activePageId, widgets: pageWidgets.map((w) => ({ ...widgetShell(w), pending: true })) });
+        try {
+          await resolveWidgets(dashboard, pageWidgets, since, until, compare, (w) => send({ type: "widget", widget: forViewer([w])[0] }));
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          for (const w of forViewer(allFailed(message))) send({ type: "widget", widget: w });
+          send({ type: "error", error: staff ? message : CLIENT_UNAVAILABLE });
+        }
+        send({ type: "done" });
+        if (open) controller.close();
+      },
+    });
+    return new Response(stream, {
+      headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" },
+    });
+  }
+
+  let widgets: ResolvedWidget[] = [];
+  let error: string | null = null;
+  try {
+    widgets = await resolveWidgets(dashboard, pageWidgets, since, until, compare);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    error = message;
+    widgets = allFailed(message);
+  }
+  widgets = forViewer(widgets);
+  if (!staff && error) error = CLIENT_UNAVAILABLE;
+  return NextResponse.json({
+    ...head,
     ...(error ? { error } : {}),
     pages,
     activePageId,

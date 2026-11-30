@@ -53,6 +53,9 @@
     },
     "app/api/cron/bot-routines/route.ts": {
       "maxDuration": 300
+    },
+    "app/api/cron/dashboard-warm/route.ts": {
+      "maxDuration": 300
     }
   },
   "crons": [
@@ -275,6 +278,18 @@
     {
       "path": "/api/cron/bot-routines",
       "schedule": "50 6 * * *"
+    },
+    {
+      "path": "/api/cron/dashboard-warm",
+      "schedule": "10 4 * * *"
+    },
+    {
+      "path": "/api/cron/dashboard-warm",
+      "schedule": "50 4 * * *"
+    },
+    {
+      "path": "/api/cron/dashboard-warm",
+      "schedule": "10 6 * * *"
     }
   ]
 }

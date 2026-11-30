@@ -117,6 +117,8 @@ export interface ResolvedWidget {
   config: Record<string, unknown>;
   data?: unknown;
   error?: string;
+  /** Streamed dashboard: the figures of this widget are still being read. */
+  pending?: boolean;
 }
 
 export interface WidgetConfigError extends Error {

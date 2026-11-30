@@ -1715,25 +1715,35 @@ export async function resolveWidgets(
   since: string,
   until: string,
   compare?: CompareRange | null,
+  /** Called as soon as ONE widget is ready (streamed dashboard: the fast widgets never wait for the slow ones). */
+  onResolved?: (widget: ResolvedWidget) => void,
 ): Promise<ResolvedWidget[]> {
   const ctx = await buildResolveContext(dashboard, since, until, compare);
 
   return Promise.all(
     widgets.map(async (w): Promise<ResolvedWidget> => {
-      let config: Record<string, unknown> = {};
+      const base = widgetShell(w);
+      let resolved: ResolvedWidget;
       try {
-        config = JSON.parse(w.config || "{}");
-      } catch { /* keep {} */ }
-      const base = { id: w.id, type: w.type, title: w.title, width: w.width, position: w.position, pageId: w.pageId ?? null, config };
-      try {
-        const data = await resolveWidgetData(w.type, config, ctx);
-        return { ...base, data };
+        const data = await resolveWidgetData(w.type, base.config, ctx);
+        resolved = { ...base, data };
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        return { ...base, error: message };
+        resolved = { ...base, error: message };
       }
+      try { onResolved?.(resolved); } catch { /* a closed stream never fails the resolution */ }
+      return resolved;
     }),
   );
+}
+
+/** A widget without its data: what the page can draw before the figures arrive. */
+export function widgetShell(w: { id: string; type: string; title: string | null; width: string; position: number; config: string; pageId?: string | null }): ResolvedWidget {
+  let config: Record<string, unknown> = {};
+  try {
+    config = JSON.parse(w.config || "{}");
+  } catch { /* keep {} */ }
+  return { id: w.id, type: w.type, title: w.title, width: w.width, position: w.position, pageId: w.pageId ?? null, config };
 }
 
 // ── Provisioning ─────────────────────────────────────────────────────────────

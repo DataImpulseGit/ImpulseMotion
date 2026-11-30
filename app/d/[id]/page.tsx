@@ -7,7 +7,7 @@
  * Period lives in the URL (?days=7|30|90) so views are shareable.
  */
 
-import { Fragment, useCallback, useEffect, useMemo, useState, use } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, use } from "react";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -30,6 +30,7 @@ interface DashboardPayload {
   until: string;
   rangeLabel?: string;
   partialDay?: boolean;
+  compare?: unknown;
   error?: string;
   pages?: DashboardPageInfo[];
   activePageId?: string | null;
@@ -37,6 +38,47 @@ interface DashboardPayload {
 }
 
 const NO_WIDGETS: ResolvedWidget[] = [];
+
+type StreamLine =
+  | ({ type: "shell" } & DashboardPayload)
+  | { type: "widget"; widget: ResolvedWidget }
+  | { type: "error"; error: string }
+  | { type: "done" };
+
+/** Reads the NDJSON lines of GET /api/dashboards/[id]?stream=1 as they arrive. */
+async function readDashboardStream(body: ReadableStream<Uint8Array>, onLine: (line: StreamLine) => void): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const flush = (text: string) => {
+    if (!text.trim()) return;
+    try { onLine(JSON.parse(text) as StreamLine); } catch { /* a cut line: the missing « done » reports it */ }
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      flush(buffer.slice(0, nl));
+      buffer = buffer.slice(nl + 1);
+    }
+  }
+  flush(buffer + decoder.decode());
+}
+
+/** Same dashboard page, period and comparison: a reload of what is already on screen. */
+function sameView(a: DashboardPayload, b: DashboardPayload): boolean {
+  return a.dashboard.id === b.dashboard.id && a.since === b.since && a.until === b.until
+    && (a.activePageId ?? null) === (b.activePageId ?? null) && JSON.stringify(a.compare ?? null) === JSON.stringify(b.compare ?? null);
+}
+
+/** A pending widget keeps the figures it already shows, unless its settings changed. */
+function keepFigures(next: ResolvedWidget, shown: ResolvedWidget[]): ResolvedWidget {
+  const old = shown.find((w) => w.id === next.id);
+  if (!old || old.pending || old.type !== next.type || JSON.stringify(old.config) !== JSON.stringify(next.config)) return next;
+  return { ...next, data: old.data, error: old.error };
+}
 
 const PERIODS = [
   { days: 7, label: "7 j" },
@@ -100,20 +142,50 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
     : isCmpCustom ? `&compare=custom&cmpSince=${cmpSince}&cmpUntil=${cmpUntil}`
     : "";
 
+  // Only the latest request may write: a slower, older one (period changed meanwhile) is dropped.
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    const live = () => loadSeq.current === seq;
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/dashboards/${id}?since=${range.since}&until=${range.until}${compareQuery}${pageParam ? `&page=${encodeURIComponent(pageParam)}` : ""}`);
+      // Streamed: the page is drawn at once and each widget fills in as soon as
+      // its figures are read — the fast ones never wait for the slow ones.
+      const res = await fetch(`/api/dashboards/${id}?since=${range.since}&until=${range.until}${compareQuery}${pageParam ? `&page=${encodeURIComponent(pageParam)}` : ""}&stream=1`);
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error ?? `Erreur ${res.status}`);
       }
-      setPayload(await res.json());
+      if (!res.body || !(res.headers.get("content-type") ?? "").includes("ndjson")) {
+        const body = await res.json();
+        if (live()) setPayload(body);
+        return;
+      }
+      let complete = false;
+      await readDashboardStream(res.body, (line) => {
+        if (!live()) return;
+        if (line.type === "shell") {
+          const { type: _type, ...shell } = line;
+          void _type;
+          // Same view reloaded (a widget was edited, moved…): the figures on screen stay until the new ones land.
+          setPayload((prev) => (prev && sameView(prev, shell) ? { ...shell, widgets: shell.widgets.map((w) => keepFigures(w, prev.widgets)) } : shell));
+        } else if (line.type === "widget") {
+          setPayload((prev) => (prev ? { ...prev, widgets: prev.widgets.map((w) => (w.id === line.widget.id ? line.widget : w)) } : prev));
+        } else if (line.type === "error") {
+          setPayload((prev) => (prev ? { ...prev, error: line.error } : prev));
+        } else if (line.type === "done") {
+          complete = true;
+        }
+      });
+      if (!complete) throw new Error("Chargement interrompu. Rechargez la page.");
     } catch (e) {
+      if (!live()) return;
       setError(e instanceof Error ? e.message : String(e));
+      // Nothing stays « en cours » after a failure.
+      setPayload((prev) => (prev ? { ...prev, widgets: prev.widgets.map((w) => (w.pending ? { ...w, pending: false, ...(w.data === undefined && !w.error ? { error: "Données non chargées." } : {}) } : w)) } : prev));
     } finally {
-      setLoading(false);
+      if (live()) setLoading(false);
     }
   }, [id, range.since, range.until, compareQuery, pageParam]);
 
@@ -443,7 +515,7 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
           const editing = isStaff && editMode && !!payload;
           const grid = (
             <PilotLinksContext.Provider value={isStaff}>
-            <div className={`grid grid-cols-6 gap-4 ${loading ? "opacity-60" : ""}`}>
+            <div className="grid grid-cols-6 gap-4">
               {widgets.map((w) => {
                 if (!editing || !payload) {
                   // Client view: untouched (no DnD wrapper, no handle).

@@ -35,7 +35,14 @@ import { VIDEO_METRICS, videoMetricNote } from "@/lib/video-metrics";
 const KPI_LABELS: Record<string, string> = METRIC_LABELS;
 
 
+/** Placeholder of a widget whose figures are still being read (streamed dashboard): about the height of the real one. */
+function PendingWidget({ type }: { type: string }) {
+  const height = type === "kpi" ? "h-16" : type === "text" ? "h-10" : type === "pacing" || type === "alerts" ? "h-24" : "h-56";
+  return <div role="status" aria-label="Chargement" className={`${height} rounded-lg bg-ui-line/40 animate-pulse`} />;
+}
+
 export function WidgetBody({ widget }: { widget: ResolvedWidget }) {
+  if (widget.pending && widget.data === undefined && !widget.error) return <PendingWidget type={widget.type} />;
   if (widget.error) {
     return (
       <div className="text-sm text-ui-warn/90 py-4 px-1">
