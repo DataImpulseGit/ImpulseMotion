@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBySegment, conversionActionId, customFields, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, metricValue, seriesFields, weekStart, weeksRange,
+  aggregateBySegment, conversionActionId, customFields, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, metricValue, seriesFields, tiktokCustomDays, tiktokCustomRows, tiktokFieldIsRead, weekStart, weeksRange,
 } from "@/lib/dashboard-custom";
 import { validateWidgetConfig } from "@/lib/dashboard-types";
 
@@ -204,5 +204,54 @@ describe("actions de conversion Google désignées par nom ou catégorie", () =>
   it("par jour aussi", () => {
     const days = googleCustomDays([], [{ ...action("2", "GA4 - Add to Cart", "ADD_TO_CART", 0, 0, 5, 0), segments: { date: "2026-11-23", conversionAction: "customers/1/conversionActions/2", conversionActionName: "GA4 - Add to Cart" } }]);
     expect(customSeries(days, named, "atc", { since: "2026-11-23", until: "2026-11-23" }, "day")?.points).toEqual([{ date: "2026-11-23", value: 5 }]);
+  });
+});
+
+describe("TikTok dans les métriques personnalisées", () => {
+  const tk = parseDefinitions({
+    segments: [{ name: "Zone", rules: [{ when: [{ field: "campaign", any: [{ op: "contains", value: "FR" }] }], value: "FR" }] }],
+    metrics: [
+      { id: "achats", name: "Achats", terms: [{ platform: "tiktok", kind: "tiktok_field", key: "complete_payment" }, { platform: "meta", kind: "meta_action", key: "purchase" }] },
+      { id: "leads", name: "Leads", terms: [{ platform: "tiktok", kind: "tiktok_field", key: "form" }] },
+    ],
+  });
+  const stats = { spend: 50, impressions: 1000, clicks: 20, conversions: 4, purchases: 3, purchaseValue: 210, videoViews: 400, videoViews2s: 300, videoP100: 40 };
+  it("lit les champs connus sous leurs deux noms, compte zéro pour un champ pas encore lu", () => {
+    const rows = tiktokCustomRows([{ name: "IA - FR - Spark", ...stats }]);
+    expect(metricValue(tk.metrics[0], rows[0])).toBe(3);
+    expect(metricValue(tk.metrics[1], rows[0])).toBe(0);
+    expect(tiktokFieldIsRead("total_purchase")).toBe(true);
+    expect(tiktokFieldIsRead("form")).toBe(false);
+    expect(aggregateBySegment(rows, tk.segments[0], tk.metrics[0]).get("FR")).toEqual({ cost: 50, impressions: 1000, clicks: 20, conversions: 3 });
+  });
+  it("par jour, avec les autres plateformes", () => {
+    const days = [...tiktokCustomDays([{ date: "2026-11-23", ...stats }, { ...stats }]), ...metaCustomDays([{ date_start: "2026-11-23", spend: "10", clicks: "1", impressions: "10", actions: [{ action_type: "purchase", value: "2" }] }])];
+    expect(days).toHaveLength(2);
+    expect(customSeries(days, tk, "achats", { since: "2026-11-23", until: "2026-11-23" }, "day")?.points).toEqual([{ date: "2026-11-23", value: 5 }]);
+    expect(customSeries(days, tk, "cost", { since: "2026-11-23", until: "2026-11-23" }, "day")?.points).toEqual([{ date: "2026-11-23", value: 60 }]);
+  });
+});
+
+describe("Meta comme dans les rapports hebdo", () => {
+  const insight = {
+    campaign_name: "C", spend: "50", clicks: "400", impressions: "9000",
+    actions: [{ action_type: "link_click", value: "250", "7d_click": "250" }, { action_type: "purchase", value: "18", "7d_click": "18", "1d_view": "20", "1d_click": "7" }],
+    action_values: [{ action_type: "purchase", value: "1821", "7d_click": "1821", "1d_view": "1058.84" }],
+  };
+  it("les clics : tous par défaut, ceux sur le lien quand le dashboard le demande", () => {
+    expect(metaCustomRows([insight], () => 0)[0].clicks).toBe(400);
+    const link = { linkClicks: true };
+    expect(metaCustomRows([insight], () => 0, link)[0].clicks).toBe(250);
+    expect(metaCustomRows([{ ...insight, inline_link_clicks: "251" }], () => 0, link)[0].clicks).toBe(251);
+    expect(metaCustomRows([{ campaign_name: "C", spend: "1", clicks: "9", impressions: "10" }], () => 0, link)[0].clicks).toBe(0);
+    expect(metaCustomDays([{ ...insight, date_start: "2026-11-23" }], link)[0].clicks).toBe(250);
+    expect(metaCustomDays([{ ...insight, date_start: "2026-11-23" }])[0].clicks).toBe(400);
+  });
+  it("sans fenêtre : le chiffre de Meta ; avec : la somme des fenêtres demandées", () => {
+    expect(metaCustomRows([insight], () => 0)[0].events["meta_action:purchase"]).toBe(18);
+    const both = metaCustomRows([insight], () => 0, { windows: ["7d_click", "1d_view"] })[0].events;
+    expect(both["meta_action:purchase"]).toBe(38);
+    expect(both["meta_action_value:purchase"]).toBeCloseTo(2879.84, 2);
+    expect(metaCustomDays([{ ...insight, date_start: "2026-11-23" }], { windows: ["1d_click"] })[0].events["meta_action:purchase"]).toBe(7);
   });
 });

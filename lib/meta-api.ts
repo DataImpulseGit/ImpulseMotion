@@ -157,7 +157,15 @@ export interface Paged<T> {
 export interface PagedOptions {
   /** Hard cap on rows returned (default META_DEFAULT_MAX). */
   max?: number;
+  /**
+   * Attribution windows to break every action down by (« 7d_click », « 1d_view »…):
+   * each action then carries one figure per window next to its `value`.
+   */
+  attributionWindows?: readonly string[];
 }
+
+const windowsParam = (opts: PagedOptions): Record<string, string> =>
+  opts.attributionWindows?.length ? { action_attribution_windows: JSON.stringify(opts.attributionWindows) } : {};
 
 /** Generous default: complete lists for any realistic account. */
 export const META_DEFAULT_MAX = 5000;
@@ -1295,6 +1303,7 @@ export async function getCampaignInsightsPaged(
       level: "campaign",
       time_range: JSON.stringify(timeRange),
       limit: "500",
+      ...windowsParam(opts),
     },
     opts.max ?? META_DEFAULT_MAX,
   );
@@ -1340,6 +1349,7 @@ export async function getAccountDailyInsightsPaged(
     time_range: JSON.stringify(timeRange),
     time_increment: "1",
     limit: "500",
+    ...windowsParam(opts),
   }, opts.max ?? META_DEFAULT_MAX);
   return { data: res.data.map((r) => normalizeAccountRow(r, accountId)), truncated: res.truncated };
 }

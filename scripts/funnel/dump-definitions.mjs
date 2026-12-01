@@ -31,8 +31,10 @@ for (const [wid, name] of ws) {
     }
     const fields = [];
     for (let i = 0; i < ids.length; i += 8) { const d = await call("describe_field", { workspace_id: wid, field_ids: ids.slice(i, i + 8), include_rules: true }); fields.push(...(d.fields ?? [{ error: d.error, ids: ids.slice(i, i + 8) }])); }
+    // « Clicks » is defined per workspace (link clicks or every click on Meta…): its rules say which.
+    const common = (await call("describe_field", { workspace_id: wid, field_ids: ["common-clicks"], include_rules: true })).fields ?? [];
     const sources = await call("search_fields", { mode: "browse", workspace_id: wid, category: "source", limit: 200 });
-    fs.writeFileSync(file, JSON.stringify({ workspace_id: wid, name, currency: loaded.currency, platforms: (loaded.dataset_groups ?? []).map((g) => g.platform_name), fields, sources }, null, 1));
+    fs.writeFileSync(file, JSON.stringify({ workspace_id: wid, name, currency: loaded.currency, platforms: (loaded.dataset_groups ?? []).map((g) => g.platform_name), fields, common, sources }, null, 1));
     console.log("ok", name, "champs:", fields.length);
   } catch (e) { console.log("KO", name, e.message); }
 }

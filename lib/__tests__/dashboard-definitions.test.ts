@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fromFunnelFields, parseDefinitions, ratioValue, segmentFields, segmentValue, termsFor, testText } from "@/lib/dashboard-definitions";
+import { fromFunnelFields, metaWindowsFromFunnelLabel, parseDefinitions, ratioValue, segmentFields, segmentValue, termsFor, testText } from "@/lib/dashboard-definitions";
 
 const zone = {
   id: "zone", name: "Zone", fallback: "Undefined",
@@ -229,5 +229,20 @@ describe("Funnel : règles par compte (sourceName) et par date", () => {
   it("une date encore à venir n'est pas tranchée", () => {
     const r = fromFunnelFields([leads], { today: "2025-06-01" });
     expect([...r.partial, ...r.skipped].map((p) => p.reason).join(" ")).toContain("date");
+  });
+});
+
+describe("attribution Meta du dashboard", () => {
+  it("ne garde que des fenêtres connues, dans l'ordre de Meta", () => {
+    expect(parseDefinitions({ metaWindows: ["1d_view", "7d_click", "42d_click", 3] }).metaWindows).toEqual(["7d_click", "1d_view"]);
+    expect(parseDefinitions({ metaWindows: [] }).metaWindows).toBeUndefined();
+    expect(parseDefinitions({}).metaWindows).toBeUndefined();
+    expect(parseDefinitions({ metaClicks: "link" }).metaClicks).toBe("link");
+    expect(parseDefinitions({ metaClicks: "all" }).metaClicks).toBeUndefined();
+  });
+  it("se lit dans le libellé de la source Funnel", () => {
+    expect(metaWindowsFromFunnelLabel("Ad | 7-day click, 1-day view | Actions, Conversions, Ad Creative, Video")).toEqual(["7d_click", "1d_view"]);
+    expect(metaWindowsFromFunnelLabel("Ad | 7-day click | Actions, Conversions, Video")).toEqual(["7d_click"]);
+    expect(metaWindowsFromFunnelLabel("Ad | Actions, Conversions, Ad Creative, Video")).toBeNull();
   });
 });

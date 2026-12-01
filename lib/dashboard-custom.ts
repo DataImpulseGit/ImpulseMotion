@@ -107,24 +107,77 @@ export function googleCustomRows(metricRows: Array<Record<string, unknown>>, act
   return [...byKey.values()];
 }
 
+type MetaAction = { action_type?: string; value?: unknown } & Record<string, unknown>;
 export interface MetaCampaignLike {
   campaign_name?: string | null;
-  spend?: unknown; clicks?: unknown; impressions?: unknown;
-  actions?: Array<{ action_type?: string; value?: unknown }> | null;
-  action_values?: Array<{ action_type?: string; value?: unknown }> | null;
+  spend?: unknown; clicks?: unknown; impressions?: unknown; inline_link_clicks?: unknown;
+  actions?: MetaAction[] | null;
+  action_values?: MetaAction[] | null;
+}
+
+/** One action's count: Meta's own figure, or the sum of the attribution windows asked for. */
+const actionAmount = (a: MetaAction, windows?: readonly string[]): number => (windows?.length ? windows.reduce((n, w) => n + num(a[w]), 0) : num(a.value));
+
+function metaEvents(i: MetaCampaignLike, windows?: readonly string[]): Record<string, number> {
+  const events: Record<string, number> = {};
+  for (const a of i.actions ?? []) if (a.action_type) events[eventKey("meta_action", a.action_type)] = actionAmount(a, windows);
+  for (const a of i.action_values ?? []) if (a.action_type) events[eventKey("meta_action_value", a.action_type)] = actionAmount(a, windows);
+  return events;
+}
+
+/** How a dashboard reads Meta: attribution windows to add up, and whether « clicks » are link clicks only. */
+export interface MetaReading { windows?: readonly string[]; linkClicks?: boolean }
+const metaClicks = (i: MetaCampaignLike, reading?: MetaReading): number => (reading?.linkClicks ? metaLinkClicks(i) : num(i.clicks));
+
+/** Link clicks only — not every click on the ad (likes, « see more »…). */
+function metaLinkClicks(i: MetaCampaignLike): number {
+  if (i.inline_link_clicks !== undefined && i.inline_link_clicks !== null) return num(i.inline_link_clicks);
+  const link = (i.actions ?? []).find((a) => a.action_type === "link_click");
+  return link ? num(link.value) : 0;
 }
 
 /** Meta rows from campaign-level insights; `conversionsOf` applies the account's conversion event. */
-export function metaCustomRows<T extends MetaCampaignLike>(insights: T[], conversionsOf: (row: T) => number): CustomRow[] {
-  return insights.map((i) => {
-    const events: Record<string, number> = {};
-    for (const a of i.actions ?? []) if (a.action_type) events[eventKey("meta_action", a.action_type)] = num(a.value);
-    for (const a of i.action_values ?? []) if (a.action_type) events[eventKey("meta_action_value", a.action_type)] = num(a.value);
-    return {
-      platform: "meta" as const, campaign: String(i.campaign_name ?? ""), adGroup: null,
-      cost: num(i.spend), clicks: num(i.clicks), impressions: num(i.impressions), conversions: conversionsOf(i), events,
-    };
-  });
+export function metaCustomRows<T extends MetaCampaignLike>(insights: T[], conversionsOf: (row: T) => number, reading?: MetaReading): CustomRow[] {
+  return insights.map((i) => ({
+    platform: "meta" as const, campaign: String(i.campaign_name ?? ""), adGroup: null,
+    cost: num(i.spend), clicks: metaClicks(i, reading), impressions: num(i.impressions), conversions: conversionsOf(i), events: metaEvents(i, reading?.windows),
+  }));
+}
+
+/** The TikTok figures the app reads, as a row or a day gives them. */
+export interface TikTokLike {
+  name?: string | null; date?: string | null;
+  spend: number; impressions: number; clicks: number; conversions: number;
+  purchases: number; purchaseValue: number; videoViews: number; videoViews2s: number; videoP100: number;
+}
+
+/**
+ * TikTok report fields a metric may name (TikTok's own names, and the ones the
+ * agency's reporting hub uses), each read from one of the figures above.
+ * A field outside this list is not read yet: the metric counts nothing for it.
+ */
+const TIKTOK_FIELDS: Record<string, keyof TikTokLike> = {
+  conversion: "conversions", conversions: "conversions",
+  total_purchase: "purchases", complete_payment: "purchases", purchase: "purchases", total_complete_payment: "purchases",
+  total_purchase_value: "purchaseValue", complete_payment_value: "purchaseValue", total_complete_payment_value: "purchaseValue", value: "purchaseValue",
+  video_play_actions: "videoViews", total_play: "videoViews",
+  video_watched_2s: "videoViews2s", play_duration_2s: "videoViews2s",
+  video_views_p100: "videoP100", play_over: "videoP100",
+};
+export const tiktokFieldIsRead = (key: string): boolean => key in TIKTOK_FIELDS;
+
+function tiktokEvents(r: TikTokLike): Record<string, number> {
+  const events: Record<string, number> = {};
+  for (const [field, from] of Object.entries(TIKTOK_FIELDS)) events[eventKey("tiktok_field", field)] = num(r[from]);
+  return events;
+}
+
+/** TikTok campaign rows (the advertisers already merged). */
+export function tiktokCustomRows(rows: TikTokLike[]): CustomRow[] {
+  return rows.map((r) => ({
+    platform: "tiktok" as const, campaign: String(r.name ?? ""), adGroup: null,
+    cost: num(r.spend), clicks: num(r.clicks), impressions: num(r.impressions), conversions: num(r.conversions), events: tiktokEvents(r),
+  }));
 }
 
 const isValueKind = (t: MetricTerm) => t.kind === "google_conversion_value";
@@ -235,16 +288,20 @@ export function googleCustomDays(metricRows: Array<Record<string, unknown>>, act
 }
 
 /** Meta days from account-level insights read with one row per day. */
-export function metaCustomDays(insights: Array<MetaCampaignLike & { date_start?: string | null }>): CustomDay[] {
+export function metaCustomDays(insights: Array<MetaCampaignLike & { date_start?: string | null }>, reading?: MetaReading): CustomDay[] {
   const out: CustomDay[] = [];
   for (const i of insights) {
     if (!i.date_start) continue;
-    const events: Record<string, number> = {};
-    for (const a of i.actions ?? []) if (a.action_type) events[eventKey("meta_action", a.action_type)] = num(a.value);
-    for (const a of i.action_values ?? []) if (a.action_type) events[eventKey("meta_action_value", a.action_type)] = num(a.value);
-    out.push({ date: i.date_start, platform: "meta", cost: num(i.spend), clicks: num(i.clicks), impressions: num(i.impressions), events });
+    out.push({ date: i.date_start, platform: "meta", cost: num(i.spend), clicks: metaClicks(i, reading), impressions: num(i.impressions), events: metaEvents(i, reading?.windows) });
   }
   return out;
+}
+
+/** TikTok days (the advertisers already summed). */
+export function tiktokCustomDays(rows: TikTokLike[]): CustomDay[] {
+  return rows.filter((r) => !!r.date).map((r) => ({
+    date: String(r.date), platform: "tiktok" as const, cost: num(r.spend), clicks: num(r.clicks), impressions: num(r.impressions), events: tiktokEvents(r),
+  }));
 }
 
 const DAY_MS = 86_400_000;

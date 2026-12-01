@@ -17,7 +17,7 @@ import { cached, cachedWithMeta, ttlForRange } from "@/lib/kpi-cache";
 import { ga4Date, getDashboardGa4Property, runGa4Report, type Ga4Property } from "@/lib/ga4";
 import { parseDefinitions, segmentFields, type DashboardDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBySegment, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, weeksRange,
+  aggregateBySegment, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, tiktokCustomDays, tiktokCustomRows, weeksRange,
   type CustomDay, type CustomRow, type CustomUnit,
 } from "@/lib/dashboard-custom";
 import { GA4_TABLE_METRICS, ga4Display, type Ga4DimensionId, type Ga4KpiData, type Ga4MetricId, type Ga4TableData, type Ga4TimeseriesData } from "@/lib/ga4-metrics";
@@ -1786,8 +1786,22 @@ async function googleCustomRowsFor(customerId: string, since: string, until: str
 
 interface CustomLoad { rows: CustomRow[]; errors: string[]; currency: string | null }
 
+/**
+ * TikTok advertisers that enter the custom figures: all of them when their
+ * currency is the dashboard's (two currencies are never summed), none otherwise — and it is said.
+ */
+function tiktokForCustom(ctx: ResolveContext): { ids: string[]; skipped: string | null } {
+  const ids = ctx.binding.tiktokAdvertiserIds;
+  if (!ids.length) return { ids: [], skipped: null };
+  const own = ctx.binding.tiktokCurrency;
+  if (ctx.currency && own && own !== ctx.currency) return { ids: [], skipped: `TikTok est en ${own}, le dashboard en ${ctx.currency} : ses chiffres ne sont pas comptés ici` };
+  return { ids, skipped: null };
+}
+
 /** Campaign rows of every bound platform that the definitions can read (Meta, Google). */
 async function loadCustomRows(ctx: ResolveContext, since: string, until: string, opts: { googleAdGroups: boolean; platforms?: string[] }): Promise<CustomLoad> {
+  const { metaWindows: windows, metaClicks } = await definitionsOf(ctx);
+  const linkClicks = metaClicks === "link";
   const rows: CustomRow[] = [];
   const errors: string[] = [];
   const wants = (p: string) => !opts.platforms || opts.platforms.includes(p);
@@ -1799,17 +1813,24 @@ async function loadCustomRows(ctx: ResolveContext, since: string, until: string,
   }
   if (ctx.binding.metaAccountId && wants("meta")) {
     const accountId = ctx.binding.metaAccountId;
+    // Asked-for attribution windows change what Meta answers: their own cache entry.
     jobs.push(cachedWithMeta(
-      `meta:campaigns:${accountId}:${since}_${until}`,
-      () => getCampaignInsightsPaged(ctx.token, accountId, { since, until }),
+      `meta:campaigns:${accountId}:${since}_${until}${windows ? `:w=${windows.join("+")}` : ""}`,
+      () => getCampaignInsightsPaged(ctx.token, accountId, { since, until }, windows ? { attributionWindows: windows } : {}),
       { ttlMs: ttlForRange({ since, until }) },
-    ).then((res) => { rows.push(...metaCustomRows(res.data.data, (i) => purchasesFor(i, ctx.conversionEvent))); })
+    ).then((res) => { rows.push(...metaCustomRows(res.data.data, (i) => purchasesFor(i, ctx.conversionEvent), { windows, linkClicks })); })
       .catch((e) => { errors.push(`Meta : ${errMsg(e)}`); }));
   }
+  const tiktok = tiktokForCustom(ctx);
+  if (tiktok.ids.length && wants("tiktok")) {
+    jobs.push(tiktokCampaigns(tiktok.ids, since, until)
+      .then((r) => { rows.push(...tiktokCustomRows(r)); })
+      .catch((e) => { errors.push(`TikTok : ${errMsg(e)}`); }));
+  }
   await Promise.all(jobs);
-  if (ctx.binding.tiktokAdvertiserIds.length > 0 && wants("tiktok")) errors.push("TikTok n'est pas encore compté dans les segments et métriques personnalisées");
-  if (rows.length === 0 && errors.length > 0 && !ctx.binding.tiktokAdvertiserIds.length) throw issue(errors.join(" · "));
-  return { rows, errors, currency: ctx.currency };
+  if (tiktok.skipped && wants("tiktok")) errors.push(tiktok.skipped);
+  if (rows.length === 0 && errors.length > 0) throw issue(errors.join(" · "));
+  return { rows, errors, currency: ctx.currency ?? (tiktok.ids.length ? ctx.binding.tiktokCurrency : null) };
 }
 
 async function resolveSegmentTable(cfg: Record<string, unknown>, ctx: ResolveContext) {
@@ -1845,6 +1866,8 @@ async function resolveSegmentTable(cfg: Record<string, unknown>, ctx: ResolveCon
 
 /** Account-level days of every bound platform the definitions can read, with each day's events. */
 async function loadCustomDays(ctx: ResolveContext, since: string, until: string): Promise<{ days: CustomDay[]; errors: string[] }> {
+  const { metaWindows: windows, metaClicks } = await definitionsOf(ctx);
+  const linkClicks = metaClicks === "link";
   const days: CustomDay[] = [];
   const errors: string[] = [];
   const jobs: Array<Promise<void>> = [];
@@ -1860,15 +1883,21 @@ async function loadCustomDays(ctx: ResolveContext, since: string, until: string)
   if (ctx.binding.metaAccountId) {
     const accountId = ctx.binding.metaAccountId;
     jobs.push(cachedWithMeta(
-      `meta:daily:${accountId}:${since}_${until}`,
-      () => getAccountDailyInsightsPaged(ctx.token, `act_${accountId}`, { since, until }),
+      `meta:daily:${accountId}:${since}_${until}${windows ? `:w=${windows.join("+")}` : ""}`,
+      () => getAccountDailyInsightsPaged(ctx.token, `act_${accountId}`, { since, until }, windows ? { attributionWindows: windows } : {}),
       { ttlMs: ttlForRange({ since, until }) },
-    ).then((res) => { days.push(...metaCustomDays(res.data.data)); })
+    ).then((res) => { days.push(...metaCustomDays(res.data.data, { windows, linkClicks })); })
       .catch((e) => { errors.push(`Meta : ${errMsg(e)}`); }));
   }
+  const tiktok = tiktokForCustom(ctx);
+  if (tiktok.ids.length) {
+    jobs.push(tiktokDaily(tiktok.ids, since, until)
+      .then((r) => { days.push(...tiktokCustomDays(r)); })
+      .catch((e) => { errors.push(`TikTok : ${errMsg(e)}`); }));
+  }
   await Promise.all(jobs);
-  if (ctx.binding.tiktokAdvertiserIds.length > 0) errors.push("TikTok n'est pas encore compté dans les segments et métriques personnalisées");
-  if (days.length === 0 && errors.length > 0 && !ctx.binding.tiktokAdvertiserIds.length) throw issue(errors.join(" · "));
+  if (tiktok.skipped) errors.push(tiktok.skipped);
+  if (days.length === 0 && errors.length > 0) throw issue(errors.join(" · "));
   return { days, errors };
 }
 

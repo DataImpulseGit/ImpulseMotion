@@ -56,7 +56,20 @@ export interface MetricDef { id: string; name: string; unit: "number" | "money";
 export const BASE_MEASURES = ["cost", "clicks", "impressions"] as const;
 export interface RatioDef { id: string; name: string; unit: "number" | "money" | "percent"; numerator: string; denominator: string }
 
-export interface DashboardDefinitions { segments: SegmentDef[]; metrics: MetricDef[]; ratios: RatioDef[] }
+/** Meta attribution windows whose conversions are added up (« 7 j clic + 1 j vue » = ["7d_click", "1d_view"]). */
+export const META_WINDOWS = ["1d_click", "7d_click", "28d_click", "1d_view", "1d_ev"] as const;
+export type MetaWindow = (typeof META_WINDOWS)[number];
+
+export interface DashboardDefinitions {
+  segments: SegmentDef[]; metrics: MetricDef[]; ratios: RatioDef[];
+  /**
+   * How Meta conversions are attributed in this dashboard's custom figures.
+   * Absent = each ad set's own setting (what Ads Manager shows by default).
+   */
+  metaWindows?: MetaWindow[];
+  /** "link" = Meta « clicks » are link clicks only (some weekly reports count them so); absent = every click on the ad. */
+  metaClicks?: "link";
+}
 export const EMPTY_DEFINITIONS: DashboardDefinitions = { segments: [], metrics: [], ratios: [] };
 
 const MAX = { segments: 12, rules: 80, conditions: 6, tests: 12, metrics: 40, terms: 40, ratios: 40, text: 120 };
@@ -173,7 +186,19 @@ export function parseDefinitions(input: unknown): DashboardDefinitions {
     const unit = r.unit === "money" || r.unit === "percent" ? r.unit : "number";
     ratios.push({ id: uniqueId(r.id, name), name, unit, numerator, denominator });
   }
-  return { segments, metrics, ratios };
+  const metaWindows = META_WINDOWS.filter((w) => arr(raw.metaWindows).includes(w));
+  return { segments, metrics, ratios, ...(metaWindows.length ? { metaWindows } : {}), ...(raw.metaClicks === "link" ? { metaClicks: "link" as const } : {}) };
+}
+
+/** « Ad | 7-day click, 1-day view | Actions… » (the label of a Funnel Facebook source) → the windows it reads; null = the ad sets' own setting. */
+export function metaWindowsFromFunnelLabel(label: string): MetaWindow[] | null {
+  const out: MetaWindow[] = [];
+  for (const m of label.matchAll(/(\d+)-day (click|view)/g)) {
+    const w = `${m[1]}d_${m[2]}`;
+    const known = META_WINDOWS.find((x) => x === w);
+    if (known && !out.includes(known)) out.push(known);
+  }
+  return out.length ? out : null;
 }
 
 function kindFitsPlatform(kind: TermKind, platform: DefPlatform): boolean {

@@ -11,7 +11,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Card } from "@/components/ui/surface";
 import {
   BASE_MEASURES, segmentValue,
-  type Condition, type DashboardDefinitions, type DefPlatform, type MetricDef, type MetricTerm, type NameField,
+  type Condition, type DashboardDefinitions, type DefPlatform, type MetaWindow, type MetricDef, type MetricTerm, type NameField,
   type RatioDef, type SegmentDef, type SegmentRule, type TextOp,
 } from "@/lib/dashboard-definitions";
 
@@ -349,11 +349,37 @@ export function DefinitionsEditor({ dashboardId, onDone, onCancel }: { dashboard
               </>
             )}
           </div>
+          <label className="mt-4 flex flex-wrap items-center gap-2 text-xs text-ui-fg2">
+            Conversions Meta attribuées :
+            <select
+              value={(defs.metaWindows ?? []).join("+")}
+              onChange={(e) => { const { metaWindows: _old, ...rest } = defs; void _old; setDefs(e.target.value ? { ...rest, metaWindows: e.target.value.split("+") as MetaWindow[] } : rest); }}
+              className={inputCls}
+              title="La fenêtre d'attribution des conversions Meta dans les KPI, courbes et tableaux personnalisés de ce dashboard"
+            >
+              <option value="">selon le réglage de chaque ensemble de publicités (comme Ads Manager)</option>
+              <option value="7d_click">7 jours après un clic</option>
+              <option value="7d_click+1d_view">7 jours après un clic + 1 jour après une vue</option>
+              <option value="1d_click">1 jour après un clic</option>
+              <option value="1d_click+1d_view">1 jour après un clic + 1 jour après une vue</option>
+            </select>
+          </label>
+          <label className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ui-fg2">
+            Clics Meta comptés :
+            <select
+              value={defs.metaClicks ?? ""}
+              onChange={(e) => { const { metaClicks: _old, ...rest } = defs; void _old; setDefs(e.target.value === "link" ? { ...rest, metaClicks: "link" } : rest); }}
+              className={inputCls}
+            >
+              <option value="">tous les clics sur la publicité</option>
+              <option value="link">les clics sur le lien seulement</option>
+            </select>
+          </label>
           {notice && <div className="text-xs text-ui-warn mt-3">{notice}</div>}
           {error && <div className="text-xs text-ui-neg mt-3">{error}</div>}
           <div className="mt-4 flex items-center gap-3">
             <button type="button" onClick={save} disabled={saving} className={primaryBtnCls}>{saving ? "Enregistrement…" : "Enregistrer les définitions"}</button>
-            <span className="text-[11px] text-ui-muted">TikTok n&apos;est pas encore compté dans les segments et métriques personnalisées.</span>
+            <span className="text-[11px] text-ui-muted">TikTok : conversions, achats et leur valeur, vues vidéo (lectures, 2 s, 100 %). Les autres champs du rapport ne sont pas encore lus.</span>
           </div>
         </>
       )}

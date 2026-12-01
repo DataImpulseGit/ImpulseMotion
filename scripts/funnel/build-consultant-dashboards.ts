@@ -11,7 +11,7 @@ import path from "node:path";
 import { prisma } from "@/lib/prisma";
 import { createDashboardForUser, extractRows } from "@/lib/dashboard-widgets";
 import { createPageWithWidgets, validatePageWidgets } from "@/lib/dashboard-pages";
-import { fromFunnelFields, parseDefinitions, type DefPlatform, type FunnelField } from "@/lib/dashboard-definitions";
+import { fromFunnelFields, metaWindowsFromFunnelLabel, parseDefinitions, type DefPlatform, type FunnelField } from "@/lib/dashboard-definitions";
 import { mainMetric, pageTemplate } from "@/lib/dashboard-page-templates";
 import { getAccountInsightsCachedWithMeta } from "@/lib/insights";
 import { getMetaSystemToken } from "@/lib/meta-api";
@@ -20,13 +20,14 @@ import { lastFullDays } from "@/lib/date-ranges";
 
 const OWNER = "bot@impulse-analytics.com";
 /** Le compte principal de chaque client (Funnel en liste parfois plusieurs : pays, anciens comptes). */
-const TARGETS: Array<{ file: string; name: string; meta?: string; google?: string; existing?: string; note?: string }> = [
+const TARGETS: Array<{ file: string; name: string; meta?: string; google?: string; existing?: string; note?: string; metaActions?: Record<string, [string, string]> }> = [
   { file: "B_aba", name: "Béaba", meta: "1427783260871010" },
   { file: "Cotton_Bird", name: "Cotton Bird", meta: "108994799191266", note: "compte France ; Espagne, Pays-Bas et Allemagne ont chacun leur compte Meta" },
   { file: "France_Montgolfiere", name: "France Montgolfière", meta: "361878548", google: "6123576469", note: "le compte Google « Airshow » (1854416760) n'est pas compté" },
   { file: "Hellin_Taquin", name: "Hellin", meta: "630401743416154", google: "3028549174", note: "comptes Meta Taquin et ancien Hellin non comptés" },
   { file: "ICN", name: "ICN", existing: "cmx3evz090024fuat9hgnkrlc" },
-  { file: "Joista", name: "Joïsta", meta: "2587283798144117" },
+  // Fiche HQ projects/joista/client.yaml : l'achat est la conversion personnalisée « Achat » ; Funnel la désigne par un code d'événement pixel que Meta ne rend pas.
+  { file: "Joista", name: "Joïsta", meta: "2587283798144117", metaActions: { "offsite_conversion.fb_pixel_custom.f13c4fbf062ec423428436096071c317": ["offsite_conversion.custom.1115123507182550", "Achat (conv. perso)"] } },
   { file: "Kiddom", name: "Kiddom", google: "1389897830" },
   { file: "Leroy_Merlin", name: "Leroy Merlin South Africa", meta: "1229846817158973", google: "1043604752" },
   { file: "LuxTrust", name: "LuxTrust", google: "7663625249" },
@@ -57,8 +58,11 @@ async function readable(t: { meta?: string; google?: string }): Promise<{ meta?:
   return out;
 }
 
-interface FunnelDump { fields: FunnelField[]; sources: { source_groups?: Array<{ platform: string; remote_key: string; sources: Array<{ name: string }> }> } }
+interface FunnelDump { fields: FunnelField[]; common?: unknown; sources: { source_groups?: Array<{ platform: string; remote_key: string; sources: Array<{ name: string; definition_label?: string }> }> } }
 const FUNNEL_PLATFORM: Record<string, DefPlatform> = { adwords: "google", facebookads: "meta", tiktok: "tiktok" };
+
+/** Quand un compte Meta a plusieurs sources Funnel : celle sans fenêtre imposée, sinon 7 j clic + 1 j vue, 7 j clic, 1 j clic. */
+const metaSourceRank = (label: string): number => (/^Ad \| Actions/.test(label) ? 1 : /7-day click, 1-day view/.test(label) ? 2 : /7-day click/.test(label) ? 3 : /1-day click/.test(label) ? 4 : 9);
 
 /** Les définitions du client, les règles écrites par compte tranchées pour les comptes du dashboard. */
 function convert(dir: string, t: (typeof TARGETS)[number], bound?: { meta?: string | null; google?: string | null }) {
@@ -72,7 +76,18 @@ function convert(dir: string, t: (typeof TARGETS)[number], bound?: { meta?: stri
     if (p !== "tiktok" && g.remote_key.split(":").pop() !== ids[p]) continue;
     sourceNames[p] = [...(sourceNames[p] ?? []), ...g.sources.map((x) => x.name)];
   }
-  return fromFunnelFields(dump.fields.filter((f) => f.field_id), { sourceNames }).definitions;
+  const definitions = fromFunnelFields(dump.fields.filter((f) => f.field_id), { sourceNames }).definitions;
+  // L'attribution Meta du rapport = celle de la source Funnel du compte (« Ad | 7-day click, 1-day view | … »).
+  const metaSource = (dump.sources.source_groups ?? []).find((g) => g.platform === "facebookads" && g.remote_key.split(":").pop() === ids.meta)?.sources.filter((x) => /^Ad \| /.test(x.definition_label ?? "")).sort((a, b) => metaSourceRank(a.definition_label ?? "") - metaSourceRank(b.definition_label ?? ""))[0];
+  const metaWindows = metaSource ? metaWindowsFromFunnelLabel(metaSource.definition_label ?? "") : null;
+  // Actions Meta que Funnel nomme autrement que Meta : la correspondance connue du client.
+  for (const m of definitions.metrics) for (const term of m.terms) {
+    const known = term.platform === "meta" ? t.metaActions?.[term.key] : undefined;
+    if (known) { term.key = known[0]; term.label = known[1]; }
+  }
+  // « Clicks » de l'espace Funnel : s'il lit facebookads-actions.link_click, le dashboard compte les clics sur le lien.
+  const linkClicks = JSON.stringify(dump.common ?? []).includes("facebookads-actions.link_click");
+  return { ...definitions, ...(metaWindows ? { metaWindows } : {}), ...(linkClicks ? { metaClicks: "link" as const } : {}) };
 }
 
 async function main() {
