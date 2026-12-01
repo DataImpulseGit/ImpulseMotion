@@ -13,15 +13,21 @@ const call = async (name, args) => { const r = await rpc("tools/call", { name, a
 await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "impulsemotion", version: "1.0.0" } });
 await rpc("notifications/initialized", undefined, true);
 const ws = fs.readFileSync(process.env.FUNNEL_WORKSPACES || "workspaces.txt", "utf8").trim().split("\n").map((l) => l.split(" | ")).filter(([, n]) => !/\(OFF|Standby|Template/i.test(n));
+// Funnel's own fields listed in the custom groups (not agency definitions).
+const BUILT_IN = /^(ad|adGroup|campaign|media-type|paid-organic|traffic-source|budget_remaining|budget_pacing|common-.+)$/;
+const OUT = process.env.FUNNEL_OUT || "funnel-defs";
+fs.mkdirSync(OUT, { recursive: true });
 for (const [wid, name] of ws) {
-  const file = "funnel-defs/" + name.replace(/[^A-Za-z0-9]+/g, "_") + ".json";
+  const file = OUT + "/" + name.replace(/[^A-Za-z0-9]+/g, "_") + ".json";
   if (fs.existsSync(file)) continue;
   try {
     const loaded = await call("load_workspace", { workspace_id: wid });
     const ids = [];
     for (const category of ["dimension", "measure", "metric"]) {
-      const r = await call("search_fields", { mode: "browse", workspace_id: wid, category, search: "cf1", limit: 200 });
-      for (const k of Object.keys(r)) if (Array.isArray(r[k])) for (const f of r[k]) if (f?.id) ids.push(f.id);
+      // Custom fields live in the « custom » groups. Their ids start with cf1… (recent) or dim-… / other prefixes (older):
+      // searching "cf1" alone missed the older ones (Liferay « Zone », « Brand / Non-Brand »).
+      const r = await call("search_fields", { mode: "browse", workspace_id: wid, category, group: category === "dimension" ? "custom-dims" : "custom", limit: 200 });
+      for (const k of Object.keys(r)) if (Array.isArray(r[k])) for (const f of r[k]) if (f?.id && !BUILT_IN.test(f.id)) ids.push(f.id);
     }
     const fields = [];
     for (let i = 0; i < ids.length; i += 8) { const d = await call("describe_field", { workspace_id: wid, field_ids: ids.slice(i, i + 8), include_rules: true }); fields.push(...(d.fields ?? [{ error: d.error, ids: ids.slice(i, i + 8) }])); }
