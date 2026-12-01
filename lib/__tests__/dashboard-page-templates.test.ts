@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import { parseDefinitions } from "@/lib/dashboard-definitions";
+import { mainMetric, pageTemplate } from "@/lib/dashboard-page-templates";
+import { validateWidgetConfig } from "@/lib/dashboard-types";
+
+const defs = parseDefinitions({
+  segments: [
+    { name: "Creative", rules: [{ platform: "meta", when: [{ field: "ad", any: [{ op: "regex", value: "\\[(.*?)\\]" }] }], value: "", capture: { group: 1 } }] },
+    { name: "Zone", rules: [{ when: [{ field: "campaign", any: [{ op: "contains", value: "NA" }] }], value: "NA" }] },
+    { name: "Brand / Non-Brand", rules: [{ platform: "google", when: [], value: "Non-Brand" }] },
+    { name: "Vide", rules: [] },
+  ],
+  metrics: [
+    { name: "Engagements", terms: [{ platform: "meta", kind: "meta_action", key: "post_engagement" }] },
+    { name: "Leads", terms: [{ platform: "meta", kind: "meta_action", key: "lead" }] },
+  ],
+  ratios: [
+    { name: "CP Lead", unit: "money", numerator: "cost", denominator: "leads" },
+    { name: "CR% Lead", unit: "percent", numerator: "leads", denominator: "clicks" },
+  ],
+});
+const empty = parseDefinitions({});
+
+describe("modèles de page", () => {
+  it("GA4 : exige une propriété rattachée, donne des widgets valides", () => {
+    expect(() => pageTemplate("ga4", { definitions: empty, hasGa4: false })).toThrow(/propriété GA4/);
+    const page = pageTemplate("ga4", { definitions: empty, hasGa4: true });
+    expect(page.widgets.length).toBeGreaterThan(8);
+    for (const w of page.widgets) expect(() => validateWidgetConfig(w.type, w.config)).not.toThrow();
+  });
+
+  it("suivi hebdo : la métrique du rapport, ses ratios, trois courbes 8 semaines, un tableau par segment lisible", () => {
+    expect(mainMetric(defs)?.id).toBe("leads");
+    const page = pageTemplate("weekly", { definitions: defs, hasGa4: false });
+    for (const w of page.widgets) expect(() => validateWidgetConfig(w.type, w.config)).not.toThrow();
+    expect(page.widgets.filter((w) => w.type === "custom_kpi").map((w) => w.config.metric)).toEqual(["leads", "cp_lead", "cr_lead"]);
+    expect(page.widgets.filter((w) => w.type === "custom_timeseries").map((w) => w.config)).toEqual([
+      { metric: "cost", weeks: 8 }, { metric: "leads", weeks: 8 }, { metric: "cp_lead", weeks: 8 },
+    ]);
+    // « Creative » se lit dans le nom des annonces (pas encore lu par les tableaux), « Vide » n'a pas de règle.
+    expect(page.widgets.filter((w) => w.type === "segment_table").map((w) => w.config)).toEqual([
+      { segment: "brand_non_brand", metric: "leads" }, { segment: "zone", metric: "leads" },
+    ]);
+  });
+
+  it("suivi hebdo : rien à construire sans définitions", () => {
+    expect(() => pageTemplate("weekly", { definitions: empty, hasGa4: true })).toThrow(/définitions/);
+  });
+});

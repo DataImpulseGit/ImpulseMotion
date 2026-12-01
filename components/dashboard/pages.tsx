@@ -6,6 +6,7 @@
  * one-line brief), rename or delete the active one.
  */
 
+import { PAGE_TEMPLATES, type PageTemplateId } from "@/lib/dashboard-page-templates";
 import { useState } from "react";
 import { Loader2, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { DEFAULT_PAGE_ID, DEFAULT_PAGE_NAME, type DashboardPageInfo } from "@/lib/dashboard-types";
@@ -91,20 +92,21 @@ export function PageForm({ dashboardId, onDone, onCancel }: { dashboardId: strin
   const [name, setName] = useState("");
   const [brief, setBrief] = useState("");
   const [useAi, setUseAi] = useState(true);
+  const [template, setTemplate] = useState<PageTemplateId | "">("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (busy) return;
-    if (useAi && brief.trim().length < 8) { setError("Décrivez la page en une phrase au moins."); return; }
+    if (!template && useAi && brief.trim().length < 8) { setError("Décrivez la page en une phrase au moins."); return; }
     setBusy(true);
     setError(null);
     try {
       const res = await fetch(`/api/dashboards/${dashboardId}/pages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(useAi ? { ai: true, brief: brief.trim(), name: name.trim() || undefined } : { name: name.trim() || "Nouvelle page", intent: brief.trim() || undefined }),
+        body: JSON.stringify(template ? { template, name: name.trim() || undefined } : useAi ? { ai: true, brief: brief.trim(), name: name.trim() || undefined } : { name: name.trim() || "Nouvelle page", intent: brief.trim() || undefined }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error ?? `Erreur ${res.status}`);
@@ -121,17 +123,26 @@ export function PageForm({ dashboardId, onDone, onCancel }: { dashboardId: strin
     <form onSubmit={submit} className="rounded-xl border border-ui-line bg-ui-card p-4 space-y-3">
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-sm font-medium text-ui-fg flex items-center gap-2"><Sparkles className="w-4 h-4 text-ui-accent-ink" /> Nouvelle page</h3>
-        <label className="text-xs text-ui-fg2 inline-flex items-center gap-2">
-          <input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} className="accent-ui-accent" />
-          Composer avec l&apos;IA
-        </label>
+        <div className="flex items-center gap-3">
+          <select value={template} onChange={(e) => setTemplate(e.target.value as PageTemplateId | "")} disabled={busy} title="Partir d'une page toute faite" className="bg-ui-bg border border-ui-line rounded-lg px-2 py-1 text-xs text-ui-fg focus:outline-none focus:border-ui-accent">
+            <option value="">Sans modèle</option>
+            {PAGE_TEMPLATES.map((t) => <option key={t.id} value={t.id}>Modèle : {t.label}</option>)}
+          </select>
+          {!template && (
+            <label className="text-xs text-ui-fg2 inline-flex items-center gap-2">
+              <input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} className="accent-ui-accent" />
+              Composer avec l&apos;IA
+            </label>
+          )}
+        </div>
       </div>
+      {template && <div className="text-xs text-ui-muted">{PAGE_TEMPLATES.find((t) => t.id === template)?.description}</div>}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <label className="block">
-          <span className="block text-[11px] text-ui-muted font-medium mb-1">Nom {useAi && <span className="normal-case tracking-normal font-normal text-ui-muted">(optionnel, l&apos;IA en propose un)</span>}</span>
+          <span className="block text-[11px] text-ui-muted font-medium mb-1">Nom {useAi && !template && <span className="normal-case tracking-normal font-normal text-ui-muted">(optionnel, l&apos;IA en propose un)</span>}</span>
           <input type="text" value={name} onChange={(e) => setName(e.target.value.slice(0, 40))} placeholder="Ex. : Google Ads" className={inputCls} disabled={busy} />
         </label>
-        <label className="block md:col-span-2">
+        <label className={`block md:col-span-2 ${template ? "hidden" : ""}`}>
           <span className="block text-[11px] text-ui-muted font-medium mb-1">{useAi ? "Ce que vous voulez voir sur cette page" : "Description (optionnel)"}</span>
           <textarea
             value={brief}
@@ -147,7 +158,7 @@ export function PageForm({ dashboardId, onDone, onCancel }: { dashboardId: strin
       <div className="flex items-center gap-2 justify-end">
         <button type="button" onClick={onCancel} disabled={busy} className="px-3 py-1.5 rounded-lg text-xs text-ui-fg2 hover:text-ui-fg">Annuler</button>
         <button type="submit" disabled={busy} className="inline-flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium bg-ui-accent hover:brightness-110 disabled:opacity-50 text-ui-on-accent">
-          {busy ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> {useAi ? "L'IA compose la page…" : "Création…"}</> : useAi ? "Composer la page" : "Créer la page"}
+          {busy ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> {useAi && !template ? "L'IA compose la page…" : "Création…"}</> : useAi && !template ? "Composer la page" : "Créer la page"}
         </button>
       </div>
     </form>
