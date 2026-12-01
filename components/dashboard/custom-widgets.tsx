@@ -57,6 +57,7 @@ export interface CustomTimeseriesData {
   partial?: boolean; errors?: string[];
 }
 
+const COMPACT = new Intl.NumberFormat("fr-FR", { notation: "compact", maximumFractionDigits: 1 });
 const shortDay = (iso: string): string => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 const axisTick = { fill: "var(--ui-muted)", fontSize: 11, fontFamily: "var(--font-geist-mono)" };
 
@@ -64,13 +65,15 @@ const axisTick = { fill: "var(--ui-muted)", fontSize: 11, fontFamily: "var(--fon
 export function CustomTimeseriesWidget({ widget }: { widget: ResolvedWidget }) {
   const d = widget.data as CustomTimeseriesData;
   if (!d.points?.length) return <div className="text-sm text-ui-muted py-4">Aucune donnée sur cette période.</div>;
-  const axis = (v: number) => (d.unit === "money" ? fmtMoney(v, d.currency, { digits: 0 }) : d.unit === "percent" ? `${v.toLocaleString("fr-FR")} %` : fmtNumber(v, 0));
+  // Short graduations (« 40 k ») — the unit and the currency are in the caption and the tooltip.
+  const axis = (v: number) => (d.unit === "percent" ? `${v.toLocaleString("fr-FR")} %` : COMPACT.format(v));
   const label = (iso: string) => (d.by === "week" ? `Semaine du ${shortDay(iso)}` : shortDay(iso));
   return (
     <div>
       <div className="text-xs text-ui-muted mb-2 flex items-center gap-2 flex-wrap">
         <span>
           {d.name}
+          {d.unit === "money" && d.currency ? ` (${d.currency})` : ""}
           {d.by === "week" ? ` · par semaine, ${d.weeks} dernières semaines` : " · par jour"}
           {d.platforms.length ? ` · ${d.platforms.map((p) => PLATFORM_NAME[p] ?? p).join(" + ")}` : ""}
         </span>
@@ -88,7 +91,7 @@ export function CustomTimeseriesWidget({ widget }: { widget: ResolvedWidget }) {
             </defs>
             <CartesianGrid stroke="var(--ui-line)" vertical={false} />
             <XAxis dataKey="date" tick={axisTick} tickFormatter={shortDay} axisLine={false} tickLine={false} />
-            <YAxis tick={axisTick} tickFormatter={axis} axisLine={false} tickLine={false} width={56} />
+            <YAxis tick={axisTick} tickFormatter={axis} axisLine={false} tickLine={false} width={48} />
             <Tooltip
               contentStyle={{ background: "var(--ui-card)", border: "1px solid var(--ui-line-strong)", borderRadius: 8, fontSize: 12, color: "var(--ui-fg)" }}
               labelStyle={{ color: "var(--ui-fg2)" }}

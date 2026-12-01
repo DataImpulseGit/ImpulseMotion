@@ -24,7 +24,7 @@ import {
 } from "@/components/portfolio/crm-shared";
 import type { CrmAttributionData, CrmFunnelData } from "@/components/portfolio/crm-types";
 import {
-  emptyMessage, kpiValueClass, pacingView, partialNote, sourceLabel,
+  emptyMessage, kpiValueClass, pacingPlatformsLabel, pacingView, partialNote, sourceLabel,
   type AlertsData, type DemographicsData, type MetaActionsData, type FunnelData, type GeoDeviceData, type KpiData,
   type PacingData, type PlatformTableData, type TableData, type TimeseriesData, type TopCreativesData,
 } from "@/components/dashboard/widget-display";
@@ -397,8 +397,10 @@ function PacingWidget({ widget }: { widget: ResolvedWidget }) {
       ) : (
         <div className="text-xs text-ui-muted">
           Projection fin de mois : <span className="text-ui-fg2">{fmtMoney(d.projectedSpend, d.currency, { digits: 0 })}</span> ({Math.round(d.pacingPct)}% de l&apos;objectif)
+          {pacingPlatformsLabel(d) ? ` · ${pacingPlatformsLabel(d)}` : ""}
         </div>
       )}
+      {d.excluded ? <div className="text-xs text-ui-warn/90">{d.excluded}</div> : null}
     </div>
   );
 }

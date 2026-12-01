@@ -53,9 +53,13 @@ export interface PacingResult {
   /** ISO timestamp of the MTD spend fetch (cache aware). */
   fetchedAt?: string;
   /** Platforms whose spend makes up mtdSpend (absent = Meta only). */
-  platforms?: Array<"meta" | "tiktok">;
+  platforms?: Array<"meta" | "tiktok" | "google">;
   /** TikTok part of mtdSpend, when TikTok counts. */
   tiktokSpend?: number;
+  /** Google Ads part of mtdSpend, when Google counts. */
+  googleSpend?: number;
+  /** Why a bound platform is left out of mtdSpend (its currency is not the budget's). */
+  excluded?: string;
 }
 
 export function classify(pacingPct: number): Exclude<PacingStatus, "unknown"> {
@@ -190,8 +194,15 @@ export interface ComputePacingOptions {
   source?: BudgetChoice["source"];
   /** TikTok advertisers whose spend also counts (same currency as the budget — the caller checks). */
   tiktokAdvertiserIds?: string[];
-  /** The client has no Meta account: `accountId` is a TikTok advertiser, only TikTok counts. */
+  /** The client has no Meta account: `accountId` is a TikTok advertiser or a Google customer, Meta is not read. */
   skipMeta?: boolean;
+  /**
+   * Google Ads spend of the month so far, read by the caller (a client budget
+   * covers every platform). Counted when its currency is the budget's.
+   */
+  googleSpend?: (range: { since: string; until: string }) => Promise<{ spend: number; currency: string | null }>;
+  /** The budget has no currency of its own: take Google's (client with Google Ads only). */
+  adoptGoogleCurrency?: boolean;
 }
 
 export async function computePacing(
@@ -241,7 +252,7 @@ export async function computePacing(
     : opts.tiktokAdvertiserIds ?? [];
   // Nothing left to read (TikTok-only client whose advertisers are in another
   // currency than the budget): no spend is not "under-delivering".
-  if (skipMeta && !tiktokIds.length) {
+  if (skipMeta && !tiktokIds.length && !opts.googleSpend) {
     return {
       ...base,
       mtdSpend: 0,
@@ -250,18 +261,21 @@ export async function computePacing(
       projectedSpend: 0,
       pacingPct: 0,
       status: "unknown",
-      reason: "Aucun compte TikTok Ads dans la devise du budget",
+      reason: "Aucun compte publicitaire dans la devise du budget",
     };
   }
 
   let mtdSpend = 0;
   let fetchedAt: string | undefined;
   let tiktokSpend: number | null = null;
+  let googleSpend: number | null = null;
+  let excluded: string | undefined;
   try {
     const mtd = { since: progress.first, until: progress.lastClosed };
-    const [meta, tiktok] = await Promise.all([
+    const [meta, tiktok, google] = await Promise.all([
       skipMeta ? null : getAccountInsightsCachedWithMeta(getMetaSystemToken(), accountId, mtd, { refresh: opts.refresh }),
       tiktokIds.length ? tiktokTotals(tiktokIds, mtd.since, mtd.until) : null,
+      opts.googleSpend ? opts.googleSpend(mtd) : null,
     ]);
     if (meta) {
       mtdSpend = parseFloat(meta.data.spend ?? "0") || 0;
@@ -271,6 +285,16 @@ export async function computePacing(
       tiktokSpend = tiktok.spend;
       mtdSpend += tiktok.spend;
       fetchedAt ??= new Date().toISOString();
+    }
+    if (google) {
+      if (opts.adoptGoogleCurrency && google.currency) base.currency = google.currency;
+      if (!google.currency || google.currency === base.currency) {
+        googleSpend = google.spend;
+        mtdSpend += google.spend;
+        fetchedAt ??= new Date().toISOString();
+      } else {
+        excluded = `Google Ads est en ${google.currency}, le budget en ${base.currency} : ses dépenses ne sont pas comptées`;
+      }
     }
   } catch (e) {
     return {
@@ -291,9 +315,12 @@ export async function computePacing(
     mtdSpend: Math.round(mtdSpend),
     ...proj,
     ...(fetchedAt ? { fetchedAt } : {}),
-    ...(tiktokSpend !== null
-      ? { platforms: skipMeta ? ["tiktok" as const] : ["meta" as const, "tiktok" as const], tiktokSpend: Math.round(tiktokSpend) }
+    ...(tiktokSpend !== null || googleSpend !== null
+      ? { platforms: [...(skipMeta ? [] : ["meta" as const]), ...(googleSpend !== null ? ["google" as const] : []), ...(tiktokSpend !== null ? ["tiktok" as const] : [])] }
       : {}),
+    ...(tiktokSpend !== null ? { tiktokSpend: Math.round(tiktokSpend) } : {}),
+    ...(googleSpend !== null ? { googleSpend: Math.round(googleSpend) } : {}),
+    ...(excluded ? { excluded } : {}),
   };
 }
 

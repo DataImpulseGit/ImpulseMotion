@@ -1172,8 +1172,26 @@ async function resolvePlatformTable(_cfg: Record<string, unknown>, ctx: ResolveC
   };
 }
 
+/**
+ * Google Ads spend counts against the CLIENT's budget (Dashboard.monthlyBudget),
+ * like TikTok: an AccountBudget is the budget of one Meta account. Returns the
+ * reader computePacing calls with the month's closed days, or undefined.
+ */
+export function googlePacingSpend(
+  googleCustomerId: string | null | undefined,
+  budget: { source: "dashboard" | "account_budget" },
+): ((range: { since: string; until: string }) => Promise<{ spend: number; currency: string | null }>) | undefined {
+  if (!googleCustomerId || budget.source !== "dashboard") return undefined;
+  return async (range) => {
+    const totals = googleTotals(await fetchGoogleCampaignRows(googleCustomerId, range.since, range.until));
+    return { spend: totals.spend, currency: totals.currency };
+  };
+}
+
 async function resolvePacing(_cfg: Record<string, unknown>, ctx: ResolveContext) {
   const tiktokIds = ctx.binding.tiktokAdvertiserIds;
+  const googleId = ctx.binding.googleCustomerId;
+  const googleSpend = (budget: { source: "dashboard" | "account_budget" }) => googlePacingSpend(googleId, budget);
   if (ctx.binding.metaAccountId) {
     // Same lookup as the portfolio: Dashboard.monthlyBudget first, then any
     // AccountBudget for the ACCOUNT (not the owner) so /d/[id] and /portfolio agree.
@@ -1182,22 +1200,26 @@ async function resolvePacing(_cfg: Record<string, unknown>, ctx: ResolveContext)
     return computePacing(ctx.binding.metaAccountId, budget.monthlyTarget, budget.currency, {
       source: budget.source,
       tiktokAdvertiserIds: tiktokPacingIds(budget, ctx.binding),
+      googleSpend: googleSpend(budget),
     });
   }
-  if (tiktokIds.length > 0) {
-    // TikTok without Meta: the client's budget (Dashboard.monthlyBudget) only —
+  if (tiktokIds.length > 0 || googleId) {
+    // No Meta account: the client's budget (Dashboard.monthlyBudget) only —
     // an AccountBudget belongs to a Meta account.
     const dashboard = await prisma.dashboard.findUnique({ where: { id: ctx.dashboardId }, select: { monthlyBudget: true, budgetCurrency: true } });
     const budget = pickBudget(dashboard ? [dashboard] : [], [], ctx.binding.tiktokCurrency);
     if (!budget) throw issue("Aucun budget mensuel configuré pour ce client (fiche client → Budget mensuel)");
-    return computePacing(tiktokIds[0], budget.monthlyTarget, budget.currency, {
+    return computePacing(tiktokIds[0] ?? googleId!, budget.monthlyTarget, budget.currency, {
       source: budget.source,
       tz: ctx.binding.tiktokTimezone,
       skipMeta: true,
       tiktokAdvertiserIds: tiktokPacingIds(budget, ctx.binding),
+      googleSpend: googleSpend(budget),
+      // A Google-only client whose budget has no currency of its own: the budget is in the account's currency.
+      adoptGoogleCurrency: tiktokIds.length === 0 && !dashboard?.budgetCurrency,
     });
   }
-  throw issue("Aucun compte Meta ou TikTok Ads autorisé pour ce dashboard");
+  throw issue("Aucun compte Meta, Google Ads ou TikTok Ads autorisé pour ce dashboard");
 }
 
 /**

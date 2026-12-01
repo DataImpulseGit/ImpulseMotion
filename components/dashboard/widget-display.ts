@@ -87,6 +87,17 @@ export interface PacingData extends WidgetFlags {
   daysRemaining?: number;
   /** Set when status is "unknown" (Meta error, no closed day yet). */
   reason?: string;
+  /** Platforms whose spend makes up mtdSpend (absent = Meta only). */
+  platforms?: string[];
+  /** A bound platform left out (its currency is not the budget's). */
+  excluded?: string;
+}
+
+/** « Meta + Google Ads » — what the month's spend adds up; null when it is Meta alone (nothing to say). */
+export function pacingPlatformsLabel(d: Pick<PacingData, "platforms">): string | null {
+  const names: Record<string, string> = { meta: "Meta", google: "Google Ads", tiktok: "TikTok" };
+  if (!d.platforms?.length) return null;
+  return d.platforms.map((p) => names[p] ?? p).join(" + ");
 }
 
 export interface FunnelData extends WidgetFlags {

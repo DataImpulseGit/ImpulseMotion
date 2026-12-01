@@ -156,6 +156,40 @@ describe("pacing d'un budget TikTok", () => {
   });
 });
 
+describe("pacing d'un budget client avec Google Ads", () => {
+  const google = (spend: number, currency: string | null) => vi.fn(async () => ({ spend, currency }));
+
+  it("ajoute la dépense Google des jours clos à celle de Meta", async () => {
+    metaInsights.mockResolvedValue({ data: { spend: "700" }, fetchedAt: "2026-09-15T09:00:00Z" });
+    const read = google(700, "EUR");
+    const p = await computePacing("act_123456789", 3000, "EUR", { tz: "Europe/Paris", now: NOW, source: "dashboard", googleSpend: read });
+    expect(read).toHaveBeenCalledWith({ since: "2026-09-01", until: "2026-09-14" });
+    expect(p).toMatchObject({ mtdSpend: 1400, googleSpend: 700, platforms: ["meta", "google"], pacingPct: 100, status: "on_track" });
+    expect(p.excluded).toBeUndefined();
+  });
+
+  it("ne mélange pas deux devises : Google en dollars n'entre pas dans un budget en euros, et c'est dit", async () => {
+    metaInsights.mockResolvedValue({ data: { spend: "700" }, fetchedAt: "2026-09-15T09:00:00Z" });
+    const p = await computePacing("act_123456789", 3000, "EUR", { tz: "Europe/Paris", now: NOW, googleSpend: google(900, "USD") });
+    expect(p.mtdSpend).toBe(700);
+    expect(p.googleSpend).toBeUndefined();
+    expect(p.platforms).toBeUndefined();
+    expect(p.excluded).toContain("USD");
+  });
+
+  it("client Google seul : la dépense vient de Google, dans sa devise quand le budget n'en a pas", async () => {
+    const p = await computePacing("1234567890", 3000, "EUR", { skipMeta: true, tz: null, now: NOW, googleSpend: google(1400, "USD"), adoptGoogleCurrency: true });
+    expect(metaInsights).not.toHaveBeenCalled();
+    expect(p).toMatchObject({ mtdSpend: 1400, currency: "USD", platforms: ["google"], googleSpend: 1400 });
+  });
+
+  it("Google qui ne répond pas : « inconnu », pas une dépense amputée", async () => {
+    metaInsights.mockResolvedValue({ data: { spend: "700" }, fetchedAt: "2026-09-15T09:00:00Z" });
+    const p = await computePacing("act_123456789", 3000, "EUR", { tz: "Europe/Paris", now: NOW, googleSpend: vi.fn(async () => { throw new Error("relay 504"); }) });
+    expect(p).toMatchObject({ status: "unknown", mtdSpend: 0, reason: expect.stringContaining("504") });
+  });
+});
+
 describe("/api/me/budgets avec TikTok", () => {
   const post = (body: unknown) => budgetsRoute.POST(json("http://x/api/me/budgets", "POST", body));
 

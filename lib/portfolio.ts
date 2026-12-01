@@ -25,7 +25,7 @@
 
 import { ALL_ACCOUNTS, type AccountScope, clientDashboardWhere } from "@/lib/scope";
 import { prisma } from "@/lib/prisma";
-import { resolveWidgets, loadDashboardCrm, findHubspotSourceDashboard, sourceFor, tiktokPacingIds } from "@/lib/dashboard-widgets";
+import { resolveWidgets, loadDashboardCrm, findHubspotSourceDashboard, sourceFor, tiktokPacingIds, googlePacingSpend } from "@/lib/dashboard-widgets";
 import { sameCurrencyAccounts, tiktokAccountsFromSources, TIKTOK_ACCOUNT_SOURCES_SELECT, type TikTokBoundAccount } from "@/lib/tiktok-dashboard";
 import type { CrmSummary } from "@/lib/crm-view";
 import { computePacing, pickBudget, type PacingResult } from "@/lib/budgets";
@@ -735,7 +735,7 @@ export async function loadPortfolio(opts: LoadPortfolioOptions = {}): Promise<Po
     }
 
     // 3) Budget pacing: Dashboard.monthlyBudget first, then any AccountBudget for the account.
-    //    TikTok spend counts against the client's budget (same currency), alone when there is no Meta account.
+    //    TikTok and Google Ads spend count against the client's budget (same currency), alone when there is no Meta account.
     const tiktokBinding = { tiktokAdvertiserIds: tiktokIds, tiktokCurrency: tiktok.currency };
     if (g.metaAccountId) {
       const choice = pickBudget(g.members, budgetsByAccount.get(g.metaAccountId) ?? [], base.currency);
@@ -743,14 +743,18 @@ export async function loadPortfolio(opts: LoadPortfolioOptions = {}): Promise<Po
         base.pacing = await computePacing(g.metaAccountId, choice.monthlyTarget, choice.currency, {
           tz: timezone, now, refresh: opts.refresh, source: choice.source,
           tiktokAdvertiserIds: tiktokPacingIds(choice, tiktokBinding),
+          googleSpend: googlePacingSpend(g.googleCustomerId, choice),
         }).catch(() => null);
       }
-    } else if (tiktokIds.length) {
+    } else if (tiktokIds.length || g.googleCustomerId) {
       const choice = pickBudget(g.members, [], tiktok.currency ?? base.currency);
       if (choice) {
-        base.pacing = await computePacing(tiktokIds[0], choice.monthlyTarget, choice.currency, {
+        base.pacing = await computePacing(tiktokIds[0] ?? g.googleCustomerId!, choice.monthlyTarget, choice.currency, {
           tz: timezone, now, source: choice.source, skipMeta: true,
           tiktokAdvertiserIds: tiktokPacingIds(choice, tiktokBinding),
+          googleSpend: googlePacingSpend(g.googleCustomerId, choice),
+          // Same rule as the dashboard widget: a Google-only client's budget without currency is in the account's.
+          adoptGoogleCurrency: tiktokIds.length === 0 && !g.members.some((m) => m.budgetCurrency),
         }).catch(() => null);
       }
     }
