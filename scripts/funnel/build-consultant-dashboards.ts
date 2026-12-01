@@ -132,6 +132,15 @@ async function main() {
       const page = pageTemplate("weekly", { definitions, hasGa4: false });
       await createPageWithWidgets(id, { name: page.name, intent: null, widgets: validatePageWidgets(page.widgets) });
     }
+    // Une page par plateforme lue par le dashboard, comme les pages « Google Overview » / « Facebook Overview » des Looker.
+    const now = await prisma.dashboard.findUnique({ where: { id }, select: { metaAccountId: true, googleCustomerId: true, sources: { where: { kind: "tiktok", status: "active" }, select: { id: true } } } });
+    const platforms = { google: !!now?.googleCustomerId || !!definitions.extraAccounts?.google?.length, meta: !!now?.metaAccountId || !!definitions.extraAccounts?.meta?.length, tiktok: !!now?.sources.length };
+    for (const p of ["google", "meta", "tiktok"] as const) {
+      if (!platforms[p]) continue;
+      const page = pageTemplate(p, { definitions, hasGa4: false, platforms });
+      if (await prisma.dashboardPage.findFirst({ where: { dashboardId: id, name: page.name }, select: { id: true } })) continue;
+      await createPageWithWidgets(id, { name: page.name, intent: null, widgets: validatePageWidgets(page.widgets) });
+    }
     console.log(`  → /d/${id}`);
   }
 }
