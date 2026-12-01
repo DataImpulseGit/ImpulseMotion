@@ -161,6 +161,33 @@ function customPlatform(cfg: Record<string, unknown>): { platform?: CustomPlatfo
   return { platform: p };
 }
 
+/**
+ * Narrowing of a custom widget to some lines: « only the campaigns whose name
+ * contains Brand », « zone is not Japan ». `by` = a segment of the dashboard,
+ * or by_campaign / by_platform. All conditions must hold.
+ */
+export const WHERE_OPS = ["eq", "contains", "starts"] as const;
+export interface WidgetWhere { by: string; op: (typeof WHERE_OPS)[number]; values: string[]; exclude?: boolean }
+function customWhere(cfg: Record<string, unknown>): { where?: WidgetWhere[] } {
+  if (cfg.where === undefined || cfg.where === null || (Array.isArray(cfg.where) && cfg.where.length === 0)) return {};
+  if (!Array.isArray(cfg.where) || cfg.where.length > 6) throw widgetIssue("where : une liste de 6 conditions au plus");
+  const where = cfg.where.map((raw, i): WidgetWhere => {
+    const w = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    const by = typeof w.by === "string" && /^[a-z0-9_]{1,80}$/.test(w.by) ? w.by : "";
+    const op = WHERE_OPS.find((o) => o === w.op);
+    const values = Array.isArray(w.values) ? w.values.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 200).slice(0, 30) : [];
+    if (!by || !op || !values.length) throw widgetIssue(`where ${i + 1} : { by: segment | by_campaign | by_platform, op: ${WHERE_OPS.join("|")}, values: [textes], exclude?: true }`);
+    return { by, op, values, ...(w.exclude === true ? { exclude: true } : {}) };
+  });
+  return { where };
+}
+/** `{ period: "month" }` = the calendar month of the period's last day, up to that day (« this month » tiles of the weekly reports). */
+function customPeriod(cfg: Record<string, unknown>): { period?: "month" } {
+  if (cfg.period === undefined || cfg.period === null || cfg.period === "") return {};
+  if (cfg.period !== "month") throw widgetIssue("period invalide (month, ou rien pour la période choisie)");
+  return { period: "month" };
+}
+
 const defId = (v: unknown): string => (typeof v === "string" && /^[a-z0-9_]{1,80}$/.test(v) ? v : "");
 
 export interface WidgetConfigError extends Error {
@@ -237,19 +264,21 @@ function validateTypedConfig(type: WidgetType, cfg: Record<string, unknown>): Re
       if (!segment) throw widgetIssue("segment requis : l'identifiant d'un segment des définitions du dashboard, ou by_campaign, by_platform");
       const metric = defId(cfg.metric);
       const limit = Number(cfg.limit ?? 0);
-      return { segment, ...(metric ? { metric } : {}), ...customPlatform(cfg), ...(Number.isInteger(limit) && limit >= 1 && limit <= 50 ? { limit } : {}) };
+      return { segment, ...(metric ? { metric } : {}), ...customPlatform(cfg), ...(Number.isInteger(limit) && limit >= 1 && limit <= 50 ? { limit } : {}), ...customWhere(cfg), ...customPeriod(cfg) };
     }
     case "custom_kpi": {
       const metric = defId(cfg.metric);
       if (!metric) throw widgetIssue("metric requis : l'identifiant d'une métrique ou d'un ratio des définitions du dashboard");
-      return { metric, ...customPlatform(cfg) };
+      return { metric, ...customPlatform(cfg), ...customWhere(cfg), ...customPeriod(cfg) };
     }
     case "custom_timeseries": {
       const metric = defId(cfg.metric);
       if (!metric) throw widgetIssue("metric requis : l'identifiant d'une métrique ou d'un ratio des définitions du dashboard, ou cost, clicks, impressions");
       const weeks = Number(cfg.weeks ?? 0);
       if (weeks && !(CUSTOM_SERIES_WEEKS as readonly number[]).includes(weeks)) throw widgetIssue(`weeks invalide (${CUSTOM_SERIES_WEEKS.join(", ")}, ou rien pour une courbe par jour)`);
-      return { metric, ...(weeks ? { weeks } : {}), ...customPlatform(cfg) };
+      const where = customWhere(cfg);
+      if (where.where && !weeks) throw widgetIssue("une courbe filtrée (where) se trace par semaine : indiquer weeks");
+      return { metric, ...(weeks ? { weeks } : {}), ...customPlatform(cfg), ...where };
     }
     case "ga4_kpi":
     case "ga4_timeseries": {

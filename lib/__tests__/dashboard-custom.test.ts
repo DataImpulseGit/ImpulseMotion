@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBy, aggregateBySegment, BUILTIN_RATIOS, BUILTIN_SEGMENTS, conversionActionId, customFields, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, metricValue, seriesFields, tiktokCustomDays, tiktokCustomRows, tiktokFieldIsRead, weekStart, weeksRange,
+  aggregateBy, aggregateBySegment, BUILTIN_RATIOS, BUILTIN_SEGMENTS, conversionActionId, filterRows, monthRange, weeksOf, customFields, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, metricValue, seriesFields, tiktokCustomDays, tiktokCustomRows, tiktokFieldIsRead, weekStart, weeksRange,
 } from "@/lib/dashboard-custom";
 import { validateWidgetConfig } from "@/lib/dashboard-types";
 
@@ -277,5 +277,30 @@ describe("regroupements et taux fournis d'office", () => {
     expect(validateWidgetConfig("custom_kpi", { metric: "ctr", platform: "google" })).toEqual({ metric: "ctr", platform: "google" });
     expect(validateWidgetConfig("segment_table", { segment: "by_campaign", platform: "", limit: 25 })).toEqual({ segment: "by_campaign", limit: 25 });
     expect(() => validateWidgetConfig("custom_timeseries", { metric: "cost", platform: "linkedin" })).toThrow(/platform invalide/);
+  });
+});
+
+describe("filtres de lignes et périodes", () => {
+  it("garde les lignes qui passent toutes les conditions, par segment, campagne ou plateforme", () => {
+    expect(filterRows(rows, undefined, defs)).toBe(rows);
+    expect(filterRows(rows, [{ by: "zone", op: "eq", values: ["na"] }], defs).map((r) => r.campaign)).toEqual(["IA - NA - Search", "NA Prospecting"]);
+    expect(filterRows(rows, [{ by: "zone", op: "eq", values: ["NA", "FR"], exclude: true }], defs).map((r) => r.adGroup)).toEqual(["BRZ - Generic"]);
+    expect(filterRows(rows, [{ by: "by_campaign", op: "contains", values: ["pmax"] }], defs)).toHaveLength(1);
+    expect(filterRows(rows, [{ by: "by_platform", op: "eq", values: ["Meta"] }, { by: "by_campaign", op: "starts", values: ["na "] }], defs)).toHaveLength(1);
+    expect(() => filterRows(rows, [{ by: "inconnu", op: "eq", values: ["x"] }], defs)).toThrow(/introuvable/);
+  });
+  it("ce mois, et les semaines d'une plage", () => {
+    expect(monthRange("2026-11-29")).toEqual({ since: "2026-11-01", until: "2026-11-29" });
+    expect(weeksOf({ since: "2026-11-16", until: "2026-11-29" })).toEqual([{ since: "2026-11-16", until: "2026-11-22" }, { since: "2026-11-23", until: "2026-11-29" }]);
+    expect(weeksOf({ since: "2026-11-18", until: "2026-11-24" })).toEqual([{ since: "2026-11-18", until: "2026-11-22" }, { since: "2026-11-23", until: "2026-11-24" }]);
+  });
+  it("configuration : filtres bien formés, courbe filtrée seulement par semaine, période « ce mois »", () => {
+    const where = [{ by: "by_campaign", op: "contains", values: ["Brand"], exclude: true }];
+    expect(validateWidgetConfig("custom_kpi", { metric: "cost", where, period: "month" })).toEqual({ metric: "cost", where, period: "month" });
+    expect(validateWidgetConfig("segment_table", { segment: "zone", where: [] })).toEqual({ segment: "zone" });
+    expect(validateWidgetConfig("custom_timeseries", { metric: "cost", weeks: 8, where })).toEqual({ metric: "cost", weeks: 8, where });
+    expect(() => validateWidgetConfig("custom_timeseries", { metric: "cost", where })).toThrow(/par semaine/);
+    expect(() => validateWidgetConfig("custom_kpi", { metric: "cost", where: [{ by: "Zone v3", op: "eq", values: ["x"] }] })).toThrow(/where 1/);
+    expect(() => validateWidgetConfig("custom_kpi", { metric: "cost", period: "year" })).toThrow(/period invalide/);
   });
 });

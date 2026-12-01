@@ -231,6 +231,30 @@ export const BUILTIN_SEGMENTS = {
 export type BuiltinSegmentId = keyof typeof BUILTIN_SEGMENTS;
 export const isBuiltinSegment = (id: unknown): id is BuiltinSegmentId => typeof id === "string" && id in BUILTIN_SEGMENTS;
 
+export interface RowWhere { by: string; op: "eq" | "contains" | "starts"; values: string[]; exclude?: boolean }
+
+/**
+ * The rows that pass every condition. A condition names a segment of the
+ * dashboard (its value on the row is tested) or by_campaign / by_platform.
+ * Throws on an unknown segment — a filter silently ignored would show wrong figures.
+ */
+export function filterRows(rows: CustomRow[], where: RowWhere[] | undefined, defs: DashboardDefinitions): CustomRow[] {
+  if (!where?.length) return rows;
+  const tests = where.map((w) => {
+    const segment = defs.segments.find((s) => s.id === w.by);
+    const builtin = !segment && isBuiltinSegment(w.by) ? BUILTIN_SEGMENTS[w.by] : null;
+    if (!segment && !builtin) throw new Error(`Filtre : segment « ${w.by} » introuvable dans les définitions de ce dashboard`);
+    const keyOf = (row: CustomRow) => (segment ? segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup }) : builtin!.keyOf(row));
+    const wanted = w.values.map((v) => v.toLowerCase());
+    return (row: CustomRow): boolean => {
+      const value = keyOf(row).toLowerCase();
+      const hit = wanted.some((v) => (w.op === "eq" ? value === v : w.op === "starts" ? value.startsWith(v) : value.includes(v)));
+      return w.exclude ? !hit : hit;
+    };
+  });
+  return rows.filter((row) => tests.every((t) => t(row)));
+}
+
 /** Rows grouped by any key (a segment's value, the campaign's name…). */
 export function aggregateBy(rows: CustomRow[], keyOf: (row: CustomRow) => string, metric: MetricDef | null): Map<string, SegmentStats> {
   const out = new Map<string, SegmentStats>();
@@ -326,6 +350,22 @@ const dayMs = (date: string): number => Date.parse(`${date}T00:00:00Z`);
 export function weekStart(date: string): string {
   const ms = dayMs(date);
   return isoDay(ms - ((new Date(ms).getUTCDay() + 6) % 7) * DAY_MS);
+}
+
+/** The calendar month of `until`, from its first day to `until`. */
+export function monthRange(until: string): { since: string; until: string } {
+  return { since: `${until.slice(0, 7)}-01`, until };
+}
+
+/** The weeks of a range, Monday → Sunday, the first and last cut to the range. */
+export function weeksOf(range: { since: string; until: string }): Array<{ since: string; until: string }> {
+  const out: Array<{ since: string; until: string }> = [];
+  for (let ms = dayMs(weekStart(range.since)); ms <= dayMs(range.until); ms += 7 * DAY_MS) {
+    const since = isoDay(Math.max(ms, dayMs(range.since)));
+    const until = isoDay(Math.min(ms + 6 * DAY_MS, dayMs(range.until)));
+    out.push({ since, until });
+  }
+  return out;
 }
 
 /** The last `weeks` weeks ending with the week of `until` (which may be incomplete). */

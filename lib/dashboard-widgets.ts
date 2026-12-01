@@ -17,8 +17,8 @@ import { cached, cachedWithMeta, ttlForRange } from "@/lib/kpi-cache";
 import { ga4Date, getDashboardGa4Property, runGa4Report, type Ga4Property } from "@/lib/ga4";
 import { parseDefinitions, segmentFields, type DashboardDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBy, aggregateBySegment, BUILTIN_SEGMENTS, isBuiltinSegment, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, tiktokCustomDays, tiktokCustomRows, weeksRange,
-  type CustomDay, type CustomRow, type CustomUnit,
+  aggregateBy, aggregateBySegment, BUILTIN_SEGMENTS, isBuiltinSegment, filterRows, monthRange, weeksOf, weekStart, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, tiktokCustomDays, tiktokCustomRows, weeksRange,
+  type CustomDay, type CustomField, type CustomRow, type CustomUnit, type RowWhere,
 } from "@/lib/dashboard-custom";
 import { GA4_TABLE_METRICS, ga4Display, type Ga4DimensionId, type Ga4KpiData, type Ga4MetricId, type Ga4TableData, type Ga4TimeseriesData } from "@/lib/ga4-metrics";
 import {
@@ -1790,6 +1790,9 @@ async function googleCustomRowsFor(customerId: string, since: string, until: str
 
 interface CustomLoad { rows: CustomRow[]; errors: string[]; currency: string | null }
 
+/** The widget's `where` conditions (already validated by lib/dashboard-types). */
+const whereOf = (cfg: Record<string, unknown>): RowWhere[] | undefined => (Array.isArray(cfg.where) && cfg.where.length ? (cfg.where as RowWhere[]) : undefined);
+
 /** The Meta and Google accounts the custom figures read: the dashboard's own, then the definitions' extra ones (consultant dashboards). */
 function customAccounts(ctx: ResolveContext, defs: DashboardDefinitions): { meta: string[]; google: string[] } {
   const list = (own: string | null, extra: string[] | undefined) => [...new Set([...(own ? [own.replace(/^act_/, "")] : []), ...(extra ?? [])])];
@@ -1853,11 +1856,16 @@ async function resolveSegmentTable(cfg: Record<string, unknown>, ctx: ResolveCon
   if (cfg.metric && !metric) throw issue(`Métrique « ${String(cfg.metric)} » introuvable dans les définitions de ce dashboard`);
   const platforms = typeof cfg.platform === "string" && cfg.platform ? [cfg.platform] : undefined;
   const opts = { googleAdGroups: !!segment && segmentFields(segment, "google").includes("adGroup"), platforms };
-  const group = (rows: CustomRow[]) => (segment ? aggregateBySegment(rows, segment, metric) : aggregateBy(rows, builtin!.keyOf, metric));
+  const where = whereOf(cfg);
+  // A filter on a segment that reads ad group names needs that level too.
+  if (where?.some((w) => { const sg = defs.segments.find((x) => x.id === w.by); return !!sg && segmentFields(sg, "google").includes("adGroup"); })) opts.googleAdGroups = true;
+  const group = (rows: CustomRow[]) => { const kept = filterRows(rows, where, defs); return segment ? aggregateBySegment(kept, segment, metric) : aggregateBy(kept, builtin!.keyOf, metric); };
   const limit = Number(cfg.limit ?? 0);
-  const current = await loadCustomRows(ctx, ctx.since, ctx.until, opts);
+  const period = cfg.period === "month" ? monthRange(ctx.until) : { since: ctx.since, until: ctx.until };
+  const current = await loadCustomRows(ctx, period.since, period.until, opts);
   let previous: CustomLoad | null = null;
-  if (ctx.compare) {
+  // « This month » has no comparison: the previous window of the page is another span.
+  if (ctx.compare && cfg.period !== "month") {
     try { previous = await loadCustomRows(ctx, ctx.compare.since, ctx.compare.until, opts); } catch { /* comparison is optional */ }
   }
   const cur = group(current.rows);
@@ -1926,8 +1934,30 @@ async function resolveCustomTimeseries(cfg: Record<string, unknown>, ctx: Resolv
   const weeks = Number(cfg.weeks ?? 0);
   const range = weeks > 0 ? weeksRange(ctx.until, weeks) : { since: ctx.since, until: ctx.until };
   const platforms = typeof cfg.platform === "string" && cfg.platform ? [cfg.platform] : undefined;
-  const loaded = await loadCustomDays(ctx, range.since, range.until, platforms);
-  const series = customSeries(loaded.days, defs, id, range, weeks > 0 ? "week" : "day");
+  const where = whereOf(cfg);
+  let loaded: { errors: string[] };
+  let series: ReturnType<typeof customSeries>;
+  if (where && weeks > 0) {
+    // Filtered curve: the days are read at account level (no campaign name), so each week is read as campaign rows and filtered.
+    const googleAdGroups = where.some((w) => { const sg = defs.segments.find((x) => x.id === w.by); return !!sg && segmentFields(sg, "google").includes("adGroup"); });
+    const errors = new Set<string>();
+    const points: Array<{ date: string; value: number }> = [];
+    let field: CustomField | null = null;
+    for (const week of weeksOf(range)) {
+      const l = await loadCustomRows(ctx, week.since, week.until, { googleAdGroups, platforms });
+      l.errors.forEach((e) => errors.add(e));
+      const found = customValue(id, defs, customTotals(filterRows(l.rows, where, defs), defs));
+      if (!found) throw issue(`Métrique « ${id} » introuvable dans les définitions de ce dashboard`);
+      field = found.field;
+      points.push({ date: weekStart(week.since), value: Math.round(found.value * 100) / 100 });
+    }
+    loaded = { errors: [...errors] };
+    series = field ? { field, points } : null;
+  } else {
+    const days = await loadCustomDays(ctx, range.since, range.until, platforms);
+    loaded = days;
+    series = customSeries(days.days, defs, id, range, weeks > 0 ? "week" : "day");
+  }
   if (!series) throw issue(`Métrique « ${id} » introuvable dans les définitions de ce dashboard`);
   return {
     metric: id, name: series.field.name, unit: series.field.unit as CustomUnit,
@@ -1944,15 +1974,18 @@ async function resolveCustomKpi(cfg: Record<string, unknown>, ctx: ResolveContex
   const defs = await definitionsOf(ctx);
   const id = String(cfg.metric);
   const platforms = typeof cfg.platform === "string" && cfg.platform ? [cfg.platform] : undefined;
+  const where = whereOf(cfg);
+  const googleAdGroups = !!where?.some((w) => { const sg = defs.segments.find((x) => x.id === w.by); return !!sg && segmentFields(sg, "google").includes("adGroup"); });
   const load = async (since: string, until: string) => {
-    const l = await loadCustomRows(ctx, since, until, { googleAdGroups: false, platforms });
-    return { ...l, found: customValue(id, defs, customTotals(l.rows, defs)) };
+    const l = await loadCustomRows(ctx, since, until, { googleAdGroups, platforms });
+    return { ...l, found: customValue(id, defs, customTotals(filterRows(l.rows, where, defs), defs)) };
   };
-  const current = await load(ctx.since, ctx.until);
+  const period = cfg.period === "month" ? monthRange(ctx.until) : { since: ctx.since, until: ctx.until };
+  const current = await load(period.since, period.until);
   if (!current.found) throw issue(`Métrique « ${id} » introuvable dans les définitions de ce dashboard`);
   let previous: number | null = null;
   let deltaPct: number | null = null;
-  if (ctx.compare) {
+  if (ctx.compare && cfg.period !== "month") {
     try {
       previous = (await load(ctx.compare.since, ctx.compare.until)).found?.value ?? null;
       if (previous !== null && previous > 0) deltaPct = Math.round(((current.found.value - previous) / previous) * 1000) / 10;
@@ -1964,6 +1997,7 @@ async function resolveCustomKpi(cfg: Record<string, unknown>, ctx: ResolveContex
     value: round(current.found.value), previous: previous === null ? null : round(previous), deltaPct,
     compareKind: ctx.compare?.kind ?? null, compareSince: ctx.compare?.since ?? null, compareUntil: ctx.compare?.until ?? null,
     platforms: platforms ?? metricPlatforms(id, defs),
+    ...(cfg.period === "month" ? { period: "month", since: period.since, until: period.until } : {}),
     ...(current.currency ? { currency: current.currency } : {}),
     ...(current.errors.length ? { partial: true, errors: current.errors } : {}),
   };
