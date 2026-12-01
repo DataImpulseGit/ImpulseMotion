@@ -71,6 +71,7 @@ function convert(dir: string, t: (typeof TARGETS)[number], bound?: { meta?: stri
   const ids: Partial<Record<DefPlatform, string | null | undefined>> = bound ? { meta: bound.meta, google: bound.google } : { meta: t.meta, google: t.google };
   const extra: Partial<Record<DefPlatform, string[]>> = { meta: t.extraMeta ?? [], google: t.extraGoogle ?? [] };
   const sourceNames: Partial<Record<DefPlatform, string[]>> = {};
+  const accounts: Partial<Record<DefPlatform, Array<{ id: string; names: string[] }>>> = {};
   for (const g of dump.sources.source_groups ?? []) {
     const p = FUNNEL_PLATFORM[g.platform];
     if (!p) continue;
@@ -78,8 +79,13 @@ function convert(dir: string, t: (typeof TARGETS)[number], bound?: { meta?: stri
     const account = g.remote_key.split(":").pop() ?? "";
     if (p !== "tiktok" && account !== ids[p] && !extra[p]?.includes(account)) continue;
     sourceNames[p] = [...(sourceNames[p] ?? []), ...g.sources.map((x) => x.name)];
+    if (p !== "tiktok") {
+      const list = (accounts[p] ??= []);
+      const known = list.find((a) => a.id === account);
+      if (known) known.names.push(...g.sources.map((x) => x.name)); else list.push({ id: account, names: g.sources.map((x) => x.name) });
+    }
   }
-  const definitions = fromFunnelFields(dump.fields.filter((f) => f.field_id), { sourceNames }).definitions;
+  const definitions = fromFunnelFields(dump.fields.filter((f) => f.field_id), { sourceNames, accounts }).definitions;
   // L'attribution Meta du rapport = celle de la source Funnel du compte (« Ad | 7-day click, 1-day view | … »).
   const metaSource = (dump.sources.source_groups ?? []).find((g) => g.platform === "facebookads" && g.remote_key.split(":").pop() === ids.meta)?.sources.filter((x) => /^Ad \| /.test(x.definition_label ?? "")).sort((a, b) => metaSourceRank(a.definition_label ?? "") - metaSourceRank(b.definition_label ?? ""))[0];
   const metaWindows = metaSource ? metaWindowsFromFunnelLabel(metaSource.definition_label ?? "") : null;

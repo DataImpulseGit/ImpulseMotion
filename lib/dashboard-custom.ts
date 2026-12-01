@@ -26,6 +26,8 @@ export interface CustomRow {
   events: Record<string, number>;
   /** Google only: the row's conversion actions, for the terms that name them or read « all conversions ». */
   googleActions?: GoogleAction[];
+  /** The ad account the row was read from (segments may have rules per account). */
+  account?: string;
 }
 
 /** Adds one GAQL row segmented by conversion action to a list of actions (summed by action id). */
@@ -220,7 +222,7 @@ export interface SegmentStats { cost: number; impressions: number; clicks: numbe
  * counts; without it, the platform's own conversion count.
  */
 export function aggregateBySegment(rows: CustomRow[], segment: SegmentDef, metric: MetricDef | null): Map<string, SegmentStats> {
-  return aggregateBy(rows, (row) => segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup }), metric);
+  return aggregateBy(rows, (row) => segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup }, row.account), metric);
 }
 
 /** Groupings every dashboard has without defining them: one line per campaign, one per platform. */
@@ -244,7 +246,7 @@ export function filterRows(rows: CustomRow[], where: RowWhere[] | undefined, def
     const segment = defs.segments.find((s) => s.id === w.by);
     const builtin = !segment && isBuiltinSegment(w.by) ? BUILTIN_SEGMENTS[w.by] : null;
     if (!segment && !builtin) throw new Error(`Filtre : segment « ${w.by} » introuvable dans les définitions de ce dashboard`);
-    const keyOf = (row: CustomRow) => (segment ? segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup }) : builtin!.keyOf(row));
+    const keyOf = (row: CustomRow) => (segment ? segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup }, row.account) : builtin!.keyOf(row));
     const wanted = w.values.map((v) => v.toLowerCase());
     return (row: CustomRow): boolean => {
       const value = keyOf(row).toLowerCase();

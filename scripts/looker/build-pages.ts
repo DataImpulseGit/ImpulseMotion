@@ -2,13 +2,15 @@
  * Reprend les pages d'un rapport Looker Studio dans un dashboard : même nom de page, mêmes graphiques dans le même ordre.
  *   npx tsx --env-file=.env.local scripts/looker/build-pages.ts <structure.json> <id du dashboard>            → à blanc : ce qui serait créé, ce qui ne peut pas l'être
  *   npx tsx --env-file=.env.local scripts/looker/build-pages.ts <structure.json> <id du dashboard> --write    → crée les pages (remplace celles déjà reprises de ce Looker)
+ *   … --funnel=<extraction Funnel du client> → reconnaît les champs sous leur nom d'origine (« Web_Purchases » = « Purchases »)
  *   … --write --replace-templates → retire aussi les pages des modèles génériques (Suivi hebdo, Google Ads, Meta, TikTok)
  * structure.json vient de scripts/looker/structure.py (définition du rapport lue dans Looker Studio).
  * Règle : un graphique dont un champ ou un filtre ne se traduit pas n'est PAS créé (un chiffre non filtré serait faux) ; il est listé en tête de page.
  */
 import fs from "node:fs";
 import { prisma } from "@/lib/prisma";
-import { parseDefinitions, type DashboardDefinitions, type DefPlatform, type RatioDef } from "@/lib/dashboard-definitions";
+import { parseDefinitions, type DashboardDefinitions, type DefPlatform, type MetricDef, type RatioDef } from "@/lib/dashboard-definitions";
+import { listDashboardConversionCatalog } from "@/lib/dashboard-widgets";
 import { createPageWithWidgets, validatePageWidgets, MAX_PAGES, MAX_WIDGETS_PER_PAGE, type PageWidgetSpec } from "@/lib/dashboard-pages";
 import { BUILTIN_RATIOS } from "@/lib/dashboard-custom";
 import type { WidgetWhere } from "@/lib/dashboard-types";
@@ -36,23 +38,58 @@ class Skip extends Error {}
 function leaves(e: Expr): Leaf[] {
   if (!e) return [];
   if ("and" in e) return e.and.flatMap(leaves);
-  if ("or" in e) throw new Skip("filtre « ou » entre plusieurs conditions");
+  if ("or" in e) {
+    // « A or B » on the same field, same test: one condition with both values. Anything else cannot be said.
+    const parts = e.or.flatMap(leaves);
+    const first = parts[0];
+    if (first && parts.every((p) => p.field === first.field && p.op === first.op && p.include === first.include && p.include)) return [{ ...first, values: parts.flatMap((p) => p.values) }];
+    throw new Skip("filtre « ou » entre plusieurs conditions");
+  }
   return [e];
 }
 
 /** The fields the conversion can name: the dashboard's definitions, the base measures and the built-in rates. */
-function catalog(defs: DashboardDefinitions) {
+function catalog(defs: DashboardDefinitions, aliases: Map<string, string>) {
   const metric = new Map<string, string>(Object.entries(BASE));
   for (const id of Object.keys(BUILTIN_RATIOS)) metric.set(id, id);
   for (const m of defs.metrics) metric.set(norm(m.name), m.id);
   for (const r of defs.ratios) metric.set(norm(r.name), r.id);
   const segment = new Map<string, string>([["platform", "by_platform"], ["campaign", "by_campaign"], ["campaignname", "by_campaign"]]);
   for (const s of defs.segments) if (!segment.has(norm(s.name))) segment.set(norm(s.name), s.id);
+  // Looker names a hub field by the name it was CREATED with (« Web_Purchases »), the dashboard by its current one (« Purchases »).
+  for (const [alias, current] of aliases) {
+    const m = metric.get(current);
+    if (m && !metric.has(alias)) metric.set(alias, m);
+    const sg = segment.get(current);
+    if (sg && !segment.has(alias)) segment.set(alias, sg);
+  }
   return { metric, segment };
 }
 
-function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatform, boolean>, addRatio: (r: RatioDef) => void) {
-  const cat = catalog(defs);
+/** norm(name at creation, read in the field's id) → norm(current name), from the client's Funnel extraction. */
+function funnelAliases(file: string | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!file) return out;
+  const dump = JSON.parse(fs.readFileSync(file, "utf8")) as { fields: Array<{ field_id?: string; field_name?: string }> };
+  for (const f of dump.fields) {
+    const created = /^(?:cf[0-9a-z]+|dim-[0-9a-z]+|[a-z]+-[0-9a-z]+)_(.+)$/.exec(f.field_id ?? "")?.[1];
+    if (created && f.field_name) out.set(norm(created), norm(f.field_name));
+  }
+  return out;
+}
+
+/** Meta's own fields as the reporting hub names them → Meta action types. */
+const META_NATIVE: Record<string, string> = {
+  websitepurchases: "offsite_conversion.fb_pixel_purchase", purchases: "purchase", websiteleads: "offsite_conversion.fb_pixel_lead", leads: "lead",
+  onfacebookleads: "onsite_conversion.lead_grouped", websiteaddstocart: "offsite_conversion.fb_pixel_add_to_cart", addstocart: "add_to_cart",
+  websitecheckoutsinitiated: "offsite_conversion.fb_pixel_initiate_checkout", landingpageviews: "landing_page_view", linkclicks: "link_click",
+  postengagement: "post_engagement", postengagements: "post_engagement", websiteregistrationscompleted: "offsite_conversion.fb_pixel_complete_registration",
+  websitecontentviews: "offsite_conversion.fb_pixel_view_content", "3secondvideoviews": "video_view", videoviews: "video_view",
+};
+interface Native { googleActions: Array<{ id: string; name: string }> }
+
+function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatform, boolean>, addRatio: (r: RatioDef) => void, native: Native, addMetric: (m: MetricDef) => void, aliases: Map<string, string>) {
+  const cat = catalog(defs, aliases);
   const skipped = new Map<string, number>();
   const skip = (why: string) => skipped.set(why, (skipped.get(why) ?? 0) + 1);
   const widgets: PageWidgetSpec[] = [];
@@ -77,9 +114,39 @@ function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatfo
       cat.metric.set(norm(name), id);
       return id;
     }
-    const id = cat.metric.get(norm(c.field));
+    const known = cat.metric.get(norm(c.field));
+    const id = known ?? nativeMetric(c);
     if (!id) throw new Skip(`champ « ${(c.name ?? c.field ?? "?").replace(/^_+|_+$/g, "").replace(/_+/g, " ")} » non repris`);
     return id;
+  };
+
+  /**
+   * A platform's own field (« Contact Sales (Liferay - Standard) » of Google Ads, « Website Purchases » of Facebook Ads),
+   * or its « Cost per … »: a metric of one event, created in the dashboard's definitions when missing.
+   */
+  const nativeMetric = (c: Concept): string | null => {
+    const m = /^(.*?)__(Google_Ads|Facebook_Ads)(_\d+)?_?$/.exec(c.field ?? "");
+    if (!m) return null;
+    let key = norm(m[1]);
+    const costPer = key.startsWith("costper");
+    if (costPer) key = key.slice(7);
+    let metric: MetricDef | null = null;
+    if (m[2] === "Google_Ads") {
+      // The field is « <action> <account> »: the account's action whose name starts it (the longest one).
+      const action = native.googleActions.filter((a) => norm(a.name) && key.startsWith(norm(a.name))).sort((a, b) => norm(b.name).length - norm(a.name).length)[0];
+      if (action) metric = { id: `lk_g_${action.id}`, name: action.name.slice(0, 60), unit: "number", terms: [{ platform: "google", kind: "google_conversion", key: action.id, label: action.name, all: true }] };
+    } else {
+      const type = META_NATIVE[key] ?? META_NATIVE[key.replace(/s$/, "")];
+      if (type) metric = { id: `lk_m_${type.replace(/[^a-z0-9]+/g, "_")}`.slice(0, 60), name: (c.name && !costPer ? c.name : m[1].replace(/^Cost_per_/, "").replace(/_+/g, " ")).slice(0, 60), unit: "number", terms: [{ platform: "meta", kind: "meta_action", key: type }] };
+    }
+    if (!metric) return null;
+    addMetric(metric);
+    names.set(metric.id, metric.name);
+    if (!costPer) return metric.id;
+    const ratio: RatioDef = { id: `lk_cost_par_${metric.id}`.slice(0, 60), name: `Coût par ${metric.name}`.slice(0, 60), unit: "money", numerator: "cost", denominator: metric.id };
+    addRatio(ratio);
+    names.set(ratio.id, ratio.name);
+    return ratio.id;
   };
 
   /** Filters of the page and of the chart → one platform and row conditions. */
@@ -89,6 +156,10 @@ function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatfo
     for (const f of all) for (const l of leaves(f.expr)) {
       const field = norm(l.field);
       if (!l.field || l.formula) throw new Skip("filtre sur un champ calculé du rapport");
+      // The agency's shared budget sheet and its « which client » column: the dashboard is already one client's.
+      if (/googlesheets|clientbudget|budgetdynamique/.test(field)) continue;
+      // « Spend is not zero »: lines without spend add nothing to a sum.
+      if ((field === "cost" || field === "impressions") && (l.op === "NU" || l.op === "LT") && !l.include) continue;
       if (field === "datasourcename" || field === "datasourcetype" || field === "connector" || field === "platform") {
         if (!l.include) {
           // « Everything but LinkedIn » changes nothing here (it is not read); excluding a platform that IS read cannot be said by one platform filter.
@@ -126,17 +197,20 @@ function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatfo
       const narrow = narrowing(c);
       const common = { ...(narrow.platform ? { platform: narrow.platform } : {}), ...(narrow.where.length ? { where: narrow.where } : {}) };
       const span = weeksOf(c);
+      // The chart's own filters name what it shows (« Brand », « Non Brand ») — two charts of the same metric must not look alike.
+      const tag = (c.filters ?? []).map((f) => f.name).filter((n): n is string => !!n && !/^(funnel|ex )/i.test(n)).join(", ");
+      const titled = (t: string) => (tag ? `${t} · ${tag}` : t).slice(0, 120);
       const dims = (c.dimensions ?? []).filter((d) => d.field);
       const isDate = (d: Concept) => /date|week|month|semaine|mois/.test(norm(d.field));
       if (c.type === "kpi-metric") {
         const id = metricId((c.metrics ?? [])[0] ?? {});
         const month = span === "month";
-        widgets.push({ type: "custom_kpi", title: `${(c.metrics?.[0]?.name ?? label(id))}${month ? " — ce mois" : ""}`.slice(0, 120), width: "third", config: { metric: id, ...common, ...(month ? { period: "month" } : {}) } });
+        widgets.push({ type: "custom_kpi", title: titled(`${(c.metrics?.[0]?.name ?? label(id))}${month ? " — ce mois" : ""}`), width: "third", config: { metric: id, ...common, ...(month ? { period: "month" } : {}) } });
       } else if (["simple-linechart", "simple-areachart", "simple-barchart", "simple-combochart"].includes(c.type) && dims.length === 1 && isDate(dims[0])) {
         const ids = (c.metrics ?? []).map(metricId);
         const weeks = typeof span === "number" ? span : narrow.where.length ? 8 : 0;
         if (span === "month") throw new Skip("courbe « ce mois »");
-        for (const id of ids) widgets.push({ type: "custom_timeseries", title: `${label(id)}${weeks ? ` — ${weeks} dernières semaines` : ""}`.slice(0, 120), width: ids.length > 1 ? "third" : width(c), config: { metric: id, ...(weeks ? { weeks } : {}), ...common } });
+        for (const id of ids) widgets.push({ type: "custom_timeseries", title: titled(`${label(id)}${weeks ? ` — ${weeks} dernières semaines` : ""}`), width: ids.length > 1 ? "third" : width(c), config: { metric: id, ...(weeks ? { weeks } : {}), ...common } });
       } else if (["simple-table", "pivot-table", "simple-barchart", "simple-piechart"].includes(c.type) && dims.length >= 1) {
         if (dims.length > 1) throw new Skip("tableau à plusieurs dimensions");
         const by = cat.segment.get(norm(dims[0].field));
@@ -144,7 +218,7 @@ function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatfo
         // The table's own conversions column: its first metric that is one of the dashboard's custom counts.
         const custom = (c.metrics ?? []).map((m) => { try { return metricId(m); } catch { return null; } }).find((id) => !!id && defs.metrics.some((x) => x.id === id && x.unit === "number"));
         const segName = by === "by_campaign" ? "campagne" : by === "by_platform" ? "plateforme" : (defs.segments.find((s) => s.id === by)?.name ?? by).toLowerCase();
-        widgets.push({ type: "segment_table", title: (c.title ?? `Par ${segName}`).slice(0, 120), width: "full", config: { segment: by, ...(custom ? { metric: custom } : {}), ...common, ...(span === "month" ? { period: "month" } : {}), ...(by === "by_campaign" ? { limit: Math.min(Math.max(c.rows ?? 25, 5), 50) } : {}) } });
+        widgets.push({ type: "segment_table", title: titled(c.title ?? `Par ${segName}`), width: "full", config: { segment: by, ...(custom ? { metric: custom } : {}), ...common, ...(span === "month" ? { period: "month" } : {}), ...(by === "by_campaign" ? { limit: Math.min(Math.max(c.rows ?? 25, 5), 50) } : {}) } });
       } else {
         throw new Skip(`graphique « ${c.type} »`);
       }
@@ -161,20 +235,25 @@ async function main() {
   const write = process.argv.includes("--write");
   if (!file || !dashboardId) throw new Error("usage : build-pages.ts <structure.json> <id du dashboard> [--write] [--replace-templates]");
   const report = JSON.parse(fs.readFileSync(file, "utf8")) as { name: string; pages: Page[] };
-  const d = await prisma.dashboard.findUnique({ where: { id: dashboardId }, select: { id: true, name: true, kind: true, definitions: true, metaAccountId: true, googleCustomerId: true, sources: { where: { kind: "tiktok", status: "active" }, select: { id: true } } } });
+  const d = await prisma.dashboard.findUnique({ where: { id: dashboardId }, select: { id: true, userId: true, name: true, kind: true, definitions: true, metaAccountId: true, googleCustomerId: true, sources: { where: { kind: "tiktok", status: "active" }, select: { id: true } } } });
   if (!d) throw new Error("dashboard introuvable");
   const defs = parseDefinitions(d.definitions ?? "{}");
   const extra = d.kind === "consultant" ? defs.extraAccounts : undefined;
   const bound = { meta: !!d.metaAccountId || !!extra?.meta?.length, google: !!d.googleCustomerId || !!extra?.google?.length, tiktok: d.sources.length > 0 };
   const newRatios: RatioDef[] = [];
-  const working: DashboardDefinitions = { ...defs, ratios: [...defs.ratios] };
+  const working: DashboardDefinitions = { ...defs, ratios: [...defs.ratios], metrics: [...defs.metrics] };
+  const addMetric = (m: MetricDef) => { if (!working.metrics.some((x) => x.id === m.id)) { working.metrics.push(m); newRatios.push({ id: m.id, name: m.name, unit: "number", numerator: "", denominator: "" }); } };
+  const aliases = funnelAliases(process.argv.find((a) => a.startsWith("--funnel="))?.slice(9));
+  const skipPages = (process.argv.find((a) => a.startsWith("--skip-pages="))?.slice(13) ?? "").split("|").filter(Boolean);
+  let native: Native = { googleActions: [] };
+  try { native = { googleActions: (await listDashboardConversionCatalog(d)).googleActions }; } catch { /* without the catalog, native Google fields stay untranslated */ }
   const addRatio = (r: RatioDef) => { if (!working.ratios.some((x) => x.id === r.id)) { working.ratios.push(r); newRatios.push(r); } };
 
   console.log(`# ${report.name} → ${d.name}`);
   const built: Array<{ page: Page; widgets: PageWidgetSpec[]; note: string }> = [];
   for (const page of report.pages) {
-    if (page.hidden) continue;
-    const { widgets, skipped } = convert(page, working, bound, addRatio);
+    if (page.hidden || skipPages.some((p) => page.name.startsWith(p))) continue;
+    const { widgets, skipped } = convert(page, working, bound, addRatio, native, addMetric, aliases);
     const total = widgets.length + [...skipped.values()].reduce((a, b) => a + b, 0);
     const why = [...skipped.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} × ${k}`);
     console.log(`${widgets.length ? "+" : "-"} ${page.name} : ${widgets.length}/${total} graphiques repris${why.length ? ` | non repris : ${why.join(" ; ")}` : ""}`);
@@ -197,6 +276,6 @@ async function main() {
       created++;
     }
   }
-  console.log(`→ /d/${d.id} : ${removed.count} pages retirées, ${created} créées, ${newRatios.length} ratios ajoutés aux définitions`);
+  console.log(`→ /d/${d.id} : ${removed.count} pages retirées, ${created} créées, ${newRatios.length} métriques / ratios ajoutés aux définitions`);
 }
 main().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => prisma.$disconnect());

@@ -255,3 +255,33 @@ describe("comptes supplémentaires", () => {
     expect(parseDefinitions({ extraAccounts: "x" }).extraAccounts).toBeUndefined();
   });
 });
+
+describe("règles par compte publicitaire", () => {
+  const country = {
+    field_id: "dim-1_Country", field_name: "Country", is_dimension: true, has_rules: true,
+    rules: { "=case": [{ "=when": { sourceType: { "=eq": "facebookads" } }, "=then": { "=case": [
+      { "=when": { sourceName: { "=icontains": "France" } }, "=then": { "=value": [{ "=string": "FR" }] } },
+      { "=when": { sourceName: { "=icontains": "Deutschland" } }, "=then": { "=value": [{ "=string": "DE" }] } },
+      { "=when": { sourceName: { "=icontains": "Italia" } }, "=then": { "=value": [{ "=string": "IT" }] } },
+    ] } }] },
+  };
+  const accounts = { meta: [{ id: "108994799191266", names: ["Cotton Bird France", "Cotton Bird France - 7J"] }, { id: "1765998080376994", names: ["Cotton Bird Deutschland"] }] };
+  it("une règle écrite pour une source devient une règle pour les lignes de ce compte", () => {
+    const seg = fromFunnelFields([country], { accounts }).definitions.segments[0];
+    expect(seg.rules).toEqual([
+      { platform: "meta", when: [], value: "FR", accounts: ["108994799191266"] },
+      { platform: "meta", when: [], value: "DE", accounts: ["1765998080376994"] },
+    ]);
+    expect(segmentValue(seg, "meta", { campaign: "X" }, "1765998080376994")).toBe("DE");
+    expect(segmentValue(seg, "meta", { campaign: "X" }, "108994799191266")).toBe("FR");
+    expect(segmentValue(seg, "meta", { campaign: "X" })).toBe("Autre");
+  });
+  it("une règle qui vaut pour tous les comptes de la plateforme reste sans restriction", () => {
+    const one = fromFunnelFields([country], { accounts: { meta: [accounts.meta[0]] } }).definitions.segments[0];
+    expect(one.rules).toEqual([{ platform: "meta", when: [], value: "FR" }]);
+  });
+  it("garde les identifiants de compte propres", () => {
+    const d = parseDefinitions({ segments: [{ name: "Pays", rules: [{ when: [], value: "FR", accounts: ["act_108994799191266", "x"] }, { when: [], value: "??" }] }] });
+    expect(d.segments[0].rules).toEqual([{ when: [], value: "FR", accounts: ["108994799191266"] }]);
+  });
+});

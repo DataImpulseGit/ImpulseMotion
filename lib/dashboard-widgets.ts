@@ -1823,7 +1823,7 @@ async function loadCustomRows(ctx: ResolveContext, since: string, until: string,
   const accounts = customAccounts(ctx, defs);
   for (const customerId of wants("google") ? accounts.google : []) {
     jobs.push(googleCustomRowsFor(customerId, since, until, opts.googleAdGroups)
-      .then((r) => { rows.push(...r); })
+      .then((r) => { rows.push(...r.map((row) => ({ ...row, account: customerId }))); })
       .catch((e) => { errors.push(`Google ${accounts.google.length > 1 ? `${customerId} ` : ""}: ${errMsg(e)}`); }));
   }
   for (const accountId of wants("meta") ? accounts.meta : []) {
@@ -1832,7 +1832,7 @@ async function loadCustomRows(ctx: ResolveContext, since: string, until: string,
       `meta:campaigns:${accountId}:${since}_${until}${windows ? `:w=${windows.join("+")}` : ""}`,
       () => getCampaignInsightsPaged(ctx.token, accountId, { since, until }, windows ? { attributionWindows: windows } : {}),
       { ttlMs: ttlForRange({ since, until }) },
-    ).then((res) => { rows.push(...metaCustomRows(res.data.data, (i) => purchasesFor(i, ctx.conversionEvent), { windows, linkClicks })); })
+    ).then((res) => { rows.push(...metaCustomRows(res.data.data, (i) => purchasesFor(i, ctx.conversionEvent), { windows, linkClicks }).map((row) => ({ ...row, account: accountId }))); })
       .catch((e) => { errors.push(`Meta ${accounts.meta.length > 1 ? `${accountId} ` : ""}: ${errMsg(e)}`); }));
   }
   const tiktok = tiktokForCustom(ctx);

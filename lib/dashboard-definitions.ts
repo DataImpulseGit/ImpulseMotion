@@ -36,7 +36,11 @@ export interface Capture { group: number; remove?: string[] }
  * One rule: applies when ALL its conditions pass (and the platform matches, when set).
  * With `capture`, the value is taken from the name (« [Video A] » → « Video A ») and `value` is unused.
  */
-export interface SegmentRule { platform?: DefPlatform; when: Condition[]; value: string; capture?: Capture }
+export interface SegmentRule {
+  platform?: DefPlatform; when: Condition[]; value: string; capture?: Capture;
+  /** The rule holds for the lines of these ad accounts only (a brand with one account per country: « this account is FR »). */
+  accounts?: string[];
+}
 export interface SegmentDef { id: string; name: string; rules: SegmentRule[]; fallback: string }
 
 export const TERM_KINDS = ["google_conversion", "google_conversion_value", "meta_action", "meta_action_value", "tiktok_field"] as const;
@@ -150,9 +154,10 @@ export function parseDefinitions(input: unknown): DashboardDefinitions {
       const when = arr(r.when).slice(0, MAX.conditions).map(parseCondition).filter((c): c is Condition => !!c);
       const platform = DEF_PLATFORMS.find((p) => p === r.platform);
       const capture = parseCapture(r.capture, when);
-      // A rule without condition is only meaningful per platform (« every Google row is … »).
-      if ((!value && !capture) || (!when.length && !platform)) continue;
-      rules.push({ ...(platform ? { platform } : {}), when, value, ...(capture ? { capture } : {}) });
+      const accounts = [...new Set(arr(r.accounts).map((x) => String(x ?? "").replace(/^act_/, "").replace(/\D/g, "")).filter((x) => /^\d{6,20}$/.test(x)))].slice(0, 12);
+      // A rule without condition is only meaningful per platform or per account (« every Google row is … », « this account is FR »).
+      if ((!value && !capture) || (!when.length && !platform && !accounts.length)) continue;
+      rules.push({ ...(platform ? { platform } : {}), when, value, ...(capture ? { capture } : {}), ...(accounts.length ? { accounts } : {}) });
     }
     segments.push({ id: uniqueId(s.id, name), name, rules, fallback: str(s.fallback).trim() || "Autre" });
   }
@@ -250,9 +255,10 @@ function capturedValue(rule: SegmentRule, names: RowNames): string | null {
 export type RowNames = Partial<Record<NameField, string | null>>;
 
 /** The segment value of one row (campaign / ad group / ad names) on one platform. */
-export function segmentValue(def: SegmentDef, platform: DefPlatform, names: RowNames): string {
+export function segmentValue(def: SegmentDef, platform: DefPlatform, names: RowNames, account?: string | null): string {
   for (const rule of def.rules) {
     if (rule.platform && rule.platform !== platform) continue;
+    if (rule.accounts && !(account && rule.accounts.includes(account))) continue;
     if (!rule.when.every((c) => c.any.some((t) => testText(t, names[c.field])))) continue;
     if (!rule.capture) return rule.value;
     const captured = capturedValue(rule, names);
@@ -340,6 +346,8 @@ function funnelTests(node: unknown): TextTest[] {
 interface ActionTest { by: "name" | "category"; key: string; exact: boolean }
 interface When {
   platform?: DefPlatform; other?: string; conditions: Condition[]; always: boolean; actions?: ActionTest[];
+  /** Ad accounts the rule is narrowed to (dimensions only). */
+  accounts?: string[];
   /** Tests on the Funnel data source's name (one list per condition, ANY inside) — settled by `sourceApplies`. */
   sources?: TextTest[][];
 }
@@ -348,6 +356,11 @@ interface When {
 export interface FunnelContext {
   /** Names of the Funnel data sources of the accounts bound to the dashboard, per platform. */
   sourceNames?: Partial<Record<DefPlatform, string[]>>;
+  /**
+   * The same, account by account. With it, a dimension's rule written for one data source becomes a rule
+   * for that account's lines (instead of « always » as soon as one of the dashboard's accounts matches).
+   */
+  accounts?: Partial<Record<DefPlatform, Array<{ id: string; names: string[] }>>>;
   /** YYYY-MM-DD; rules dated in the past are settled against it (default: now). */
   today?: string;
 }
@@ -367,6 +380,19 @@ function sourceApplies(when: When, platform: DefPlatform | undefined): boolean {
   const names = platform ? known[platform] ?? [] : Object.values(known).flat();
   return when.sources.every((tests) => names.some((n) => tests.some((t) => testText(t, n))));
 }
+/**
+ * For a dimension: which of the dashboard's accounts a per-source rule is about.
+ * `all` = every account of the platform (no restriction needed); an empty list = none (the rule is another client's).
+ */
+function sourceAccounts(when: When, platform: DefPlatform | undefined): { all: boolean; ids: string[] } {
+  if (!when.sources?.length) return { all: true, ids: [] };
+  const known = funnelCtx.accounts;
+  if (!known) return { all: sourceApplies(when, platform), ids: [] };
+  const list = platform ? known[platform] ?? [] : Object.values(known).flat();
+  const hit = list.filter((a) => when.sources!.every((tests) => a.names.some((n) => tests.some((t) => testText(t, n)))));
+  return { all: hit.length > 0 && hit.length === list.length, ids: hit.map((a) => a.id) };
+}
+
 const FUNNEL_ACTION_FIELD: Record<string, "name" | "category"> = { "adwords-conversionName": "name", "adwords-conversionCategoryName": "category" };
 
 /** `{"=icontains": "purchase"}`, `{"=eq": "Lead"}` or an `=or` of those → the actions meant. */
@@ -471,8 +497,14 @@ function funnelSegment(field: FunnelField, partial: FunnelSkip[]): SegmentDef {
       const merged: When = {
         platform: when.platform ?? outer.platform, other: when.other ?? outer.other,
         conditions: [...outer.conditions, ...when.conditions], always: outer.always && when.always,
+        accounts: outer.accounts,
       };
-      try { if (!sourceApplies(when, merged.platform)) continue; } catch (e) { dropped.add((e as Error).message); continue; }
+      try {
+        const about = sourceAccounts(when, merged.platform);
+        if (!about.all && about.ids.length === 0) continue;
+        if (!about.all) merged.accounts = merged.accounts ? merged.accounts.filter((a) => about.ids.includes(a)) : about.ids;
+        if (merged.accounts && merged.accounts.length === 0) continue;
+      } catch (e) { dropped.add((e as Error).message); continue; }
       if (merged.other) { dropped.add(`règles ${merged.other} (plateforme non reliée)`); continue; }
       if (when.actions) { dropped.add("condition sur le nom de la conversion dans une dimension"); continue; }
       const then = branch["=then"];
@@ -480,12 +512,12 @@ function funnelSegment(field: FunnelField, partial: FunnelSkip[]): SegmentDef {
       const value = constantOf(then);
       const capture = value === null ? captureOf(then) : null;
       if (capture && merged.conditions.some((c) => c.any.some((t) => t.op === "regex"))) {
-        rules.push({ ...(merged.platform ? { platform: merged.platform } : {}), when: merged.conditions, value: "", capture });
+        rules.push({ ...(merged.platform ? { platform: merged.platform } : {}), when: merged.conditions, value: "", capture, ...(merged.accounts ? { accounts: merged.accounts } : {}) });
         continue;
       }
       if (value === null) { dropped.add("valeur calculée (pas un texte fixe)"); continue; }
-      if (!merged.conditions.length && !merged.platform) { fallback ??= value; continue; }
-      rules.push({ ...(merged.platform ? { platform: merged.platform } : {}), when: merged.conditions, value });
+      if (!merged.conditions.length && !merged.platform && !merged.accounts) { fallback ??= value; continue; }
+      rules.push({ ...(merged.platform ? { platform: merged.platform } : {}), when: merged.conditions, value, ...(merged.accounts ? { accounts: merged.accounts } : {}) });
     }
   };
   walk(field.rules, { conditions: [], always: true });
