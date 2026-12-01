@@ -1,0 +1,97 @@
+/**
+ * Un dashboard consultant « <Client> – Pilotage » par client suivi dans Funnel : comptes du client,
+ * définitions converties (convert-definitions.ts) et page « Suivi hebdo ».
+ *   npx tsx --env-file=.env.local scripts/funnel/build-consultant-dashboards.ts <dir converti>           → à blanc : dit ce qui serait fait et si les comptes se lisent
+ *   npx tsx --env-file=.env.local scripts/funnel/build-consultant-dashboards.ts <dir converti> --write   → crée / complète
+ * Rejouable : un dashboard consultant du même nom est complété (définitions s'il n'en a pas, page si elle manque), jamais recréé.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { prisma } from "@/lib/prisma";
+import { createDashboardForUser, extractRows } from "@/lib/dashboard-widgets";
+import { createPageWithWidgets, validatePageWidgets } from "@/lib/dashboard-pages";
+import { parseDefinitions } from "@/lib/dashboard-definitions";
+import { mainMetric, pageTemplate } from "@/lib/dashboard-page-templates";
+import { getAccountInsightsCachedWithMeta } from "@/lib/insights";
+import { getMetaSystemToken } from "@/lib/meta-api";
+import { relayDirectTool } from "@/lib/relay-tool";
+import { lastFullDays } from "@/lib/date-ranges";
+
+const OWNER = "bot@impulse-analytics.com";
+/** Le compte principal de chaque client (Funnel en liste parfois plusieurs : pays, anciens comptes). */
+const TARGETS: Array<{ file: string; name: string; meta?: string; google?: string; existing?: string; note?: string }> = [
+  { file: "B_aba", name: "Béaba", meta: "1427783260871010" },
+  { file: "Cotton_Bird", name: "Cotton Bird", meta: "108994799191266", note: "compte France ; Espagne, Pays-Bas et Allemagne ont chacun leur compte Meta" },
+  { file: "France_Montgolfiere", name: "France Montgolfière", meta: "361878548", google: "6123576469", note: "le compte Google « Airshow » (1854416760) n'est pas compté" },
+  { file: "Hellin_Taquin", name: "Hellin", meta: "630401743416154", google: "3028549174", note: "comptes Meta Taquin et ancien Hellin non comptés" },
+  { file: "ICN", name: "ICN", existing: "cmx3evz090024fuat9hgnkrlc" },
+  { file: "Joista", name: "Joïsta", meta: "2587283798144117" },
+  { file: "Kiddom", name: "Kiddom", google: "1389897830" },
+  { file: "Leroy_Merlin", name: "Leroy Merlin South Africa", meta: "1229846817158973", google: "1043604752" },
+  { file: "LuxTrust", name: "LuxTrust", google: "7663625249" },
+  { file: "Majorant", name: "Majorant", meta: "1634049117635357", google: "5228298221" },
+  { file: "PGE_PGO", name: "PGE-PGO", meta: "1228057679041753", google: "9012971302" },
+  { file: "Terres_Olive", name: "Terres Olive", meta: "1537738093965425" },
+  { file: "Vins_de_Provence", name: "Vins de Provence", meta: "836912136394205", google: "4368639392", note: "compte Meta « Wines of Provence » (847885395010103) non compté" },
+  { file: "Vorwerk", name: "Vorwerk", meta: "554304992122341", google: "7007144389", note: "Thermomix FR + Google e-commerce ; Kobold FR et Google Lead PMax non comptés" },
+  { file: "XPENG", name: "XPENG", meta: "1373044916704261", google: "8213168400", note: "comptes « XPENG 2 » (Meta) et Asset OLD (Google) non comptés" },
+  { file: "Yale_Home", name: "Yale Home", meta: "1940599586882323", google: "1819850645" },
+];
+
+async function readable(t: { meta?: string; google?: string }): Promise<{ meta?: string; google?: string }> {
+  const range = lastFullDays(7);
+  const out: { meta?: string; google?: string } = {};
+  if (t.meta) {
+    try { const r = await getAccountInsightsCachedWithMeta(getMetaSystemToken(), t.meta, range); out.meta = `ok, ${Math.round(Number(r.data.spend ?? 0))} ${r.data.currency ?? ""} sur 7 j`; }
+    catch (e) { out.meta = `ILLISIBLE (${(e as Error).message.slice(0, 80)})`; }
+  }
+  if (t.google) {
+    try {
+      const rows = extractRows(await relayDirectTool("mcp-google-ads.Custom_GAQL_Query", { input: JSON.stringify({ customer_id: t.google, gaql_query: `SELECT customer.descriptive_name, customer.currency_code, metrics.cost_micros FROM customer WHERE segments.date BETWEEN '${range.since}' AND '${range.until}'` }) }, 30000));
+      const c = (rows[0]?.customer ?? {}) as Record<string, unknown>;
+      const m = (rows[0]?.metrics ?? {}) as Record<string, unknown>;
+      out.google = `ok, ${Math.round(Number(m.costMicros ?? m.cost_micros ?? 0) / 1e6)} ${c.currencyCode ?? c.currency_code ?? ""} sur 7 j`;
+    } catch (e) { out.google = `ILLISIBLE (${(e as Error).message.slice(0, 80)})`; }
+  }
+  return out;
+}
+
+async function main() {
+  const dir = process.argv[2];
+  const write = process.argv.includes("--write");
+  const only = process.argv.find((a) => a.startsWith("--only="))?.slice(7).split(",");
+  if (!dir) throw new Error("usage : build-consultant-dashboards.ts <dir converti> [--write] [--only=Fichier,…]");
+  const owner = await prisma.user.findUnique({ where: { email: OWNER }, select: { id: true } });
+  if (!owner) throw new Error(`propriétaire ${OWNER} introuvable`);
+  for (const t of TARGETS) {
+    if (only && !only.includes(t.file)) continue;
+    const definitions = parseDefinitions((JSON.parse(fs.readFileSync(path.join(dir, `${t.file}.json`), "utf8")) as { definitions: unknown }).definitions);
+    const title = `${t.name} – Pilotage`;
+    const existing = t.existing
+      ? await prisma.dashboard.findUnique({ where: { id: t.existing }, select: { id: true, definitions: true } })
+      : await prisma.dashboard.findFirst({ where: { kind: "consultant", name: title }, select: { id: true, definitions: true } });
+    const access = existing ? {} : await readable(t);
+    const blocked = !existing && [access.meta, access.google].filter(Boolean).every((s) => s!.startsWith("ILLISIBLE"));
+    const main = mainMetric(definitions);
+    console.log(`${existing ? "=" : blocked ? "!" : write ? "+" : "~"} ${title} : ${definitions.segments.length} segments, ${definitions.metrics.length} métriques, ${definitions.ratios.length} ratios, métrique du rapport « ${main?.name ?? "—"} »`
+      + (existing ? ` (existe : /d/${existing.id})` : ` | Meta ${access.meta ?? "—"} | Google ${access.google ?? "—"}`) + (t.note ? ` | ${t.note}` : ""));
+    if (!write || blocked) continue;
+    let id = existing?.id;
+    if (!id) {
+      const usable = { meta: access.meta?.startsWith("ok") ? t.meta : undefined, google: access.google?.startsWith("ok") ? t.google : undefined };
+      const purchases = !!main && /purchase|achat/i.test(main.name);
+      const created = await createDashboardForUser({ userId: owner.id, name: title, kind: "consultant", template: purchases ? "ecommerce" : "leadgen", metaAccountId: usable.meta ?? null, googleCustomerId: usable.google ?? null, accountLabel: t.name });
+      id = created.id;
+    }
+    if (!existing || parseDefinitions(existing.definitions ?? "{}").segments.length + parseDefinitions(existing.definitions ?? "{}").metrics.length === 0) {
+      await prisma.dashboard.update({ where: { id }, data: { definitions: JSON.stringify(definitions) } });
+    }
+    const hasPage = await prisma.dashboardPage.findFirst({ where: { dashboardId: id, name: "Suivi hebdo" }, select: { id: true } });
+    if (!hasPage) {
+      const page = pageTemplate("weekly", { definitions, hasGa4: false });
+      await createPageWithWidgets(id, { name: page.name, intent: null, widgets: validatePageWidgets(page.widgets) });
+    }
+    console.log(`  → /d/${id}`);
+  }
+}
+main().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => prisma.$disconnect());
