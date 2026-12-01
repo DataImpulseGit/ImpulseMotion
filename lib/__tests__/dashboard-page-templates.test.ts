@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseDefinitions } from "@/lib/dashboard-definitions";
-import { mainMetric, pageTemplate } from "@/lib/dashboard-page-templates";
+import { evenRows, mainMetric, pageTemplate } from "@/lib/dashboard-page-templates";
 import { validateWidgetConfig } from "@/lib/dashboard-types";
 
 const defs = parseDefinitions({
@@ -59,5 +59,12 @@ describe("modèles de page", () => {
     expect(google.widgets.filter((w) => w.type === "custom_kpi").map((w) => w.config.metric)).toEqual(["cost", "impressions", "clicks", "ctr", "cpc", "cpm"]);
     expect(google.widgets.filter((w) => w.type === "custom_timeseries").map((w) => w.config.metric)).toEqual(["cost", "clicks", "cpc"]);
     expect(google.widgets.filter((w) => w.type === "segment_table").map((w) => w.config.segment)).toEqual(["by_campaign", "zone"]);
+  });
+
+  it("les tuiles KPI ne laissent jamais de trou en fin de rangée", () => {
+    const tile = (n: number) => Array.from({ length: n }, (_, i) => ({ type: "custom_kpi" as const, title: String(i), width: "third" as const, config: {} }));
+    expect(evenRows(tile(6)).map((t) => t.width)).toEqual(Array(6).fill("third"));
+    expect(evenRows(tile(5)).map((t) => t.width)).toEqual(["third", "third", "third", "half", "half"]);
+    expect(evenRows(tile(4)).map((t) => t.width)).toEqual(["third", "third", "third", "full"]);
   });
 });

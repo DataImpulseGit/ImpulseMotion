@@ -40,6 +40,14 @@ const GA4_PAGE: PageTemplate = {
   ],
 };
 
+/** KPI tiles in rows of three; a last row of two takes half the width each, a lone last tile the full width — never a hole before what follows. */
+export function evenRows(tiles: PageTemplateWidget[]): PageTemplateWidget[] {
+  const rest = tiles.length % 3;
+  if (rest === 0) return tiles;
+  const width = rest === 2 ? "half" : "full";
+  return tiles.map((t, i) => (i >= tiles.length - rest ? { ...t, width } : t));
+}
+
 /** The metric a weekly report is about: purchases or leads when the dashboard names one, else its first metric. */
 export function mainMetric(defs: DashboardDefinitions): MetricDef | null {
   const counts = defs.metrics.filter((m) => m.unit === "number");
@@ -62,7 +70,7 @@ function weeklyPage(defs: DashboardDefinitions): PageTemplate {
     config: { markdown: `**Suivi hebdomadaire.** ${main ? `« ${main.name} » et ses ratios viennent des définitions de ce dashboard. ` : ""}Les courbes couvrent les 8 dernières semaines (lundi → dimanche) jusqu'à la fin de la période choisie.` },
   }];
   const kpis = [main, cost, rate, value, roas].filter((x): x is MetricDef | RatioDef => !!x).slice(0, 6);
-  for (const k of kpis) widgets.push({ type: "custom_kpi", title: k.name, width: "third", config: { metric: k.id } });
+  for (const k of evenRows(kpis.map((x): PageTemplateWidget => ({ type: "custom_kpi", title: x.name, width: "third", config: { metric: x.id } })))) widgets.push(k);
   const curve = (id: string, name: string): PageTemplateWidget => ({ type: "custom_timeseries", title: `${name} — 8 dernières semaines`, width: "third", config: { metric: id, weeks: 8 } });
   widgets.push(curve("cost", "Dépenses"));
   if (main) widgets.push(curve(main.id, main.name));
@@ -96,7 +104,7 @@ function platformPage(platform: DefPlatform, defs: DashboardDefinitions): PageTe
     kpi("cost", "Dépenses"), kpi("impressions", "Impressions"), kpi("clicks", "Clics"),
     kpi("ctr", "CTR"), kpi("cpc", "CPC"), kpi("cpm", "CPM"),
   ];
-  for (const k of [main, cost, rate, value, roas]) if (k) widgets.push(kpi(k.id, k.name));
+  for (const k of evenRows([main, cost, rate, value, roas].filter((x): x is MetricDef | RatioDef => !!x).map((k) => kpi(k.id, k.name)))) widgets.push(k);
   widgets.push(curve("cost", "Dépenses"));
   widgets.push(main ? curve(main.id, main.name) : curve("clicks", "Clics"));
   widgets.push(cost ? curve(cost.id, cost.name) : roas ? curve(roas.id, roas.name) : curve("cpc", "CPC"));
