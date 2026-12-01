@@ -32,6 +32,20 @@ const PLATFORM_WORDS: Array<[RegExp, DefPlatform | "other"]> = [
   [/linkedin|bing|microsoft|pinterest|snap|twitter|apple|analytics|ga4|hubspot|sheet|matomo|shopify|magento/i, "other"],
 ];
 const platformOf = (v: string): DefPlatform | "other" | null => PLATFORM_WORDS.find(([re]) => re.test(v))?.[1] ?? null;
+/** The values the hub's « Platform » dimension takes. A Looker filter « contains "Bin" » names the ones it is a piece of. */
+const PLATFORM_VALUES: Array<[string, DefPlatform | "other"]> = [
+  ["Google", "google"], ["Google Ads", "google"], ["Facebook", "meta"], ["Facebook Ads", "meta"], ["Meta", "meta"], ["Instagram", "meta"], ["TikTok", "tiktok"],
+  ["Bing", "other"], ["Microsoft Advertising", "other"], ["LinkedIn", "other"], ["Pinterest", "other"], ["Snapchat", "other"], ["Twitter", "other"],
+  ["Apple Search Ads", "other"], ["Criteo", "other"], ["Antvoice", "other"], ["Outbrain", "other"], ["Taboola", "other"],
+];
+/** Platforms a « Platform » filter value designates: null when it designates none we know (never to be read as « no filter »). */
+function platformsNamed(value: string, op: string | null): Array<DefPlatform | "other"> | null {
+  const v = value.toLowerCase();
+  const hit = PLATFORM_VALUES.filter(([name]) => (op === "EQ" || op === "IN" ? name.toLowerCase() === v : op === "BW" ? name.toLowerCase().startsWith(v) : name.toLowerCase().includes(v))).map(([, p]) => p);
+  const direct = platformOf(value);
+  const all = [...new Set([...hit, ...(direct ? [direct] : [])])];
+  return all.length ? all : null;
+}
 
 class Skip extends Error {}
 
@@ -160,6 +174,18 @@ function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatfo
       if (/googlesheets|clientbudget|budgetdynamique/.test(field)) continue;
       // « Spend is not zero »: lines without spend add nothing to a sum.
       if ((field === "cost" || field === "impressions") && (l.op === "NU" || l.op === "LT") && !l.include) continue;
+      if (field === "platform" && l.include) {
+        // One platform of ours, and nothing else: anything wider, narrower or unknown cannot be shown.
+        const named = l.values.map((v) => platformsNamed(v, l.op));
+        if (named.some((n) => n === null)) throw new Skip(`plateforme « ${l.values.join(", ")} » inconnue`);
+        const set = [...new Set(named.flatMap((n) => n ?? []))];
+        if (set.includes("other")) throw new Skip("plateforme non reliée (LinkedIn, Bing, Pinterest, GA4…)");
+        if (set.length !== 1) throw new Skip("plusieurs plateformes dans le même filtre");
+        const p = set[0] as DefPlatform;
+        if (out.platform && out.platform !== p) throw new Skip("deux plateformes dans le même filtre");
+        out.platform = p;
+        continue;
+      }
       if (field === "datasourcename" || field === "datasourcetype" || field === "connector" || field === "platform") {
         if (!l.include) {
           // « Everything but LinkedIn » changes nothing here (it is not read); excluding a platform that IS read cannot be said by one platform filter.
