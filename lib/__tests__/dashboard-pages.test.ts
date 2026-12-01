@@ -21,7 +21,7 @@ describe("dashboard pages — validation", () => {
   it("rejects unknown types, bad configs and oversized lists", () => {
     expect(() => validatePageWidgets([{ type: "pie", config: {} }])).toThrow(/type inconnu/);
     expect(() => validatePageWidgets([{ type: "kpi", config: { metric: "nope", source: "meta" } }])).toThrow();
-    expect(() => validatePageWidgets(Array.from({ length: 25 }, () => ({ type: "text", config: { markdown: "x" } })))).toThrow(/24 widgets/);
+    expect(() => validatePageWidgets(Array.from({ length: 61 }, () => ({ type: "text", config: { markdown: "x" } })))).toThrow(/60 widgets/);
     expect(() => validatePageWidgets("nope")).toThrow(/liste/);
   });
 

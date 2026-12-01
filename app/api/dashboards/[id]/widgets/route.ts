@@ -5,6 +5,7 @@
  *   Body: { order: string[] }  (widget ids, new order)
  */
 
+import { MAX_WIDGETS_PER_PAGE } from "@/lib/dashboard-pages";
 import { denyIfDashboardOutOfScope } from "@/lib/dashboard-auth";
 import { NextRequest, NextResponse } from "next/server";
 import { DEFAULT_PAGE_ID } from "@/lib/dashboard-types";
@@ -31,8 +32,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     pageId = page.id;
   }
   const onPage = await prisma.dashboardWidget.count({ where: { dashboardId: id, pageId } });
-  if (onPage >= 24) {
-    return NextResponse.json({ error: "24 widgets max par page" }, { status: 400 });
+  if (onPage >= MAX_WIDGETS_PER_PAGE) {
+    return NextResponse.json({ error: `${MAX_WIDGETS_PER_PAGE} widgets max par page` }, { status: 400 });
   }
   let config: Record<string, unknown>;
   try {

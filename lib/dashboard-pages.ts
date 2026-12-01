@@ -22,7 +22,8 @@ import {
 } from "@/lib/dashboard-types";
 
 export const MAX_PAGES = 12;
-export const MAX_WIDGETS_PER_PAGE = 24;
+/** Room for a full page of a weekly report (the richest ones carry about 45 charts); the widgets load one by one. */
+export const MAX_WIDGETS_PER_PAGE = 60;
 export const MAX_PAGE_NAME = 40;
 
 export interface PageWidgetSpec {
