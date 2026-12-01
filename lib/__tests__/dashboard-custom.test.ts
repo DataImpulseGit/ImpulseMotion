@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBySegment, conversionActionId, customFields, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, metricValue, seriesFields, tiktokCustomDays, tiktokCustomRows, tiktokFieldIsRead, weekStart, weeksRange,
+  aggregateBy, aggregateBySegment, BUILTIN_RATIOS, BUILTIN_SEGMENTS, conversionActionId, customFields, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, metricValue, seriesFields, tiktokCustomDays, tiktokCustomRows, tiktokFieldIsRead, weekStart, weeksRange,
 } from "@/lib/dashboard-custom";
 import { validateWidgetConfig } from "@/lib/dashboard-types";
 
@@ -164,7 +164,7 @@ describe("séries dans le temps", () => {
   });
 
   it("propose les métriques, les ratios puis les mesures de base", () => {
-    expect(seriesFields(seriesDefs).map((f) => f.id)).toEqual(["leads", "cp_lead", "cost", "clicks", "impressions"]);
+    expect(seriesFields(seriesDefs).map((f) => f.id)).toEqual(["leads", "cp_lead", "cost", "clicks", "impressions", "ctr", "cpc", "cpm"]);
   });
 });
 
@@ -255,5 +255,27 @@ describe("Meta comme dans les rapports hebdo", () => {
     expect(both["meta_action:purchase"]).toBe(38);
     expect(both["meta_action_value:purchase"]).toBeCloseTo(2879.84, 2);
     expect(metaCustomDays([{ ...insight, date_start: "2026-11-23" }], { windows: ["1d_click"] })[0].events["meta_action:purchase"]).toBe(7);
+  });
+});
+
+describe("regroupements et taux fournis d'office", () => {
+  it("par campagne et par plateforme, sans rien définir", () => {
+    const byCampaign = aggregateBy(rows, BUILTIN_SEGMENTS.by_campaign.keyOf, null);
+    expect(byCampaign.get("IA - NA - Search")).toMatchObject({ cost: 140, clicks: 70 });
+    const byPlatform = aggregateBy(rows, BUILTIN_SEGMENTS.by_platform.keyOf, defs.metrics[0]);
+    expect([...byPlatform.keys()].sort()).toEqual(["Google", "Meta"]);
+    expect(byPlatform.get("Meta")).toMatchObject({ cost: 20, conversions: 2 });
+  });
+  it("CTR, CPC, CPM ; le ratio du dashboard qui porte le même nom l'emporte", () => {
+    const totals = { cost: 200, clicks: 100, impressions: 20000, leads: 4 };
+    expect(customValue("ctr", defs, totals)?.value).toBe(0.5);
+    expect(customValue("cpc", defs, totals)?.value).toBe(2);
+    expect(customValue("cpm", defs, totals)?.value).toBe(10);
+    expect(BUILTIN_RATIOS.cpc.of({ cost: 5, clicks: 0, impressions: 0 })).toBe(0);
+    const own = parseDefinitions({ ratios: [{ id: "cpc", name: "CPC maison", unit: "money", numerator: "cost", denominator: "impressions" }] });
+    expect(customValue("cpc", own, totals)).toMatchObject({ field: { name: "CPC maison" }, value: 0.01 });
+    expect(validateWidgetConfig("custom_kpi", { metric: "ctr", platform: "google" })).toEqual({ metric: "ctr", platform: "google" });
+    expect(validateWidgetConfig("segment_table", { segment: "by_campaign", platform: "", limit: 25 })).toEqual({ segment: "by_campaign", limit: 25 });
+    expect(() => validateWidgetConfig("custom_timeseries", { metric: "cost", platform: "linkedin" })).toThrow(/platform invalide/);
   });
 });

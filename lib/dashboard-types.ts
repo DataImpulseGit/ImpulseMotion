@@ -55,15 +55,15 @@ export const WIDGET_TYPE_INFO: Record<WidgetType, { label: string; configDoc: st
   },
   segment_table: {
     label: "Tableau par segment",
-    configDoc: `{ segment: id d'un segment du dashboard, metric?: id d'une métrique personnalisée } — une ligne par valeur du segment (zone, marque / hors marque…) avec Cost, Impr., CTR, Clics, CPC, CR%, Conversions, CPA et leur %Δ ; metric choisit ce que comptent les conversions (sinon celles de la plateforme). Les ids sont ceux des définitions du dashboard.`,
+    configDoc: `{ segment: id d'un segment du dashboard ou by_campaign | by_platform, metric?: id d'une métrique personnalisée, platform?: meta|google|tiktok, limit?: 1-50 } — une ligne par valeur du segment (zone, marque / hors marque…) avec Cost, Impr., CTR, Clics, CPC, CR%, Conversions, CPA et leur %Δ ; metric choisit ce que comptent les conversions (sinon celles de la plateforme). Les ids sont ceux des définitions du dashboard.`,
   },
   custom_kpi: {
     label: "KPI personnalisé",
-    configDoc: `{ metric: id d'une métrique ou d'un ratio des définitions du dashboard } — ex. Leads (actions de conversion choisies), CP Lead ; avec comparaison`,
+    configDoc: `{ metric: id d'une métrique ou d'un ratio des définitions du dashboard, ou cost|clicks|impressions|ctr|cpc|cpm, platform?: meta|google|tiktok } — ex. Leads (actions de conversion choisies), CP Lead ; avec comparaison`,
   },
   custom_timeseries: {
     label: "Courbe personnalisée",
-    configDoc: `{ metric: id d'une métrique ou d'un ratio des définitions du dashboard, ou cost|clicks|impressions (toutes plateformes), weeks?: ${CUSTOM_SERIES_WEEKS.join("|")} } — sans weeks : une valeur par jour sur la période choisie ; avec weeks : une valeur par semaine (lundi → dimanche) sur les N dernières semaines jusqu'à la fin de la période, ex. « Leads, 8 dernières semaines »`,
+    configDoc: `{ metric: id d'une métrique ou d'un ratio des définitions du dashboard, ou cost|clicks|impressions|ctr|cpc|cpm, platform?: meta|google|tiktok (rien = toutes), weeks?: ${CUSTOM_SERIES_WEEKS.join("|")} } — sans weeks : une valeur par jour sur la période choisie ; avec weeks : une valeur par semaine (lundi → dimanche) sur les N dernières semaines jusqu'à la fin de la période, ex. « Leads, 8 dernières semaines »`,
   },
   ga4_kpi: {
     label: "GA4 — KPI",
@@ -150,6 +150,17 @@ export interface ResolvedWidget {
 }
 
 /** An id of the dashboard's definitions (slug); "" when absent or malformed. */
+/** Platforms a custom widget can be narrowed to (« Google only » page of a weekly report). */
+export const CUSTOM_PLATFORMS = ["meta", "google", "tiktok"] as const;
+export type CustomPlatform = (typeof CUSTOM_PLATFORMS)[number];
+/** `{ platform }` when the config names one; "" or nothing = every platform. */
+function customPlatform(cfg: Record<string, unknown>): { platform?: CustomPlatform } {
+  if (cfg.platform === undefined || cfg.platform === null || cfg.platform === "") return {};
+  const p = CUSTOM_PLATFORMS.find((x) => x === cfg.platform);
+  if (!p) throw widgetIssue(`platform invalide (${CUSTOM_PLATFORMS.join(", ")}, ou rien pour toutes les plateformes)`);
+  return { platform: p };
+}
+
 const defId = (v: unknown): string => (typeof v === "string" && /^[a-z0-9_]{1,80}$/.test(v) ? v : "");
 
 export interface WidgetConfigError extends Error {
@@ -223,21 +234,22 @@ function validateTypedConfig(type: WidgetType, cfg: Record<string, unknown>): Re
     }
     case "segment_table": {
       const segment = defId(cfg.segment);
-      if (!segment) throw widgetIssue("segment requis : l'identifiant d'un segment des définitions du dashboard");
+      if (!segment) throw widgetIssue("segment requis : l'identifiant d'un segment des définitions du dashboard, ou by_campaign, by_platform");
       const metric = defId(cfg.metric);
-      return { segment, ...(metric ? { metric } : {}) };
+      const limit = Number(cfg.limit ?? 0);
+      return { segment, ...(metric ? { metric } : {}), ...customPlatform(cfg), ...(Number.isInteger(limit) && limit >= 1 && limit <= 50 ? { limit } : {}) };
     }
     case "custom_kpi": {
       const metric = defId(cfg.metric);
       if (!metric) throw widgetIssue("metric requis : l'identifiant d'une métrique ou d'un ratio des définitions du dashboard");
-      return { metric };
+      return { metric, ...customPlatform(cfg) };
     }
     case "custom_timeseries": {
       const metric = defId(cfg.metric);
       if (!metric) throw widgetIssue("metric requis : l'identifiant d'une métrique ou d'un ratio des définitions du dashboard, ou cost, clicks, impressions");
       const weeks = Number(cfg.weeks ?? 0);
       if (weeks && !(CUSTOM_SERIES_WEEKS as readonly number[]).includes(weeks)) throw widgetIssue(`weeks invalide (${CUSTOM_SERIES_WEEKS.join(", ")}, ou rien pour une courbe par jour)`);
-      return { metric, ...(weeks ? { weeks } : {}) };
+      return { metric, ...(weeks ? { weeks } : {}), ...customPlatform(cfg) };
     }
     case "ga4_kpi":
     case "ga4_timeseries": {

@@ -220,9 +220,22 @@ export interface SegmentStats { cost: number; impressions: number; clicks: numbe
  * counts; without it, the platform's own conversion count.
  */
 export function aggregateBySegment(rows: CustomRow[], segment: SegmentDef, metric: MetricDef | null): Map<string, SegmentStats> {
+  return aggregateBy(rows, (row) => segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup }), metric);
+}
+
+/** Groupings every dashboard has without defining them: one line per campaign, one per platform. */
+export const BUILTIN_SEGMENTS = {
+  by_campaign: { name: "Campagne", keyOf: (row: CustomRow) => row.campaign || "(sans nom)" },
+  by_platform: { name: "Plateforme", keyOf: (row: CustomRow) => ({ meta: "Meta", google: "Google", tiktok: "TikTok" })[row.platform] },
+} as const;
+export type BuiltinSegmentId = keyof typeof BUILTIN_SEGMENTS;
+export const isBuiltinSegment = (id: unknown): id is BuiltinSegmentId => typeof id === "string" && id in BUILTIN_SEGMENTS;
+
+/** Rows grouped by any key (a segment's value, the campaign's name…). */
+export function aggregateBy(rows: CustomRow[], keyOf: (row: CustomRow) => string, metric: MetricDef | null): Map<string, SegmentStats> {
   const out = new Map<string, SegmentStats>();
   for (const row of rows) {
-    const value = segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup });
+    const value = keyOf(row);
     const s = out.get(value) ?? { cost: 0, impressions: 0, clicks: 0, conversions: 0 };
     s.cost += row.cost;
     s.impressions += row.impressions;
@@ -376,11 +389,25 @@ export function customFields(defs: DashboardDefinitions): CustomField[] {
 
 /** Everything a custom curve can show: the custom fields, then the base measures summed over every platform. */
 export function seriesFields(defs: DashboardDefinitions): CustomField[] {
-  return [...customFields(defs), ...BASE_MEASURES.map((id) => ({ id, ...BASE_INFO[id], kind: "base" as const }))];
+  const own = customFields(defs);
+  return [
+    ...own,
+    ...BASE_MEASURES.map((id) => ({ id, ...BASE_INFO[id], kind: "base" as const })),
+    ...Object.entries(BUILTIN_RATIOS).filter(([id]) => !own.some((f) => f.id === id)).map(([id, r]) => ({ id, name: r.name, unit: r.unit, kind: "ratio" as const })),
+  ];
 }
+
+/** Rates every dashboard has without defining them. A dashboard's own ratio of the same id wins. */
+export const BUILTIN_RATIOS: Record<string, { name: string; unit: CustomUnit; of: (t: Record<string, number>) => number }> = {
+  ctr: { name: "CTR", unit: "percent", of: (t) => (t.impressions ? (t.clicks / t.impressions) * 100 : 0) },
+  cpc: { name: "CPC", unit: "money", of: (t) => (t.clicks ? t.cost / t.clicks : 0) },
+  cpm: { name: "CPM", unit: "money", of: (t) => (t.impressions ? (t.cost / t.impressions) * 1000 : 0) },
+};
 
 /** Value of a metric or a ratio (or a base measure) from totals; null when the id is unknown. */
 export function customValue(id: string, defs: DashboardDefinitions, totals: Record<string, number>): { field: CustomField; value: number } | null {
+  const builtin = defs.ratios.some((r) => r.id === id) || defs.metrics.some((m) => m.id === id) ? undefined : BUILTIN_RATIOS[id];
+  if (builtin) return { field: { id, name: builtin.name, unit: builtin.unit, kind: "ratio" }, value: builtin.of(totals) };
   const ratio = defs.ratios.find((r) => r.id === id);
   if (ratio) return { field: { id, name: ratio.name, unit: ratio.unit, kind: "ratio" }, value: ratioValue(ratio, totals) };
   const metric = defs.metrics.find((m) => m.id === id);

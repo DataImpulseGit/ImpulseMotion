@@ -6,12 +6,15 @@
  * Client-safe (no Node, no Prisma).
  */
 
-import type { DashboardDefinitions, MetricDef, RatioDef } from "@/lib/dashboard-definitions";
+import type { DashboardDefinitions, DefPlatform, MetricDef, RatioDef } from "@/lib/dashboard-definitions";
 import type { WidgetType } from "@/lib/dashboard-types";
 
 export const PAGE_TEMPLATES = [
   { id: "ga4", label: "Site (GA4)", description: "Sessions, utilisateurs, événements clés, canaux et pages d'arrivée. Demande une propriété GA4 rattachée (Réglages)." },
   { id: "weekly", label: "Suivi hebdo", description: "KPI, courbes des 8 dernières semaines et tableaux par segment, à partir des définitions du dashboard." },
+  { id: "google", label: "Google Ads", description: "La page Google des rapports hebdo : KPI, courbes des 8 dernières semaines, campagnes et segments, Google seul." },
+  { id: "meta", label: "Meta", description: "La page Facebook / Instagram des rapports hebdo : KPI, courbes des 8 dernières semaines, campagnes et segments, Meta seul." },
+  { id: "tiktok", label: "TikTok", description: "La page TikTok des rapports hebdo : KPI, courbes des 8 dernières semaines et campagnes, TikTok seul." },
 ] as const;
 export type PageTemplateId = (typeof PAGE_TEMPLATES)[number]["id"];
 export const isPageTemplateId = (v: unknown): v is PageTemplateId => PAGE_TEMPLATES.some((t) => t.id === v);
@@ -72,11 +75,45 @@ function weeklyPage(defs: DashboardDefinitions): PageTemplate {
   return { name: "Suivi hebdo", widgets };
 }
 
+const PLATFORM_PAGE: Record<DefPlatform, { name: string; label: string }> = {
+  google: { name: "Google Ads", label: "Google Ads" }, meta: { name: "Meta", label: "Meta (Facebook et Instagram)" }, tiktok: { name: "TikTok", label: "TikTok" },
+};
+
+/** One platform alone, laid out as the « Google Overview » / « Facebook Overview » pages of the weekly reports. */
+function platformPage(platform: DefPlatform, defs: DashboardDefinitions): PageTemplate {
+  const info = PLATFORM_PAGE[platform];
+  // The report's metric only when it counts something on this platform.
+  const counted = (m: MetricDef | null) => (m && m.terms.some((t) => t.platform === platform) ? m : null);
+  const main = counted(mainMetric(defs)) ?? defs.metrics.find((m) => m.unit === "number" && counted(m)) ?? null;
+  const cost = main ? ratioOf(defs, "cost", main.id) : null;
+  const rate = main ? ratioOf(defs, main.id, "clicks") : null;
+  const value = defs.metrics.find((m) => m.unit === "money" && counted(m)) ?? null;
+  const roas = value ? ratioOf(defs, value.id, "cost") : null;
+  const kpi = (id: string, title: string): PageTemplateWidget => ({ type: "custom_kpi", title, width: "third", config: { metric: id, platform } });
+  const curve = (id: string, title: string): PageTemplateWidget => ({ type: "custom_timeseries", title: `${title} — 8 dernières semaines`, width: "third", config: { metric: id, weeks: 8, platform } });
+  const widgets: PageTemplateWidget[] = [
+    { type: "text", title: info.name, width: "full", config: { markdown: `**${info.label} seul.** Les chiffres de cette page ne comptent que cette plateforme ; les courbes couvrent les 8 dernières semaines jusqu'à la fin de la période choisie.` } },
+    kpi("cost", "Dépenses"), kpi("impressions", "Impressions"), kpi("clicks", "Clics"),
+    kpi("ctr", "CTR"), kpi("cpc", "CPC"), kpi("cpm", "CPM"),
+  ];
+  for (const k of [main, cost, rate, value, roas]) if (k) widgets.push(kpi(k.id, k.name));
+  widgets.push(curve("cost", "Dépenses"));
+  widgets.push(main ? curve(main.id, main.name) : curve("clicks", "Clics"));
+  widgets.push(cost ? curve(cost.id, cost.name) : roas ? curve(roas.id, roas.name) : curve("cpc", "CPC"));
+  widgets.push({ type: "segment_table", title: "Par campagne", width: "full", config: { segment: "by_campaign", platform, limit: 25, ...(main ? { metric: main.id } : {}) } });
+  // Segments that say something on this platform: a rule for it (or for every platform) reading campaign or ad group names.
+  const speaks = defs.segments.filter((s) => !/^platform|plateforme/i.test(s.name) && s.rules.some((r) => (!r.platform || r.platform === platform) && r.when.length > 0 && !r.when.some((c) => c.field === "ad")));
+  for (const s of speaks.slice(0, 3)) widgets.push({ type: "segment_table", title: `Par ${s.name.toLowerCase()}`, width: "full", config: { segment: s.id, platform, ...(main ? { metric: main.id } : {}) } });
+  return { name: info.name, widgets };
+}
+
 /** The page a template gives for this dashboard. Throws (in French) when the dashboard cannot carry it. */
-export function pageTemplate(id: PageTemplateId, ctx: { definitions: DashboardDefinitions; hasGa4: boolean }): PageTemplate {
+export function pageTemplate(id: PageTemplateId, ctx: { definitions: DashboardDefinitions; hasGa4: boolean; platforms?: Partial<Record<DefPlatform, boolean>> }): PageTemplate {
   if (id === "ga4") {
     if (!ctx.hasGa4) throw new Error("Aucune propriété GA4 n'est rattachée à ce dashboard (Réglages → Propriété GA4)");
     return GA4_PAGE;
   }
-  return weeklyPage(ctx.definitions);
+  if (id === "weekly") return weeklyPage(ctx.definitions);
+  if (!ctx.platforms?.[id]) throw new Error(`Aucun compte ${PLATFORM_PAGE[id].name} n'est rattaché à ce dashboard`);
+  return platformPage(id, ctx.definitions);
 }

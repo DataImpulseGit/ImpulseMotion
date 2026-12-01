@@ -162,7 +162,9 @@ describe("verrou de lancement — la règle", () => {
   });
 });
 
-describe("verrou de lancement — chaque route", () => {
+// The first case imports every routine route: under a loaded machine (the whole suite on the production VPS) that alone
+// can pass the default 5 s, and the timed-out case then leaves its state to the next one. Seen twice on 2026-12-01.
+describe("verrou de lancement — chaque route", { timeout: 30_000 }, () => {
   it.each([["absente", undefined], ["admin", "admin"], ["une valeur inconnue", "ouvert"]])("ROUTINES_ACCESS %s : le consultant est refusé (403) sur chaque route, et rien ne bouge", async (_label, value) => {
     if (value !== undefined) vi.stubEnv("ROUTINES_ACCESS", value);
     for (const who of [CONSULTANT, PLAIN_CONSULTANT]) {

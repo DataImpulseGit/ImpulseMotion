@@ -17,7 +17,7 @@ import { cached, cachedWithMeta, ttlForRange } from "@/lib/kpi-cache";
 import { ga4Date, getDashboardGa4Property, runGa4Report, type Ga4Property } from "@/lib/ga4";
 import { parseDefinitions, segmentFields, type DashboardDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBySegment, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, tiktokCustomDays, tiktokCustomRows, weeksRange,
+  aggregateBy, aggregateBySegment, BUILTIN_SEGMENTS, isBuiltinSegment, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, tiktokCustomDays, tiktokCustomRows, weeksRange,
   type CustomDay, type CustomRow, type CustomUnit,
 } from "@/lib/dashboard-custom";
 import { GA4_TABLE_METRICS, ga4Display, type Ga4DimensionId, type Ga4KpiData, type Ga4MetricId, type Ga4TableData, type Ga4TimeseriesData } from "@/lib/ga4-metrics";
@@ -1847,27 +1847,33 @@ async function loadCustomRows(ctx: ResolveContext, since: string, until: string,
 async function resolveSegmentTable(cfg: Record<string, unknown>, ctx: ResolveContext) {
   const defs = await definitionsOf(ctx);
   const segment = defs.segments.find((s) => s.id === cfg.segment);
-  if (!segment) throw issue(`Segment « ${String(cfg.segment)} » introuvable dans les définitions de ce dashboard`);
+  const builtin = !segment && isBuiltinSegment(cfg.segment) ? BUILTIN_SEGMENTS[cfg.segment] : null;
+  if (!segment && !builtin) throw issue(`Segment « ${String(cfg.segment)} » introuvable dans les définitions de ce dashboard`);
   const metric = cfg.metric ? defs.metrics.find((m) => m.id === cfg.metric) ?? null : null;
   if (cfg.metric && !metric) throw issue(`Métrique « ${String(cfg.metric)} » introuvable dans les définitions de ce dashboard`);
-  const opts = { googleAdGroups: segmentFields(segment, "google").includes("adGroup") };
+  const platforms = typeof cfg.platform === "string" && cfg.platform ? [cfg.platform] : undefined;
+  const opts = { googleAdGroups: !!segment && segmentFields(segment, "google").includes("adGroup"), platforms };
+  const group = (rows: CustomRow[]) => (segment ? aggregateBySegment(rows, segment, metric) : aggregateBy(rows, builtin!.keyOf, metric));
+  const limit = Number(cfg.limit ?? 0);
   const current = await loadCustomRows(ctx, ctx.since, ctx.until, opts);
   let previous: CustomLoad | null = null;
   if (ctx.compare) {
     try { previous = await loadCustomRows(ctx, ctx.compare.since, ctx.compare.until, opts); } catch { /* comparison is optional */ }
   }
-  const cur = aggregateBySegment(current.rows, segment, metric);
-  const prev = previous ? aggregateBySegment(previous.rows, segment, metric) : null;
+  const cur = group(current.rows);
+  const prev = previous ? group(previous.rows) : null;
   const stats = (s: { cost: number; impressions: number; clicks: number; conversions: number }) => statsFrom(s.cost, s.impressions, s.clicks, s.conversions);
   const sumAll = (m: Map<string, { cost: number; impressions: number; clicks: number; conversions: number }>) =>
     [...m.values()].reduce((t, s) => ({ cost: t.cost + s.cost, impressions: t.impressions + s.impressions, clicks: t.clicks + s.clicks, conversions: t.conversions + s.conversions }), { cost: 0, impressions: 0, clicks: 0, conversions: 0 });
-  const rows: Array<Record<string, unknown>> = [...cur.entries()]
-    .sort((a, b) => b[1].cost - a[1].cost)
+  const sorted = [...cur.entries()].sort((a, b) => b[1].cost - a[1].cost);
+  // With a limit, the lines beyond it are left out but the total still counts them.
+  const rows: Array<Record<string, unknown>> = (limit > 0 ? sorted.slice(0, limit) : sorted)
     .map(([value, s]) => ({ platform: value, ...withDeltas(stats(s), prev?.has(value) ? stats(prev.get(value)!) : null) }));
-  if (rows.length > 1) rows.push({ platform: "Total", ...withDeltas(stats(sumAll(cur)), prev ? stats(sumAll(prev)) : null) });
+  if (sorted.length > 1) rows.push({ platform: "Total", ...withDeltas(stats(sumAll(cur)), prev ? stats(sumAll(prev)) : null) });
   return {
     rows,
-    firstColumn: segment.name,
+    ...(limit > 0 && sorted.length > limit ? { hiddenRows: sorted.length - limit } : {}),
+    firstColumn: segment?.name ?? builtin!.name,
     conversionLabel: metric?.name ?? null,
     compareKind: ctx.compare?.kind ?? null,
     ...(current.currency ? { currency: current.currency } : {}),
@@ -1876,7 +1882,8 @@ async function resolveSegmentTable(cfg: Record<string, unknown>, ctx: ResolveCon
 }
 
 /** Account-level days of every bound platform the definitions can read, with each day's events. */
-async function loadCustomDays(ctx: ResolveContext, since: string, until: string): Promise<{ days: CustomDay[]; errors: string[] }> {
+async function loadCustomDays(ctx: ResolveContext, since: string, until: string, platforms?: string[]): Promise<{ days: CustomDay[]; errors: string[] }> {
+  const wants = (p: string) => !platforms || platforms.includes(p);
   const defs = await definitionsOf(ctx);
   const { metaWindows: windows, metaClicks } = defs;
   const linkClicks = metaClicks === "link";
@@ -1884,7 +1891,7 @@ async function loadCustomDays(ctx: ResolveContext, since: string, until: string)
   const errors: string[] = [];
   const jobs: Array<Promise<void>> = [];
   const accounts = customAccounts(ctx, defs);
-  for (const customerId of accounts.google) {
+  for (const customerId of wants("google") ? accounts.google : []) {
     const where = `WHERE segments.date BETWEEN '${since}' AND '${until}'`;
     jobs.push(Promise.all([
       gaqlRows(customerId, "custom:days:metrics", `SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.impressions FROM customer ${where}`, since, until),
@@ -1892,7 +1899,7 @@ async function loadCustomDays(ctx: ResolveContext, since: string, until: string)
     ]).then(([metrics, actions]) => { days.push(...googleCustomDays(metrics, actions)); })
       .catch((e) => { errors.push(`Google ${accounts.google.length > 1 ? `${customerId} ` : ""}: ${errMsg(e)}`); }));
   }
-  for (const accountId of accounts.meta) {
+  for (const accountId of wants("meta") ? accounts.meta : []) {
     jobs.push(cachedWithMeta(
       `meta:daily:${accountId}:${since}_${until}${windows ? `:w=${windows.join("+")}` : ""}`,
       () => getAccountDailyInsightsPaged(ctx.token, `act_${accountId}`, { since, until }, windows ? { attributionWindows: windows } : {}),
@@ -1901,13 +1908,13 @@ async function loadCustomDays(ctx: ResolveContext, since: string, until: string)
       .catch((e) => { errors.push(`Meta ${accounts.meta.length > 1 ? `${accountId} ` : ""}: ${errMsg(e)}`); }));
   }
   const tiktok = tiktokForCustom(ctx);
-  if (tiktok.ids.length) {
+  if (tiktok.ids.length && wants("tiktok")) {
     jobs.push(tiktokDaily(tiktok.ids, since, until)
       .then((r) => { days.push(...tiktokCustomDays(r)); })
       .catch((e) => { errors.push(`TikTok : ${errMsg(e)}`); }));
   }
   await Promise.all(jobs);
-  if (tiktok.skipped) errors.push(tiktok.skipped);
+  if (tiktok.skipped && wants("tiktok")) errors.push(tiktok.skipped);
   if (days.length === 0 && errors.length > 0) throw issue(errors.join(" · "));
   return { days, errors };
 }
@@ -1918,7 +1925,8 @@ async function resolveCustomTimeseries(cfg: Record<string, unknown>, ctx: Resolv
   const id = String(cfg.metric);
   const weeks = Number(cfg.weeks ?? 0);
   const range = weeks > 0 ? weeksRange(ctx.until, weeks) : { since: ctx.since, until: ctx.until };
-  const loaded = await loadCustomDays(ctx, range.since, range.until);
+  const platforms = typeof cfg.platform === "string" && cfg.platform ? [cfg.platform] : undefined;
+  const loaded = await loadCustomDays(ctx, range.since, range.until, platforms);
   const series = customSeries(loaded.days, defs, id, range, weeks > 0 ? "week" : "day");
   if (!series) throw issue(`Métrique « ${id} » introuvable dans les définitions de ce dashboard`);
   return {
@@ -1926,7 +1934,7 @@ async function resolveCustomTimeseries(cfg: Record<string, unknown>, ctx: Resolv
     by: weeks > 0 ? "week" : "day", weeks: weeks > 0 ? weeks : null,
     since: range.since, until: range.until,
     points: series.points,
-    platforms: series.field.kind === "base" ? [] : metricPlatforms(id, defs),
+    platforms: platforms ?? (series.field.kind === "base" ? [] : metricPlatforms(id, defs)),
     ...(ctx.currency ? { currency: ctx.currency } : {}),
     ...(loaded.errors.length ? { partial: true, errors: loaded.errors } : {}),
   };
@@ -1935,8 +1943,9 @@ async function resolveCustomTimeseries(cfg: Record<string, unknown>, ctx: Resolv
 async function resolveCustomKpi(cfg: Record<string, unknown>, ctx: ResolveContext) {
   const defs = await definitionsOf(ctx);
   const id = String(cfg.metric);
+  const platforms = typeof cfg.platform === "string" && cfg.platform ? [cfg.platform] : undefined;
   const load = async (since: string, until: string) => {
-    const l = await loadCustomRows(ctx, since, until, { googleAdGroups: false });
+    const l = await loadCustomRows(ctx, since, until, { googleAdGroups: false, platforms });
     return { ...l, found: customValue(id, defs, customTotals(l.rows, defs)) };
   };
   const current = await load(ctx.since, ctx.until);
@@ -1954,7 +1963,7 @@ async function resolveCustomKpi(cfg: Record<string, unknown>, ctx: ResolveContex
     metric: id, name: current.found.field.name, unit: current.found.field.unit as CustomUnit,
     value: round(current.found.value), previous: previous === null ? null : round(previous), deltaPct,
     compareKind: ctx.compare?.kind ?? null, compareSince: ctx.compare?.since ?? null, compareUntil: ctx.compare?.until ?? null,
-    platforms: metricPlatforms(id, defs),
+    platforms: platforms ?? metricPlatforms(id, defs),
     ...(current.currency ? { currency: current.currency } : {}),
     ...(current.errors.length ? { partial: true, errors: current.errors } : {}),
   };

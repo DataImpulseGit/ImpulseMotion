@@ -46,4 +46,18 @@ describe("modèles de page", () => {
   it("suivi hebdo : rien à construire sans définitions", () => {
     expect(() => pageTemplate("weekly", { definitions: empty, hasGa4: true })).toThrow(/définitions/);
   });
+
+  it("page d'une plateforme : ses KPI, ses courbes, ses campagnes, et seulement ce qui la concerne", () => {
+    expect(() => pageTemplate("google", { definitions: defs, hasGa4: false, platforms: { meta: true } })).toThrow(/Google Ads/);
+    const meta = pageTemplate("meta", { definitions: defs, hasGa4: false, platforms: { meta: true } });
+    for (const w of meta.widgets) expect(() => validateWidgetConfig(w.type, w.config)).not.toThrow();
+    expect(meta.widgets.filter((w) => w.type !== "text").every((w) => w.config.platform === "meta")).toBe(true);
+    expect(meta.widgets.filter((w) => w.type === "custom_kpi").map((w) => w.config.metric)).toEqual(["cost", "impressions", "clicks", "ctr", "cpc", "cpm", "leads", "cp_lead", "cr_lead"]);
+    expect(meta.widgets.filter((w) => w.type === "segment_table").map((w) => w.config.segment)).toEqual(["by_campaign", "zone"]);
+    // Google : « Leads » n'y compte rien (aucun événement Google), la page reste sur le trafic ; « Brand / Non-Brand » y a une règle.
+    const google = pageTemplate("google", { definitions: defs, hasGa4: false, platforms: { google: true } });
+    expect(google.widgets.filter((w) => w.type === "custom_kpi").map((w) => w.config.metric)).toEqual(["cost", "impressions", "clicks", "ctr", "cpc", "cpm"]);
+    expect(google.widgets.filter((w) => w.type === "custom_timeseries").map((w) => w.config.metric)).toEqual(["cost", "clicks", "cpc"]);
+    expect(google.widgets.filter((w) => w.type === "segment_table").map((w) => w.config.segment)).toEqual(["by_campaign", "zone"]);
+  });
 });

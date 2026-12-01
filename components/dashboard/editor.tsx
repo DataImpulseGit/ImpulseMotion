@@ -13,7 +13,7 @@ import { GripVertical } from "lucide-react";
 import { Card } from "@/components/ui/surface";
 import { WidgetFrame } from "@/components/dashboard/renderers";
 import {
-  WIDGET_TYPES, WIDGET_TYPE_INFO, KPI_METRICS, SERIES_METRICS, TABLE_KINDS, WIDGET_WIDTHS, METRIC_LABELS, CUSTOM_SERIES_WEEKS,
+  WIDGET_TYPES, WIDGET_TYPE_INFO, KPI_METRICS, SERIES_METRICS, TABLE_KINDS, WIDGET_WIDTHS, METRIC_LABELS, CUSTOM_SERIES_WEEKS, CUSTOM_PLATFORMS,
   DEMOGRAPHICS_METRICS, GEO_DEVICE_DIMENSIONS, CONVERSION_WIDGET_TYPES, META_ACTIONS_MAX,
   type ResolvedWidget, type WidgetType,
 } from "@/lib/dashboard-types";
@@ -73,10 +73,11 @@ function formToConfig(f: WidgetFormState): Record<string, unknown> {
 function typedConfig(f: WidgetFormState): Record<string, unknown> {
   switch (f.type) {
     // The ids come from the dashboard's definitions (selects below); the server checks them.
-    case "segment_table": return { segment: f.kind, ...(f.conversionEvent ? { metric: f.conversionEvent } : { metric: "" }) };
-    case "custom_kpi": return { metric: f.metric };
+    // platform travels in the shared `source` slot ; "" is sent on purpose (PATCH merges configs) to go back to every platform.
+    case "segment_table": return { segment: f.kind, ...(f.conversionEvent ? { metric: f.conversionEvent } : { metric: "" }), platform: customPlatformOf(f.source) };
+    case "custom_kpi": return { metric: f.metric, platform: customPlatformOf(f.source) };
     // weeks travels in the shared `limit` slot; 0 is sent on purpose (PATCH merges configs) to go back to a daily curve.
-    case "custom_timeseries": return { metric: f.metric, weeks: (CUSTOM_SERIES_WEEKS as readonly number[]).includes(f.limit) ? f.limit : 0 };
+    case "custom_timeseries": return { metric: f.metric, weeks: (CUSTOM_SERIES_WEEKS as readonly number[]).includes(f.limit) ? f.limit : 0, platform: customPlatformOf(f.source) };
     case "ga4_kpi":
     case "ga4_timeseries": return { metric: isGa4Metric(f.metric) ? f.metric : "sessions" };
     case "ga4_table": return { dimension: isGa4Dimension(f.kind) ? f.kind : "channel", limit: Math.min(Math.max(f.limit || 10, 1), 30) };
@@ -112,7 +113,7 @@ function widgetToForm(w: ResolvedWidget): WidgetFormState {
     title: w.title ?? "",
     width: w.width,
     metric: String(c.metric ?? "spend"),
-    source: String(c.source ?? "meta"),
+    source: isCustomType(w.type) ? String(c.platform ?? "") : String(c.source ?? "meta"),
     // geo_device stores its dimension in `dimension`; reuse the shared `kind` slot.
     kind: String(c.kind ?? c.dimension ?? c.segment ?? "campaigns"),
     limit: w.type === "custom_timeseries" ? Number(c.weeks ?? 0) : Number(c.limit ?? 10),
@@ -124,8 +125,11 @@ function widgetToForm(w: ResolvedWidget): WidgetFormState {
   };
 }
 
-/** Base measures a custom curve can trace besides the dashboard's own fields. */
-const BASE_SERIES = [{ id: "cost", name: "Dépenses" }, { id: "clicks", name: "Clics" }, { id: "impressions", name: "Impressions" }] as const;
+const isCustomType = (t: string): boolean => t === "segment_table" || t === "custom_kpi" || t === "custom_timeseries";
+const customPlatformOf = (source: string): string => ((CUSTOM_PLATFORMS as readonly string[]).includes(source) ? source : "");
+
+/** What a custom KPI or curve can show besides the dashboard's own fields. */
+const BASE_SERIES = [{ id: "cost", name: "Dépenses" }, { id: "clicks", name: "Clics" }, { id: "impressions", name: "Impressions" }, { id: "ctr", name: "CTR" }, { id: "cpc", name: "CPC" }, { id: "cpm", name: "CPM" }] as const;
 
 interface MetaActionsCatalog {
   accountDefaultLabel: string;
@@ -327,9 +331,11 @@ export function WidgetForm({
 
         {form.type === "segment_table" && defs && (
           <>
-            <select value={defs.segments.some((x) => x.id === form.kind) ? form.kind : ""} onChange={(e) => set({ kind: e.target.value })} className={inputCls} title="Segment">
+            <select value={[...defs.segments.map((x) => x.id), "by_campaign", "by_platform"].includes(form.kind) ? form.kind : ""} onChange={(e) => set({ kind: e.target.value })} className={inputCls} title="Segment">
               <option value="" disabled>Segment…</option>
               {defs.segments.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              <option value="by_campaign">Par campagne</option>
+              <option value="by_platform">Par plateforme</option>
             </select>
             <select value={form.conversionEvent} onChange={(e) => set({ conversionEvent: e.target.value })} className={inputCls} title="Ce que comptent les conversions">
               <option value="">Conversions de la plateforme</option>
@@ -338,9 +344,10 @@ export function WidgetForm({
           </>
         )}
         {form.type === "custom_kpi" && defs && (
-          <select value={defs.fields.some((x) => x.id === form.metric) ? form.metric : ""} onChange={(e) => set({ metric: e.target.value })} className={inputCls} title="Métrique personnalisée">
+          <select value={[...defs.fields, ...BASE_SERIES].some((x) => x.id === form.metric) ? form.metric : ""} onChange={(e) => set({ metric: e.target.value })} className={inputCls} title="Métrique">
             <option value="" disabled>Métrique…</option>
             {defs.fields.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            {BASE_SERIES.filter((b) => !defs.fields.some((x) => x.id === b.id)).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </select>
         )}
         {form.type === "custom_timeseries" && defs && (
@@ -356,8 +363,13 @@ export function WidgetForm({
             </select>
           </>
         )}
-        {isCustom && form.type !== "custom_timeseries" && defs && (form.type === "segment_table" ? defs.segments.length === 0 : defs.fields.length === 0) && (
-          <span className="text-[11px] text-ui-muted self-center">Ce dashboard n&apos;a pas encore de {form.type === "segment_table" ? "segment" : "métrique personnalisée"} dans ses définitions.</span>
+        {isCustom && (
+          <select value={customPlatformOf(form.source)} onChange={(e) => set({ source: e.target.value })} className={inputCls} title="Ne compter qu'une plateforme">
+            <option value="">Toutes les plateformes</option>
+            <option value="google">Google seul</option>
+            <option value="meta">Meta seul</option>
+            <option value="tiktok">TikTok seul</option>
+          </select>
         )}
         {(form.type === "ga4_kpi" || form.type === "ga4_timeseries") && (
           <select value={isGa4Metric(form.metric) ? form.metric : "sessions"} onChange={(e) => set({ metric: e.target.value })} className={inputCls} title="Métrique GA4">

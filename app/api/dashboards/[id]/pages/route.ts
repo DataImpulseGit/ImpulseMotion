@@ -57,11 +57,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (body.template !== undefined) {
       if (!isPageTemplateId(body.template)) return NextResponse.json({ error: "modèle de page inconnu" }, { status: 400 });
       const [row, ga4] = await Promise.all([
-        prisma.dashboard.findUnique({ where: { id }, select: { definitions: true } }),
+        prisma.dashboard.findUnique({ where: { id }, select: { definitions: true, kind: true } }),
         prisma.dashboardSource.findFirst({ where: { dashboardId: id, kind: "ga4" }, select: { id: true } }),
       ]);
       let template;
-      try { template = pageTemplate(body.template, { definitions: parseDefinitions(row?.definitions ?? "{}"), hasGa4: !!ga4 }); }
+      const definitions = parseDefinitions(row?.definitions ?? "{}");
+      const tiktok = await prisma.dashboardSource.findFirst({ where: { dashboardId: id, kind: "tiktok", status: "active" }, select: { id: true } });
+      // A consultant dashboard may read a platform through its extra accounts only.
+      const extra = row?.kind === "consultant" ? definitions.extraAccounts : undefined;
+      const platforms = { meta: !!dashboard.metaAccountId || !!extra?.meta?.length, google: !!dashboard.googleCustomerId || !!extra?.google?.length, tiktok: !!tiktok };
+      try { template = pageTemplate(body.template, { definitions, hasGa4: !!ga4, platforms }); }
       catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 }); }
       const page = await createPageWithWidgets(id, { name: cleanPageName(body.name, template.name), intent: null, widgets: validatePageWidgets(template.widgets) });
       return NextResponse.json({ page: { id: page.id, name: page.name, position: page.position, intent: page.intent, widgetCount: page._count.widgets } });
