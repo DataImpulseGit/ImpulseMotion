@@ -9,8 +9,11 @@ import { GA4_DIMENSIONS, GA4_METRICS, isGa4Dimension, isGa4Metric } from "@/lib/
  * Server-side resolution lives in lib/dashboard-widgets.ts.
  */
 
-export const WIDGET_TYPES = ["kpi", "platform_table", "timeseries", "table", "top_creatives", "pacing", "text", "funnel", "demographics", "geo_device", "alerts", "crm_funnel", "crm_attribution", "meta_actions", "ab_tests", "ga4_kpi", "ga4_timeseries", "ga4_table", "segment_table", "custom_kpi"] as const;
+export const WIDGET_TYPES = ["kpi", "platform_table", "timeseries", "table", "top_creatives", "pacing", "text", "funnel", "demographics", "geo_device", "alerts", "crm_funnel", "crm_attribution", "meta_actions", "ab_tests", "ga4_kpi", "ga4_timeseries", "ga4_table", "segment_table", "custom_kpi", "custom_timeseries"] as const;
 export type WidgetType = (typeof WIDGET_TYPES)[number];
+
+/** Weekly spans of the custom curve (« last 8 weeks » is the agency's weekly-report habit). */
+export const CUSTOM_SERIES_WEEKS = [4, 8, 12, 26] as const;
 
 export const KPI_METRICS = ["spend", "revenue", "roas", "ctr", "cpa", "cpc", "cr", "purchases", "clicks", "impressions", ...VIDEO_METRICS] as const;
 export const DEMOGRAPHICS_METRICS = ["spend", "purchases", "clicks"] as const;
@@ -57,6 +60,10 @@ export const WIDGET_TYPE_INFO: Record<WidgetType, { label: string; configDoc: st
   custom_kpi: {
     label: "KPI personnalisé",
     configDoc: `{ metric: id d'une métrique ou d'un ratio des définitions du dashboard } — ex. Leads (actions de conversion choisies), CP Lead ; avec comparaison`,
+  },
+  custom_timeseries: {
+    label: "Courbe personnalisée",
+    configDoc: `{ metric: id d'une métrique ou d'un ratio des définitions du dashboard, ou cost|clicks|impressions (toutes plateformes), weeks?: ${CUSTOM_SERIES_WEEKS.join("|")} } — sans weeks : une valeur par jour sur la période choisie ; avec weeks : une valeur par semaine (lundi → dimanche) sur les N dernières semaines jusqu'à la fin de la période, ex. « Leads, 8 dernières semaines »`,
   },
   ga4_kpi: {
     label: "GA4 — KPI",
@@ -224,6 +231,13 @@ function validateTypedConfig(type: WidgetType, cfg: Record<string, unknown>): Re
       const metric = defId(cfg.metric);
       if (!metric) throw widgetIssue("metric requis : l'identifiant d'une métrique ou d'un ratio des définitions du dashboard");
       return { metric };
+    }
+    case "custom_timeseries": {
+      const metric = defId(cfg.metric);
+      if (!metric) throw widgetIssue("metric requis : l'identifiant d'une métrique ou d'un ratio des définitions du dashboard, ou cost, clicks, impressions");
+      const weeks = Number(cfg.weeks ?? 0);
+      if (weeks && !(CUSTOM_SERIES_WEEKS as readonly number[]).includes(weeks)) throw widgetIssue(`weeks invalide (${CUSTOM_SERIES_WEEKS.join(", ")}, ou rien pour une courbe par jour)`);
+      return { metric, ...(weeks ? { weeks } : {}) };
     }
     case "ga4_kpi":
     case "ga4_timeseries": {

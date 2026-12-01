@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBySegment, conversionActionId, customFields, customTotals, customValue, googleCustomRows, metaCustomRows, metricPlatforms, metricValue,
+  aggregateBySegment, conversionActionId, customFields, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, metricValue, seriesFields, weekStart, weeksRange,
 } from "@/lib/dashboard-custom";
 import { validateWidgetConfig } from "@/lib/dashboard-types";
 
@@ -95,5 +95,75 @@ describe("configuration des widgets", () => {
     expect(() => validateWidgetConfig("segment_table", { segment: "Zone v3" })).toThrow(/segment requis/);
     expect(validateWidgetConfig("custom_kpi", { metric: "cp_lead" })).toEqual({ metric: "cp_lead" });
     expect(() => validateWidgetConfig("custom_kpi", {})).toThrow(/metric requis/);
+  });
+  it("courbe personnalisée : par jour sans weeks, par semaine avec un nombre de semaines permis", () => {
+    expect(validateWidgetConfig("custom_timeseries", { metric: "leads" })).toEqual({ metric: "leads" });
+    expect(validateWidgetConfig("custom_timeseries", { metric: "cost", weeks: 0 })).toEqual({ metric: "cost" });
+    expect(validateWidgetConfig("custom_timeseries", { metric: "cp_lead", weeks: 8 })).toEqual({ metric: "cp_lead", weeks: 8 });
+    expect(() => validateWidgetConfig("custom_timeseries", { metric: "leads", weeks: 7 })).toThrow(/weeks invalide/);
+    expect(() => validateWidgetConfig("custom_timeseries", {})).toThrow(/metric requis/);
+  });
+});
+
+describe("séries dans le temps", () => {
+  const seriesDefs = parseDefinitions({
+    metrics: [{ id: "leads", name: "Leads", terms: [
+      { platform: "google", kind: "google_conversion", key: "111" },
+      { platform: "meta", kind: "meta_action", key: "lead" },
+    ] }],
+    ratios: [{ id: "cp_lead", name: "CP Lead", unit: "money", numerator: "cost", denominator: "leads" }],
+  });
+  const days = [
+    ...googleCustomDays(
+      [
+        { segments: { date: "2026-11-16" }, metrics: { costMicros: "100000000", clicks: "10", impressions: "100" } },
+        { segments: { date: "2026-11-23" }, metrics: { cost_micros: 300000000, clicks: 30, impressions: 300 } },
+        { segments: { date: "2026-11-29" }, metrics: { costMicros: "100000000", clicks: "5", impressions: "50" } },
+      ],
+      [
+        { segments: { date: "2026-11-23", conversionAction: "customers/1/conversionActions/111" }, metrics: { conversions: 3 } },
+        { segments: { date: "2026-11-23", conversionAction: "customers/1/conversionActions/999" }, metrics: { conversions: 40 } },
+        { segments: { date: "2026-11-29", conversion_action: "customers/1/conversionActions/111" }, metrics: { conversions: "1" } },
+      ],
+    ),
+    ...metaCustomDays([
+      { date_start: "2026-11-24", spend: "100", clicks: "20", impressions: "2000", actions: [{ action_type: "lead", value: "1" }, { action_type: "link_click", value: "18" }] },
+      { date_start: "2026-11-10", spend: "999", clicks: "1", impressions: "1" },
+    ]),
+  ];
+
+  it("la semaine commence le lundi", () => {
+    expect(weekStart("2026-11-29")).toBe("2026-11-23");
+    expect(weekStart("2026-11-23")).toBe("2026-11-23");
+    expect(weekStart("2026-12-01")).toBe("2026-11-30");
+    expect(weeksRange("2026-11-29", 8)).toEqual({ since: "2026-10-05", until: "2026-11-29" });
+    expect(weeksRange("2026-11-25", 1)).toEqual({ since: "2026-11-23", until: "2026-11-25" });
+  });
+
+  it("par semaine : une valeur par lundi, les semaines vides à 0, rien hors de la plage", () => {
+    const s = customSeries(days, seriesDefs, "leads", weeksRange("2026-11-29", 2), "week");
+    expect(s?.points).toEqual([{ date: "2026-11-16", value: 0 }, { date: "2026-11-23", value: 5 }]);
+    expect(customSeries(days, seriesDefs, "cost", weeksRange("2026-11-29", 2), "week")?.points)
+      .toEqual([{ date: "2026-11-16", value: 100 }, { date: "2026-11-23", value: 500 }]);
+  });
+
+  it("un ratio se calcule sur les sommes de la semaine, pas en moyenne des jours", () => {
+    const s = customSeries(days, seriesDefs, "cp_lead", weeksRange("2026-11-29", 2), "week");
+    expect(s?.field).toMatchObject({ name: "CP Lead", unit: "money", kind: "ratio" });
+    expect(s?.points).toEqual([{ date: "2026-11-16", value: 0 }, { date: "2026-11-23", value: 100 }]);
+  });
+
+  it("par jour : tous les jours de la période, même sans diffusion", () => {
+    const s = customSeries(days, seriesDefs, "leads", { since: "2026-11-23", until: "2026-11-25" }, "day");
+    expect(s?.points).toEqual([{ date: "2026-11-23", value: 3 }, { date: "2026-11-24", value: 1 }, { date: "2026-11-25", value: 0 }]);
+  });
+
+  it("identifiant inconnu ou plage à l'envers : rien", () => {
+    expect(customSeries(days, seriesDefs, "inconnu", { since: "2026-11-23", until: "2026-11-25" }, "day")).toBeNull();
+    expect(customSeries(days, seriesDefs, "leads", { since: "2026-11-25", until: "2026-11-23" }, "day")).toBeNull();
+  });
+
+  it("propose les métriques, les ratios puis les mesures de base", () => {
+    expect(seriesFields(seriesDefs).map((f) => f.id)).toEqual(["leads", "cp_lead", "cost", "clicks", "impressions"]);
   });
 });

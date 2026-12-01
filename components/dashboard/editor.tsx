@@ -13,7 +13,7 @@ import { GripVertical } from "lucide-react";
 import { Card } from "@/components/ui/surface";
 import { WidgetFrame } from "@/components/dashboard/renderers";
 import {
-  WIDGET_TYPES, WIDGET_TYPE_INFO, KPI_METRICS, SERIES_METRICS, TABLE_KINDS, WIDGET_WIDTHS, METRIC_LABELS,
+  WIDGET_TYPES, WIDGET_TYPE_INFO, KPI_METRICS, SERIES_METRICS, TABLE_KINDS, WIDGET_WIDTHS, METRIC_LABELS, CUSTOM_SERIES_WEEKS,
   DEMOGRAPHICS_METRICS, GEO_DEVICE_DIMENSIONS, CONVERSION_WIDGET_TYPES, META_ACTIONS_MAX,
   type ResolvedWidget, type WidgetType,
 } from "@/lib/dashboard-types";
@@ -75,6 +75,8 @@ function typedConfig(f: WidgetFormState): Record<string, unknown> {
     // The ids come from the dashboard's definitions (selects below); the server checks them.
     case "segment_table": return { segment: f.kind, ...(f.conversionEvent ? { metric: f.conversionEvent } : { metric: "" }) };
     case "custom_kpi": return { metric: f.metric };
+    // weeks travels in the shared `limit` slot; 0 is sent on purpose (PATCH merges configs) to go back to a daily curve.
+    case "custom_timeseries": return { metric: f.metric, weeks: (CUSTOM_SERIES_WEEKS as readonly number[]).includes(f.limit) ? f.limit : 0 };
     case "ga4_kpi":
     case "ga4_timeseries": return { metric: isGa4Metric(f.metric) ? f.metric : "sessions" };
     case "ga4_table": return { dimension: isGa4Dimension(f.kind) ? f.kind : "channel", limit: Math.min(Math.max(f.limit || 10, 1), 30) };
@@ -113,7 +115,7 @@ function widgetToForm(w: ResolvedWidget): WidgetFormState {
     source: String(c.source ?? "meta"),
     // geo_device stores its dimension in `dimension`; reuse the shared `kind` slot.
     kind: String(c.kind ?? c.dimension ?? c.segment ?? "campaigns"),
-    limit: Number(c.limit ?? 10),
+    limit: w.type === "custom_timeseries" ? Number(c.weeks ?? 0) : Number(c.limit ?? 10),
     markdown: String(c.markdown ?? ""),
     // segment_table keeps its custom metric id in the same slot.
     conversionEvent: w.type === "segment_table" ? String(c.metric ?? "") : typeof c.conversionEvent === "string" ? c.conversionEvent : "",
@@ -121,6 +123,9 @@ function widgetToForm(w: ResolvedWidget): WidgetFormState {
     match: String(c.match ?? "labo"),
   };
 }
+
+/** Base measures a custom curve can trace besides the dashboard's own fields. */
+const BASE_SERIES = [{ id: "cost", name: "Dépenses" }, { id: "clicks", name: "Clics" }, { id: "impressions", name: "Impressions" }] as const;
 
 interface MetaActionsCatalog {
   accountDefaultLabel: string;
@@ -291,7 +296,7 @@ export function WidgetForm({
   }
 
   const metricOptions = form.type === "kpi" ? KPI_METRICS : SERIES_METRICS;
-  const isCustom = form.type === "segment_table" || form.type === "custom_kpi";
+  const isCustom = form.type === "segment_table" || form.type === "custom_kpi" || form.type === "custom_timeseries";
   const defs = useDefinitions(dashboardId, isCustom);
 
   return (
@@ -338,7 +343,20 @@ export function WidgetForm({
             {defs.fields.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </select>
         )}
-        {isCustom && defs && (form.type === "segment_table" ? defs.segments.length === 0 : defs.fields.length === 0) && (
+        {form.type === "custom_timeseries" && defs && (
+          <>
+            <select value={[...defs.fields, ...BASE_SERIES].some((x) => x.id === form.metric) ? form.metric : ""} onChange={(e) => set({ metric: e.target.value })} className={inputCls} title="Ce que trace la courbe">
+              <option value="" disabled>Métrique…</option>
+              {defs.fields.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              {BASE_SERIES.map((x) => <option key={x.id} value={x.id}>{x.name} (toutes plateformes)</option>)}
+            </select>
+            <select value={(CUSTOM_SERIES_WEEKS as readonly number[]).includes(form.limit) ? form.limit : 0} onChange={(e) => set({ limit: Number(e.target.value) })} className={inputCls} title="Pas de la courbe">
+              <option value={0}>Par jour, sur la période choisie</option>
+              {CUSTOM_SERIES_WEEKS.map((n) => <option key={n} value={n}>Par semaine, {n} dernières semaines</option>)}
+            </select>
+          </>
+        )}
+        {isCustom && form.type !== "custom_timeseries" && defs && (form.type === "segment_table" ? defs.segments.length === 0 : defs.fields.length === 0) && (
           <span className="text-[11px] text-ui-muted self-center">Ce dashboard n&apos;a pas encore de {form.type === "segment_table" ? "segment" : "métrique personnalisée"} dans ses définitions.</span>
         )}
         {(form.type === "ga4_kpi" || form.type === "ga4_timeseries") && (
@@ -555,7 +573,7 @@ export function DashboardSettingsForm({
         Changer de compte met à jour les droits de toutes les personnes rattachées.
         Un compte TikTok Ads est retrouvé chez TikTok puis ajouté aux comptes déjà rattachés (liste et retrait : fiche client, Sources de données) ;
         « Réinitialiser les widgets par défaut » ajoute ensuite ses widgets.
-        Propriété GA4 : son identifiant numérique (Admin GA4 → Détails de la propriété) ; le compte Google de l'agence doit pouvoir la lire.{dashboard.ga4 ? ` Rattachée : ${dashboard.ga4.name}.` : ""}
+        Propriété GA4 : son identifiant numérique (Admin GA4 → Détails de la propriété) ; le compte Google de l&apos;agence doit pouvoir la lire.{dashboard.ga4 ? ` Rattachée : ${dashboard.ga4.name}.` : ""}
       </p>
       {error && <div className="text-xs text-red-400 mt-2">{error}</div>}
       <div className="mt-3 flex items-center gap-2">

@@ -137,6 +137,114 @@ export function customTotals(rows: CustomRow[], defs: DashboardDefinitions): Rec
   return t;
 }
 
+// ---------------------------------------------------------------------------
+// Day by day: a custom metric over time (by day, or by week over the last N weeks)
+// ---------------------------------------------------------------------------
+
+/** One day of one platform at account level, with the same event keys as a CustomRow. */
+export interface CustomDay { date: string; platform: DefPlatform; cost: number; clicks: number; impressions: number; events: Record<string, number> }
+
+/**
+ * Google days from two GAQL answers `FROM customer` segmented by date: the
+ * metrics rows and the rows segmented by conversion action.
+ */
+export function googleCustomDays(metricRows: Array<Record<string, unknown>>, actionRows: Array<Record<string, unknown>>): CustomDay[] {
+  const byDate = new Map<string, CustomDay>();
+  const dayOf = (r: Record<string, unknown>): CustomDay | null => {
+    const date = String(obj(r.segments).date ?? "");
+    if (!date) return null;
+    let day = byDate.get(date);
+    if (!day) { day = { date, platform: "google", cost: 0, clicks: 0, impressions: 0, events: {} }; byDate.set(date, day); }
+    return day;
+  };
+  for (const r of metricRows) {
+    const day = dayOf(r);
+    if (!day) continue;
+    const m = obj(r.metrics);
+    day.cost += num(pick(m, "costMicros", "cost_micros")) / 1_000_000;
+    day.clicks += num(m.clicks);
+    day.impressions += num(m.impressions);
+  }
+  for (const r of actionRows) {
+    const day = dayOf(r);
+    const id = conversionActionId(pick(obj(r.segments), "conversionAction", "conversion_action"));
+    if (!day || !id) continue;
+    const m = obj(r.metrics);
+    const count = eventKey("google_conversion", id);
+    const value = eventKey("google_conversion_value", id);
+    day.events[count] = (day.events[count] ?? 0) + num(m.conversions);
+    day.events[value] = (day.events[value] ?? 0) + num(pick(m, "conversionsValue", "conversions_value"));
+  }
+  return [...byDate.values()];
+}
+
+/** Meta days from account-level insights read with one row per day. */
+export function metaCustomDays(insights: Array<MetaCampaignLike & { date_start?: string | null }>): CustomDay[] {
+  const out: CustomDay[] = [];
+  for (const i of insights) {
+    if (!i.date_start) continue;
+    const events: Record<string, number> = {};
+    for (const a of i.actions ?? []) if (a.action_type) events[eventKey("meta_action", a.action_type)] = num(a.value);
+    for (const a of i.action_values ?? []) if (a.action_type) events[eventKey("meta_action_value", a.action_type)] = num(a.value);
+    out.push({ date: i.date_start, platform: "meta", cost: num(i.spend), clicks: num(i.clicks), impressions: num(i.impressions), events });
+  }
+  return out;
+}
+
+const DAY_MS = 86_400_000;
+const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+const dayMs = (date: string): number => Date.parse(`${date}T00:00:00Z`);
+
+/** Monday of the week of a YYYY-MM-DD date (weeks run Monday → Sunday, as in the weekly reports). */
+export function weekStart(date: string): string {
+  const ms = dayMs(date);
+  return isoDay(ms - ((new Date(ms).getUTCDay() + 6) % 7) * DAY_MS);
+}
+
+/** The last `weeks` weeks ending with the week of `until` (which may be incomplete). */
+export function weeksRange(until: string, weeks: number): { since: string; until: string } {
+  return { since: isoDay(dayMs(weekStart(until)) - (weeks - 1) * 7 * DAY_MS), until };
+}
+
+export interface SeriesPoint { date: string; value: number }
+
+/**
+ * A metric, a ratio or a base measure over time. One point per day, or per
+ * week (dated by its Monday) — every bucket of the range is present, at 0
+ * when nothing ran. A ratio is computed on each bucket's sums, never averaged.
+ * Null when the id is unknown.
+ */
+export function customSeries(days: CustomDay[], defs: DashboardDefinitions, id: string, range: { since: string; until: string }, by: "day" | "week"): { field: CustomField; points: SeriesPoint[] } | null {
+  const bucketOf = (date: string) => (by === "week" ? weekStart(date) : date);
+  const zero = (): Record<string, number> => ({ cost: 0, clicks: 0, impressions: 0, ...Object.fromEntries(defs.metrics.map((m) => [m.id, 0])) });
+  const buckets = new Map<string, Record<string, number>>();
+  const start = dayMs(range.since);
+  const end = dayMs(range.until);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  for (let ms = start; ms <= end; ms += DAY_MS) {
+    const b = bucketOf(isoDay(ms));
+    if (!buckets.has(b)) buckets.set(b, zero());
+  }
+  for (const d of days) {
+    const t = buckets.get(bucketOf(d.date));
+    if (!t || d.date < range.since || d.date > range.until) continue;
+    t.cost += d.cost;
+    t.clicks += d.clicks;
+    t.impressions += d.impressions;
+    const row: CustomRow = { platform: d.platform, campaign: "", cost: 0, clicks: 0, impressions: 0, conversions: 0, events: d.events };
+    for (const m of defs.metrics) t[m.id] += metricValue(m, row);
+  }
+  let field: CustomField | null = null;
+  const points: SeriesPoint[] = [];
+  for (const [date, totals] of [...buckets.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const found = customValue(id, defs, totals);
+    if (!found) return null;
+    field = found.field;
+    points.push({ date, value: Math.round(found.value * 100) / 100 });
+  }
+  return field ? { field, points } : null;
+}
+
 export type CustomUnit = "number" | "money" | "percent";
 export interface CustomField { id: string; name: string; unit: CustomUnit; kind: "base" | "metric" | "ratio" }
 
@@ -150,6 +258,11 @@ export function customFields(defs: DashboardDefinitions): CustomField[] {
     ...defs.metrics.map((m) => ({ id: m.id, name: m.name, unit: m.unit as CustomUnit, kind: "metric" as const })),
     ...defs.ratios.map((r) => ({ id: r.id, name: r.name, unit: r.unit as CustomUnit, kind: "ratio" as const })),
   ];
+}
+
+/** Everything a custom curve can show: the custom fields, then the base measures summed over every platform. */
+export function seriesFields(defs: DashboardDefinitions): CustomField[] {
+  return [...customFields(defs), ...BASE_MEASURES.map((id) => ({ id, ...BASE_INFO[id], kind: "base" as const }))];
 }
 
 /** Value of a metric or a ratio (or a base measure) from totals; null when the id is unknown. */

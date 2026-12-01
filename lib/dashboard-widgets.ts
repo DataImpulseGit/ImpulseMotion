@@ -17,8 +17,8 @@ import { cached, cachedWithMeta, ttlForRange } from "@/lib/kpi-cache";
 import { ga4Date, getDashboardGa4Property, runGa4Report, type Ga4Property } from "@/lib/ga4";
 import { parseDefinitions, segmentFields, type DashboardDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBySegment, customTotals, customValue, googleCustomRows, metaCustomRows, metricPlatforms,
-  type CustomRow, type CustomUnit,
+  aggregateBySegment, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, weeksRange,
+  type CustomDay, type CustomRow, type CustomUnit,
 } from "@/lib/dashboard-custom";
 import { GA4_TABLE_METRICS, ga4Display, type Ga4DimensionId, type Ga4KpiData, type Ga4MetricId, type Ga4TableData, type Ga4TimeseriesData } from "@/lib/ga4-metrics";
 import {
@@ -1672,6 +1672,7 @@ async function resolveWidgetData(
     case "meta_actions": return resolveMetaActions(cfg, ctx);
     case "segment_table": return resolveSegmentTable(cfg, ctx);
     case "custom_kpi": return resolveCustomKpi(cfg, ctx);
+    case "custom_timeseries": return resolveCustomTimeseries(cfg, ctx);
     case "ga4_kpi": return resolveGa4Kpi(cfg, ctx);
     case "ga4_timeseries": return resolveGa4Timeseries(cfg, ctx);
     case "ga4_table": return resolveGa4Table(cfg, ctx);
@@ -1783,6 +1784,55 @@ async function resolveSegmentTable(cfg: Record<string, unknown>, ctx: ResolveCon
     compareKind: ctx.compare?.kind ?? null,
     ...(current.currency ? { currency: current.currency } : {}),
     ...(current.errors.length ? { partial: true, errors: current.errors } : {}),
+  };
+}
+
+/** Account-level days of every bound platform the definitions can read, with each day's events. */
+async function loadCustomDays(ctx: ResolveContext, since: string, until: string): Promise<{ days: CustomDay[]; errors: string[] }> {
+  const days: CustomDay[] = [];
+  const errors: string[] = [];
+  const jobs: Array<Promise<void>> = [];
+  const customerId = ctx.binding.googleCustomerId;
+  if (customerId) {
+    const where = `WHERE segments.date BETWEEN '${since}' AND '${until}'`;
+    jobs.push(Promise.all([
+      gaqlRows(customerId, "custom:days:metrics", `SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.impressions FROM customer ${where}`, since, until),
+      gaqlRows(customerId, "custom:days:actions", `SELECT segments.date, segments.conversion_action, metrics.conversions, metrics.conversions_value FROM customer ${where} AND metrics.conversions > 0`, since, until),
+    ]).then(([metrics, actions]) => { days.push(...googleCustomDays(metrics, actions)); })
+      .catch((e) => { errors.push(`Google : ${errMsg(e)}`); }));
+  }
+  if (ctx.binding.metaAccountId) {
+    const accountId = ctx.binding.metaAccountId;
+    jobs.push(cachedWithMeta(
+      `meta:daily:${accountId}:${since}_${until}`,
+      () => getAccountDailyInsightsPaged(ctx.token, `act_${accountId}`, { since, until }),
+      { ttlMs: ttlForRange({ since, until }) },
+    ).then((res) => { days.push(...metaCustomDays(res.data.data)); })
+      .catch((e) => { errors.push(`Meta : ${errMsg(e)}`); }));
+  }
+  await Promise.all(jobs);
+  if (ctx.binding.tiktokAdvertiserIds.length > 0) errors.push("TikTok n'est pas encore compté dans les segments et métriques personnalisées");
+  if (days.length === 0 && errors.length > 0 && !ctx.binding.tiktokAdvertiserIds.length) throw issue(errors.join(" · "));
+  return { days, errors };
+}
+
+/** A custom metric over time: by day over the period, or by week over the last N weeks ending with the period. */
+async function resolveCustomTimeseries(cfg: Record<string, unknown>, ctx: ResolveContext) {
+  const defs = await definitionsOf(ctx);
+  const id = String(cfg.metric);
+  const weeks = Number(cfg.weeks ?? 0);
+  const range = weeks > 0 ? weeksRange(ctx.until, weeks) : { since: ctx.since, until: ctx.until };
+  const loaded = await loadCustomDays(ctx, range.since, range.until);
+  const series = customSeries(loaded.days, defs, id, range, weeks > 0 ? "week" : "day");
+  if (!series) throw issue(`Métrique « ${id} » introuvable dans les définitions de ce dashboard`);
+  return {
+    metric: id, name: series.field.name, unit: series.field.unit as CustomUnit,
+    by: weeks > 0 ? "week" : "day", weeks: weeks > 0 ? weeks : null,
+    since: range.since, until: range.until,
+    points: series.points,
+    platforms: series.field.kind === "base" ? [] : metricPlatforms(id, defs),
+    ...(ctx.currency ? { currency: ctx.currency } : {}),
+    ...(loaded.errors.length ? { partial: true, errors: loaded.errors } : {}),
   };
 }
 

@@ -31,7 +31,7 @@ import {
 import { METRIC_LABELS } from "@/lib/dashboard-types";
 import { AbTestsWidget } from "@/components/dashboard/ab-tests-widget";
 import { Ga4KpiWidget, Ga4TableWidget, Ga4TimeseriesWidget } from "@/components/dashboard/ga4-widgets";
-import { CustomKpiWidget } from "@/components/dashboard/custom-widgets";
+import { CustomKpiWidget, CustomTimeseriesWidget } from "@/components/dashboard/custom-widgets";
 import { VIDEO_METRICS, videoMetricNote } from "@/lib/video-metrics";
 
 const KPI_LABELS: Record<string, string> = METRIC_LABELS;
@@ -70,6 +70,7 @@ export function WidgetBody({ widget }: { widget: ResolvedWidget }) {
     case "meta_actions": return <MetaActionsWidget widget={widget} />;
     case "segment_table": return <PlatformTableWidget widget={widget} />;
     case "custom_kpi": return <CustomKpiWidget widget={widget} />;
+    case "custom_timeseries": return <CustomTimeseriesWidget widget={widget} />;
     case "ga4_kpi": return <Ga4KpiWidget widget={widget} />;
     case "ga4_timeseries": return <Ga4TimeseriesWidget widget={widget} />;
     case "ga4_table": return <Ga4TableWidget widget={widget} />;
