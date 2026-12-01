@@ -17,6 +17,8 @@ export interface CustomRow {
   platform: DefPlatform;
   campaign: string;
   adGroup?: string | null;
+  /** The ad's name, when the row was read at ad level (Meta). */
+  ad?: string | null;
   cost: number;
   clicks: number;
   impressions: number;
@@ -111,7 +113,7 @@ export function googleCustomRows(metricRows: Array<Record<string, unknown>>, act
 
 type MetaAction = { action_type?: string; value?: unknown } & Record<string, unknown>;
 export interface MetaCampaignLike {
-  campaign_name?: string | null;
+  campaign_name?: string | null; adset_name?: string | null; ad_name?: string | null;
   spend?: unknown; clicks?: unknown; impressions?: unknown; inline_link_clicks?: unknown;
   actions?: MetaAction[] | null;
   action_values?: MetaAction[] | null;
@@ -141,7 +143,7 @@ function metaLinkClicks(i: MetaCampaignLike): number {
 /** Meta rows from campaign-level insights; `conversionsOf` applies the account's conversion event. */
 export function metaCustomRows<T extends MetaCampaignLike>(insights: T[], conversionsOf: (row: T) => number, reading?: MetaReading): CustomRow[] {
   return insights.map((i) => ({
-    platform: "meta" as const, campaign: String(i.campaign_name ?? ""), adGroup: null,
+    platform: "meta" as const, campaign: String(i.campaign_name ?? ""), adGroup: i.adset_name ?? null, ad: i.ad_name ?? null,
     cost: num(i.spend), clicks: metaClicks(i, reading), impressions: num(i.impressions), conversions: conversionsOf(i), events: metaEvents(i, reading?.windows),
   }));
 }
@@ -222,14 +224,24 @@ export interface SegmentStats { cost: number; impressions: number; clicks: numbe
  * counts; without it, the platform's own conversion count.
  */
 export function aggregateBySegment(rows: CustomRow[], segment: SegmentDef, metric: MetricDef | null): Map<string, SegmentStats> {
-  return aggregateBy(rows, (row) => segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup }, row.account), metric);
+  return aggregateBy(rows, (row) => segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup, ad: row.ad }, row.account), metric);
 }
 
 /** Groupings every dashboard has without defining them: one line per campaign, one per platform. */
 export const BUILTIN_SEGMENTS = {
   by_campaign: { name: "Campagne", keyOf: (row: CustomRow) => row.campaign || "(sans nom)" },
   by_platform: { name: "Plateforme", keyOf: (row: CustomRow) => ({ meta: "Meta", google: "Google", tiktok: "TikTok" })[row.platform] },
+  by_ad_group: { name: "Groupe d'annonces", keyOf: (row: CustomRow) => row.adGroup || "(sans groupe d'annonces)" },
+  by_ad: { name: "Annonce", keyOf: (row: CustomRow) => row.ad || "(niveau annonce non lu)" },
 } as const;
+/** The level of detail a grouping or a filter needs from the readers. */
+export function levelNeeded(by: string, defs: DashboardDefinitions): { adGroup: boolean; ad: boolean } {
+  if (by === "by_ad") return { adGroup: true, ad: true };
+  if (by === "by_ad_group") return { adGroup: true, ad: false };
+  const segment = defs.segments.find((s) => s.id === by);
+  const fields = new Set(segment ? segment.rules.flatMap((r) => r.when.map((c) => c.field)) : []);
+  return { adGroup: fields.has("adGroup") || fields.has("ad"), ad: fields.has("ad") };
+}
 export type BuiltinSegmentId = keyof typeof BUILTIN_SEGMENTS;
 export const isBuiltinSegment = (id: unknown): id is BuiltinSegmentId => typeof id === "string" && id in BUILTIN_SEGMENTS;
 
@@ -246,7 +258,7 @@ export function filterRows(rows: CustomRow[], where: RowWhere[] | undefined, def
     const segment = defs.segments.find((s) => s.id === w.by);
     const builtin = !segment && isBuiltinSegment(w.by) ? BUILTIN_SEGMENTS[w.by] : null;
     if (!segment && !builtin) throw new Error(`Filtre : segment « ${w.by} » introuvable dans les définitions de ce dashboard`);
-    const keyOf = (row: CustomRow) => (segment ? segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup }, row.account) : builtin!.keyOf(row));
+    const keyOf = (row: CustomRow) => (segment ? segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup, ad: row.ad }, row.account) : builtin!.keyOf(row));
     const wanted = w.values.map((v) => v.toLowerCase());
     return (row: CustomRow): boolean => {
       const value = keyOf(row).toLowerCase();

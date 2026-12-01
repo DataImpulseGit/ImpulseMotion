@@ -928,6 +928,7 @@ export async function getAdInsightsPaged(
     fields: AD_INSIGHT_FIELDS,
     level: "ad",
     limit: "500",
+    ...windowsParam(opts),
   };
   if (timeRange) params.time_range = JSON.stringify({ since: timeRange.since, until: timeRange.until });
   else params.date_preset = "last_30d";

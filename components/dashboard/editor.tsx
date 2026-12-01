@@ -331,10 +331,12 @@ export function WidgetForm({
 
         {form.type === "segment_table" && defs && (
           <>
-            <select value={[...defs.segments.map((x) => x.id), "by_campaign", "by_platform"].includes(form.kind) ? form.kind : ""} onChange={(e) => set({ kind: e.target.value })} className={inputCls} title="Segment">
+            <select value={[...defs.segments.map((x) => x.id), "by_campaign", "by_ad_group", "by_ad", "by_platform"].includes(form.kind) ? form.kind : ""} onChange={(e) => set({ kind: e.target.value })} className={inputCls} title="Segment">
               <option value="" disabled>Segment…</option>
               {defs.segments.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
               <option value="by_campaign">Par campagne</option>
+              <option value="by_ad_group">Par groupe d&apos;annonces / ensemble</option>
+              <option value="by_ad">Par annonce (Meta)</option>
               <option value="by_platform">Par plateforme</option>
             </select>
             <select value={form.conversionEvent} onChange={(e) => set({ conversionEvent: e.target.value })} className={inputCls} title="Ce que comptent les conversions">

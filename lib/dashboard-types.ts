@@ -55,7 +55,7 @@ export const WIDGET_TYPE_INFO: Record<WidgetType, { label: string; configDoc: st
   },
   segment_table: {
     label: "Tableau par segment",
-    configDoc: `{ segment: id d'un segment du dashboard ou by_campaign | by_platform, metric?: id d'une métrique personnalisée, platform?: meta|google|tiktok, limit?: 1-50 } — une ligne par valeur du segment (zone, marque / hors marque…) avec Cost, Impr., CTR, Clics, CPC, CR%, Conversions, CPA et leur %Δ ; metric choisit ce que comptent les conversions (sinon celles de la plateforme). Les ids sont ceux des définitions du dashboard.`,
+    configDoc: `{ segment: id d'un segment du dashboard ou by_campaign | by_ad_group | by_ad | by_platform, metric?: id d'une métrique personnalisée, platform?: meta|google|tiktok, limit?: 1-50 } — une ligne par valeur du segment (zone, marque / hors marque…) avec Cost, Impr., CTR, Clics, CPC, CR%, Conversions, CPA et leur %Δ ; metric choisit ce que comptent les conversions (sinon celles de la plateforme). Les ids sont ceux des définitions du dashboard.`,
   },
   custom_kpi: {
     label: "KPI personnalisé",
@@ -267,7 +267,7 @@ function validateTypedConfig(type: WidgetType, cfg: Record<string, unknown>): Re
     }
     case "segment_table": {
       const segment = defId(cfg.segment);
-      if (!segment) throw widgetIssue("segment requis : l'identifiant d'un segment des définitions du dashboard, ou by_campaign, by_platform");
+      if (!segment) throw widgetIssue("segment requis : l'identifiant d'un segment des définitions du dashboard, ou by_campaign, by_ad_group, by_ad, by_platform");
       const metric = defId(cfg.metric);
       const limit = Number(cfg.limit ?? 0);
       return { segment, ...(metric ? { metric } : {}), ...customPlatform(cfg), ...(Number.isInteger(limit) && limit >= 1 && limit <= 50 ? { limit } : {}), ...customWhere(cfg), ...customPeriod(cfg) };

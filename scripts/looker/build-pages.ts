@@ -68,7 +68,10 @@ function catalog(defs: DashboardDefinitions, aliases: Map<string, string>) {
   for (const id of Object.keys(BUILTIN_RATIOS)) metric.set(id, id);
   for (const m of defs.metrics) metric.set(norm(m.name), m.id);
   for (const r of defs.ratios) metric.set(norm(r.name), r.id);
-  const segment = new Map<string, string>([["platform", "by_platform"], ["campaign", "by_campaign"], ["campaignname", "by_campaign"]]);
+  const segment = new Map<string, string>([
+    ["platform", "by_platform"], ["campaign", "by_campaign"], ["campaignname", "by_campaign"],
+    ["adgroup", "by_ad_group"], ["adgroupname", "by_ad_group"], ["adset", "by_ad_group"], ["adsetname", "by_ad_group"], ["ad", "by_ad"], ["adname", "by_ad"],
+  ]);
   for (const s of defs.segments) if (!segment.has(norm(s.name))) segment.set(norm(s.name), s.id);
   // Looker names a hub field by the name it was CREATED with (« Web_Purchases »), the dashboard by its current one (« Purchases »).
   for (const [alias, current] of aliases) {
@@ -255,8 +258,10 @@ function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatfo
         if (!by) throw new Skip(`tableau par « ${(dims[0].name ?? dims[0].field ?? "?").replace(/^_+|_+$/g, "").replace(/_+/g, " ")} »`);
         // The table's own conversions column: its first metric that is one of the dashboard's custom counts.
         const custom = (c.metrics ?? []).map((m) => { try { return metricId(m); } catch { return null; } }).find((id) => !!id && defs.metrics.some((x) => x.id === id && x.unit === "number"));
-        const segName = by === "by_campaign" ? "campagne" : by === "by_platform" ? "plateforme" : (defs.segments.find((s) => s.id === by)?.name ?? by).toLowerCase();
-        widgets.push({ type: "segment_table", title: titled(c.title ?? `Par ${segName}`), width: "full", config: { segment: by, ...(custom ? { metric: custom } : {}), ...common, ...(span === "month" ? { period: "month" } : daysOf(c) ? { period: daysOf(c) } : {}), ...(by === "by_campaign" ? { limit: Math.min(Math.max(c.rows ?? 25, 5), 50) } : {}) } });
+        // Ad names exist on Meta only (Google rows stop at the ad group).
+        if (by === "by_ad" && narrow.platform !== "meta") throw new Skip("tableau par annonce hors Meta");
+        const segName = by === "by_campaign" ? "campagne" : by === "by_platform" ? "plateforme" : by === "by_ad_group" ? "groupe d'annonces" : by === "by_ad" ? "annonce" : (defs.segments.find((s) => s.id === by)?.name ?? by).toLowerCase();
+        widgets.push({ type: "segment_table", title: titled(c.title ?? `Par ${segName}`), width: "full", config: { segment: by, ...(custom ? { metric: custom } : {}), ...common, ...(span === "month" ? { period: "month" } : daysOf(c) ? { period: daysOf(c) } : {}), ...(by === "by_campaign" || by === "by_ad_group" || by === "by_ad" ? { limit: Math.min(Math.max(c.rows ?? 25, 5), 50) } : {}) } });
       } else {
         throw new Skip(`graphique « ${c.type} »`);
       }

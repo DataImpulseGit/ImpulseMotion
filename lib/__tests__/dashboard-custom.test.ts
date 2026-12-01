@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBy, aggregateBySegment, BUILTIN_RATIOS, BUILTIN_SEGMENTS, conversionActionId, filterRows, monthRange, ownPeriod, weeksOf, customFields, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, metricValue, seriesFields, tiktokCustomDays, tiktokCustomRows, tiktokFieldIsRead, weekStart, weeksRange,
+  aggregateBy, aggregateBySegment, BUILTIN_RATIOS, BUILTIN_SEGMENTS, conversionActionId, filterRows, levelNeeded, monthRange, ownPeriod, weeksOf, customFields, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, metricValue, seriesFields, tiktokCustomDays, tiktokCustomRows, tiktokFieldIsRead, weekStart, weeksRange,
 } from "@/lib/dashboard-custom";
 import { validateWidgetConfig } from "@/lib/dashboard-types";
 
@@ -307,5 +307,25 @@ describe("filtres de lignes et périodes", () => {
     expect(ownPeriod("d30", "2026-11-29")).toEqual({ since: "2026-10-31", until: "2026-11-29" });
     expect(ownPeriod("month", "2026-11-29")).toEqual({ since: "2026-11-01", until: "2026-11-29" });
     expect(ownPeriod(undefined, "2026-11-29")).toBeNull();
+  });
+});
+
+describe("groupes d'annonces et annonces", () => {
+  const ads = metaCustomRows([
+    { campaign_name: "C1", adset_name: "Broad 40+", ad_name: "Promo [Video A]", spend: "30", clicks: "10", impressions: "100" },
+    { campaign_name: "C1", adset_name: "Broad 40+", ad_name: "Promo [Static B]", spend: "20", clicks: "5", impressions: "50" },
+    { campaign_name: "C1", adset_name: "Retargeting", ad_name: "Promo [Video A]", spend: "10", clicks: "2", impressions: "20" },
+  ], () => 0);
+  it("regroupe par ensemble et par annonce quand Meta est lu au niveau annonce", () => {
+    expect(aggregateBy(ads, BUILTIN_SEGMENTS.by_ad_group.keyOf, null).get("Broad 40+")).toMatchObject({ cost: 50, clicks: 15 });
+    expect(aggregateBy(ads, BUILTIN_SEGMENTS.by_ad.keyOf, null).get("Promo [Video A]")).toMatchObject({ cost: 40 });
+    expect(filterRows(ads, [{ by: "by_ad", op: "contains", values: ["static"] }], defs)).toHaveLength(1);
+  });
+  it("un segment lu dans le nom des annonces fonctionne, et demande ce niveau", () => {
+    const d = parseDefinitions({ segments: [{ name: "Creative", rules: [{ platform: "meta", when: [{ field: "ad", any: [{ op: "regex", value: "\\[(.*?)\\]" }] }], value: "", capture: { group: 1 } }] }] });
+    expect([...aggregateBySegment(ads, d.segments[0], null).entries()].map(([k, v]) => [k, v.cost])).toEqual([["Video A", 40], ["Static B", 20]]);
+    expect(levelNeeded("creative", d)).toEqual({ adGroup: true, ad: true });
+    expect(levelNeeded("by_ad_group", d)).toEqual({ adGroup: true, ad: false });
+    expect(levelNeeded("by_campaign", d)).toEqual({ adGroup: false, ad: false });
   });
 });
