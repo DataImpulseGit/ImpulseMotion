@@ -39,6 +39,13 @@ const TARGETS: Array<{ file: string; name: string; meta?: string; google?: strin
   { file: "Vorwerk", name: "Vorwerk", meta: "554304992122341", google: "7007144389", extraMeta: ["761130182982479"], extraGoogle: ["6364586756"], note: "Thermomix + Kobold, Google e-commerce + lead" },
   { file: "XPENG", name: "XPENG", meta: "1373044916704261", google: "8213168400", note: "« XPENG 2 » (Meta 1737557790512629) et Google : le client n'a pas ouvert l'accès à l'agence (refus Meta #200 et Google, 2026-12-01)" },
   { file: "Yale_Home", name: "Yale Home", meta: "1940599586882323", google: "1819850645" },
+  // Clients de l'espace Funnel partagé « Impulse Analytics » : extraction par scripts/funnel/shared-client.mjs (sources + champs de leur Looker).
+  { file: "Collines_de_Provence", name: "Collines de Provence", meta: "329520384970312", google: "1951779329" },
+  { file: "Decathlon_Travel", name: "Decathlon Travel", meta: "4405766902815871", google: "2399262480" },
+  { file: "Route_des_Langues", name: "La Route des Langues", meta: "10151415273323316", google: "3936517277" },
+  { file: "Naturalia_Franchise", name: "Naturalia Franchise", meta: "819125191508104", google: "9489852686" },
+  { file: "Haight", name: "Haight", meta: "752633863458773", google: "5414080703" },
+  { file: "France_Emploi_Domicile", name: "France Emploi Domicile", meta: "1592319804884033", google: "4619948411" },
 ];
 
 async function readable(t: { meta?: string; google?: string }): Promise<{ meta?: string; google?: string }> {
@@ -59,7 +66,7 @@ async function readable(t: { meta?: string; google?: string }): Promise<{ meta?:
   return out;
 }
 
-interface FunnelDump { fields: FunnelField[]; common?: unknown; sources: { source_groups?: Array<{ platform: string; remote_key: string; sources: Array<{ name: string; definition_label?: string }> }> } }
+interface FunnelDump { fields: FunnelField[]; common?: unknown; sources: { source_groups?: Array<{ platform: string; remote_key: string; sources: Array<{ id?: string; name: string; definition_label?: string }> }> } }
 const FUNNEL_PLATFORM: Record<string, DefPlatform> = { adwords: "google", facebookads: "meta", tiktok: "tiktok" };
 
 /** Quand un compte Meta a plusieurs sources Funnel : celle sans fenêtre imposée, sinon 7 j clic + 1 j vue, 7 j clic, 1 j clic. */
@@ -71,7 +78,7 @@ function convert(dir: string, t: (typeof TARGETS)[number], bound?: { meta?: stri
   const ids: Partial<Record<DefPlatform, string | null | undefined>> = bound ? { meta: bound.meta, google: bound.google } : { meta: t.meta, google: t.google };
   const extra: Partial<Record<DefPlatform, string[]>> = { meta: t.extraMeta ?? [], google: t.extraGoogle ?? [] };
   const sourceNames: Partial<Record<DefPlatform, string[]>> = {};
-  const accounts: Partial<Record<DefPlatform, Array<{ id: string; names: string[] }>>> = {};
+  const accounts: Partial<Record<DefPlatform, Array<{ id: string; names: string[]; sourceKeys: string[] }>>> = {};
   for (const g of dump.sources.source_groups ?? []) {
     const p = FUNNEL_PLATFORM[g.platform];
     if (!p) continue;
@@ -82,7 +89,9 @@ function convert(dir: string, t: (typeof TARGETS)[number], bound?: { meta?: stri
     if (p !== "tiktok") {
       const list = (accounts[p] ??= []);
       const known = list.find((a) => a.id === account);
-      if (known) known.names.push(...g.sources.map((x) => x.name)); else list.push({ id: account, names: g.sources.map((x) => x.name) });
+      // Les clés de source servent aux règles de l'espace Funnel partagé (« cette source-là, c'est tel client »).
+      const keys = g.sources.map((x) => `${g.platform}:${x.id ?? ""}`);
+      if (known) { known.names.push(...g.sources.map((x) => x.name)); known.sourceKeys.push(...keys); } else list.push({ id: account, names: g.sources.map((x) => x.name), sourceKeys: keys });
     }
   }
   const definitions = fromFunnelFields(dump.fields.filter((f) => f.field_id), { sourceNames, accounts }).definitions;

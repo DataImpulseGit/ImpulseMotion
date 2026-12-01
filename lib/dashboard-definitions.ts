@@ -348,6 +348,8 @@ interface When {
   platform?: DefPlatform; other?: string; conditions: Condition[]; always: boolean; actions?: ActionTest[];
   /** Ad accounts the rule is narrowed to (dimensions only). */
   accounts?: string[];
+  /** Tests on the Funnel data source's key (« adwords:<id> »), one list per condition, ANY inside — settled like `sources`. */
+  sourceKeys?: string[][];
   /** Tests on the Funnel data source's name (one list per condition, ANY inside) — settled by `sourceApplies`. */
   sources?: TextTest[][];
 }
@@ -360,7 +362,7 @@ export interface FunnelContext {
    * The same, account by account. With it, a dimension's rule written for one data source becomes a rule
    * for that account's lines (instead of « always » as soon as one of the dashboard's accounts matches).
    */
-  accounts?: Partial<Record<DefPlatform, Array<{ id: string; names: string[] }>>>;
+  accounts?: Partial<Record<DefPlatform, Array<{ id: string; names: string[]; sourceKeys?: string[] }>>>;
   /** YYYY-MM-DD; rules dated in the past are settled against it (default: now). */
   today?: string;
 }
@@ -374,6 +376,12 @@ class NotForThisDashboard extends Error {}
  * A dashboard reads known accounts: such a rule either always applies or never does.
  */
 function sourceApplies(when: When, platform: DefPlatform | undefined): boolean {
+  if (when.sourceKeys?.length) {
+    const accounts = funnelCtx.accounts;
+    if (!accounts) throw new Untranslatable("condition sur « sourceKey » non reprise");
+    const keys = (platform ? accounts[platform] ?? [] : Object.values(accounts).flat()).flatMap((a) => a.sourceKeys ?? []);
+    if (!when.sourceKeys.every((wanted) => wanted.some((k) => keys.includes(k)))) return false;
+  }
   if (!when.sources?.length) return true;
   const known = funnelCtx.sourceNames;
   if (!known) throw new Untranslatable("condition sur « sourceName » non reprise");
@@ -385,11 +393,13 @@ function sourceApplies(when: When, platform: DefPlatform | undefined): boolean {
  * `all` = every account of the platform (no restriction needed); an empty list = none (the rule is another client's).
  */
 function sourceAccounts(when: When, platform: DefPlatform | undefined): { all: boolean; ids: string[] } {
-  if (!when.sources?.length) return { all: true, ids: [] };
+  if (!when.sources?.length && !when.sourceKeys?.length) return { all: true, ids: [] };
   const known = funnelCtx.accounts;
   if (!known) return { all: sourceApplies(when, platform), ids: [] };
   const list = platform ? known[platform] ?? [] : Object.values(known).flat();
-  const hit = list.filter((a) => when.sources!.every((tests) => a.names.some((n) => tests.some((t) => testText(t, n)))));
+  const hit = list.filter((a) =>
+    (when.sources ?? []).every((tests) => a.names.some((n) => tests.some((t) => testText(t, n))))
+    && (when.sourceKeys ?? []).every((wanted) => wanted.some((k) => (a.sourceKeys ?? []).includes(k))));
   return { all: hit.length > 0 && hit.length === list.length, ids: hit.map((a) => a.id) };
 }
 
@@ -425,6 +435,13 @@ function funnelWhen(node: unknown): When {
         if (!src) throw new Untranslatable("condition sur le connecteur non reprise");
         if (SOURCE_PLATFORM[src]) out.platform = SOURCE_PLATFORM[src];
         else out.other = OTHER_SOURCES[src] ?? src;
+        continue;
+      }
+      if (k === "sourceKey") {
+        // « This data source » by its key: `{"=eq": "adwords:<id>"}`, or an `=or` of those.
+        const keys = isObj(v) ? (Array.isArray(v["=or"]) ? v["=or"] : [v]).map((x) => (isObj(x) && typeof x["=eq"] === "string" ? x["=eq"] : null)) : [null];
+        if (keys.some((x) => x === null)) throw new Untranslatable("condition sur « sourceKey » non reprise");
+        out.sourceKeys = [...(out.sourceKeys ?? []), keys as string[]];
         continue;
       }
       if (k === "sourceName") {

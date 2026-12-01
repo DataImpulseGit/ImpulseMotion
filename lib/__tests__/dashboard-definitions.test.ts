@@ -285,3 +285,29 @@ describe("règles par compte publicitaire", () => {
     expect(d.segments[0].rules).toEqual([{ when: [], value: "FR", accounts: ["108994799191266"] }]);
   });
 });
+
+describe("Funnel : règles par clé de source (espace partagé entre clients)", () => {
+  const client = {
+    field_id: "cf1_Client", field_name: "IA - Client", is_dimension: true, has_rules: true,
+    rules: { "=case": [{ "=when": { sourceType: { "=eq": "adwords" } }, "=then": { "=case": [
+      { "=when": { sourceKey: { "=eq": "adwords:aaa" } }, "=then": { "=value": [{ "=string": "Along" }] } },
+      { "=when": { sourceKey: { "=or": [{ "=eq": "adwords:bbb" }, { "=eq": "adwords:ccc" }] } }, "=then": { "=value": [{ "=string": "Decathlon Travel" }] } },
+    ] } }] },
+  };
+  const leads = {
+    field_id: "cf1_L", field_name: "Leads", is_dimension: false, has_rules: true,
+    rules: { "=case": [{ "=when": { sourceType: { "=eq": "adwords" } }, "=then": { "=case": [
+      { "=when": { sourceKey: { "=eq": "adwords:aaa" } }, "=then": { "=value": [{ "=get": "adwords-conversions.1" }] } },
+      { "=when": { sourceKey: { "=eq": "adwords:bbb" } }, "=then": { "=value": [{ "=get": "adwords-conversions.2" }] } },
+    ] } }] },
+  };
+  it("ne garde que les règles des sources du dashboard", () => {
+    const r = fromFunnelFields([client, leads], { sourceNames: {}, accounts: { google: [{ id: "2399262480", names: ["Decathlon Travel - Standard"], sourceKeys: ["adwords:bbb", "adwords:zzz"] }] } });
+    expect(r.definitions.segments[0].rules).toEqual([{ platform: "google", when: [], value: "Decathlon Travel" }]);
+    expect(r.definitions.metrics[0].terms.map((t) => t.key)).toEqual(["2"]);
+  });
+  it("sans les comptes du dashboard : signalé, pas deviné", () => {
+    const r = fromFunnelFields([leads]);
+    expect(r.skipped.map((x) => x.reason).join(" ")).toContain("sourceKey");
+  });
+});
