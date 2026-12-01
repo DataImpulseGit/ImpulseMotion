@@ -6,12 +6,35 @@
 
 import { relayHeaders } from "@/lib/relay-headers";
 import { RELAY_URLS } from "@/lib/relay-server";
+import { googleAdsDirectConfigured, googleAdsSearch } from "@/lib/google-ads-api";
+
+const GAQL_TOOL = "mcp-google-ads.Custom_GAQL_Query";
+
+/** `{ input: '{"customer_id":"…","gaql_query":"SELECT …"}' }` → what a direct read needs; null when it is anything else. */
+function gaqlInput(input: Record<string, unknown>): { customerId: string; query: string } | null {
+  try {
+    const parsed = typeof input.input === "string" ? (JSON.parse(input.input) as Record<string, unknown>) : null;
+    const customerId = parsed && (typeof parsed.customer_id === "string" || typeof parsed.customer_id === "number") ? String(parsed.customer_id) : "";
+    const query = parsed && typeof parsed.gaql_query === "string" ? parsed.gaql_query : "";
+    return customerId && query ? { customerId, query } : null;
+  } catch { return null; }
+}
 
 export async function relayDirectTool(
   tool: string,
   input: Record<string, unknown>,
   timeoutMs = 15000,
 ): Promise<unknown> {
+  // Google Ads reads go straight to Google when its credentials are here
+  // (~0.5 s instead of the relay + n8n hop). Any failure — an account this
+  // identity cannot read, Google down — falls back to the relay as before.
+  if (tool === GAQL_TOOL && googleAdsDirectConfigured()) {
+    const direct = gaqlInput(input);
+    if (direct) {
+      try { return await googleAdsSearch(direct.customerId, direct.query, timeoutMs); }
+      catch { /* fall through to the relay */ }
+    }
+  }
   let lastError: Error | null = null;
   // Two passes over the relay URLs: MCP backends fail transiently and the
   // relay already retries once internally, so one extra client-side round
