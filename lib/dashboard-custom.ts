@@ -7,8 +7,11 @@
 
 import {
   BASE_MEASURES, ratioValue, segmentValue, termsFor,
-  type DashboardDefinitions, type DefPlatform, type MetricDef, type SegmentDef, type TermKind,
+  type DashboardDefinitions, type DefPlatform, type MetricDef, type MetricTerm, type SegmentDef, type TermKind,
 } from "@/lib/dashboard-definitions";
+
+/** One Google conversion action on a row: « conversions » and « all conversions » (secondary actions included). */
+export interface GoogleAction { id: string; name: string; category: string; conversions: number; value: number; all: number; allValue: number }
 
 export interface CustomRow {
   platform: DefPlatform;
@@ -21,6 +24,32 @@ export interface CustomRow {
   conversions: number;
   /** Event counts and values, keyed by eventKey(kind, key). */
   events: Record<string, number>;
+  /** Google only: the row's conversion actions, for the terms that name them or read « all conversions ». */
+  googleActions?: GoogleAction[];
+}
+
+/** Adds one GAQL row segmented by conversion action to a list of actions (summed by action id). */
+function addGoogleAction(list: GoogleAction[], r: Record<string, unknown>): GoogleAction | null {
+  const seg = obj(r.segments);
+  const m = obj(r.metrics);
+  const id = conversionActionId(pick(seg, "conversionAction", "conversion_action"));
+  if (!id) return null;
+  let a = list.find((x) => x.id === id);
+  if (!a) {
+    a = {
+      id, name: String(pick(seg, "conversionActionName", "conversion_action_name") ?? ""), category: String(pick(seg, "conversionActionCategory", "conversion_action_category") ?? ""),
+      conversions: 0, value: 0, all: 0, allValue: 0,
+    };
+    list.push(a);
+  }
+  const conversions = num(m.conversions);
+  const value = num(pick(m, "conversionsValue", "conversions_value"));
+  a.conversions += conversions;
+  a.value += value;
+  // A reader that did not ask for « all conversions » gives none: the primary count stands in.
+  a.all += pick(m, "allConversions", "all_conversions") === undefined ? conversions : num(pick(m, "allConversions", "all_conversions"));
+  a.allValue += pick(m, "allConversionsValue", "all_conversions_value") === undefined ? value : num(pick(m, "allConversionsValue", "all_conversions_value"));
+  return a;
 }
 
 export const eventKey = (kind: TermKind, key: string): string => `${kind}:${key}`;
@@ -73,6 +102,7 @@ export function googleCustomRows(metricRows: Array<Record<string, unknown>>, act
     const value = eventKey("google_conversion_value", id);
     row.events[count] = (row.events[count] ?? 0) + num(m.conversions);
     row.events[value] = (row.events[value] ?? 0) + num(pick(m, "conversionsValue", "conversions_value"));
+    addGoogleAction((row.googleActions ??= []), r);
   }
   return [...byKey.values()];
 }
@@ -97,10 +127,35 @@ export function metaCustomRows<T extends MetaCampaignLike>(insights: T[], conver
   });
 }
 
-/** Value of a custom metric on one row: the sum of its terms for that row's platform. */
+const isValueKind = (t: MetricTerm) => t.kind === "google_conversion_value";
+/** Does this Google term designate that conversion action? By id, or by name / category. */
+function termMatchesAction(t: MetricTerm, a: GoogleAction): boolean {
+  if (!t.by) return t.key === a.id;
+  const text = (t.by === "name" ? a.name : a.category).toLowerCase();
+  const key = t.key.toLowerCase();
+  return t.exact ? text === key : text.includes(key);
+}
+
+/**
+ * Value of a custom metric on one row: the sum of its terms for that row's
+ * platform. A Google action named by several terms of the same kind (« add to
+ * cart » and « adds to cart ») counts once, with the first term that names it.
+ */
 export function metricValue(def: MetricDef, row: CustomRow): number {
   let total = 0;
-  for (const t of termsFor(def, row.platform)) total += (row.events[eventKey(t.kind, t.key)] ?? 0) * (t.factor ?? 1);
+  const terms = termsFor(def, row.platform);
+  const viaActions = (t: MetricTerm) => row.platform === "google" && !!row.googleActions && (!!t.by || !!t.all);
+  for (const t of terms) if (!viaActions(t)) total += (row.events[eventKey(t.kind, t.key)] ?? 0) * (t.factor ?? 1);
+  for (const valueKind of [false, true]) {
+    const named = terms.filter((t) => viaActions(t) && isValueKind(t) === valueKind);
+    if (!named.length) continue;
+    for (const a of row.googleActions ?? []) {
+      const t = named.find((x) => termMatchesAction(x, a));
+      if (!t) continue;
+      const amount = valueKind ? (t.all ? a.allValue : a.value) : (t.all ? a.all : a.conversions);
+      total += amount * (t.factor ?? 1);
+    }
+  }
   return total;
 }
 
@@ -142,7 +197,7 @@ export function customTotals(rows: CustomRow[], defs: DashboardDefinitions): Rec
 // ---------------------------------------------------------------------------
 
 /** One day of one platform at account level, with the same event keys as a CustomRow. */
-export interface CustomDay { date: string; platform: DefPlatform; cost: number; clicks: number; impressions: number; events: Record<string, number> }
+export interface CustomDay { date: string; platform: DefPlatform; cost: number; clicks: number; impressions: number; events: Record<string, number>; googleActions?: GoogleAction[] }
 
 /**
  * Google days from two GAQL answers `FROM customer` segmented by date: the
@@ -174,6 +229,7 @@ export function googleCustomDays(metricRows: Array<Record<string, unknown>>, act
     const value = eventKey("google_conversion_value", id);
     day.events[count] = (day.events[count] ?? 0) + num(m.conversions);
     day.events[value] = (day.events[value] ?? 0) + num(pick(m, "conversionsValue", "conversions_value"));
+    addGoogleAction((day.googleActions ??= []), r);
   }
   return [...byDate.values()];
 }
@@ -231,7 +287,7 @@ export function customSeries(days: CustomDay[], defs: DashboardDefinitions, id: 
     t.cost += d.cost;
     t.clicks += d.clicks;
     t.impressions += d.impressions;
-    const row: CustomRow = { platform: d.platform, campaign: "", cost: 0, clicks: 0, impressions: 0, conversions: 0, events: d.events };
+    const row: CustomRow = { platform: d.platform, campaign: "", cost: 0, clicks: 0, impressions: 0, conversions: 0, events: d.events, googleActions: d.googleActions };
     for (const m of defs.metrics) t[m.id] += metricValue(m, row);
   }
   let field: CustomField | null = null;

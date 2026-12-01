@@ -115,3 +115,80 @@ describe("fromFunnelFields", () => {
     expect(r.skipped).toEqual([{ name: "Remaining budget", reason: "formule autre qu'une division simple" }]);
   });
 });
+
+describe("expressions régulières et valeur lue dans le nom", () => {
+  const defs = parseDefinitions({ segments: [{ name: "Creative", fallback: "Sans crochet", rules: [
+    { platform: "meta", when: [{ field: "ad", any: [{ op: "regex", value: "\\[(.*?)\\]" }] }], value: "", capture: { group: 1 } },
+    { platform: "google", when: [{ field: "adGroup", any: [{ op: "regex", value: "\\[(.+?)\\]" }] }], value: "", capture: { group: 0, remove: ["[", "]"] } },
+    { when: [{ field: "campaign", any: [{ op: "regex", value: "^(FR|BE) " }] }], value: "Francophone" },
+    { when: [{ field: "campaign", any: [{ op: "regex", value: "(" }] }], value: "Jamais" },
+  ] }] });
+  const seg = defs.segments[0];
+
+  it("garde la capture, écarte une expression qui ne compile pas", () => {
+    expect(seg.rules).toHaveLength(3);
+    expect(seg.rules[0].capture).toEqual({ group: 1 });
+    expect(seg.rules[1].capture).toEqual({ group: 0, remove: ["[", "]"] });
+  });
+
+  it("lit la valeur entre crochets, par plateforme", () => {
+    expect(segmentValue(seg, "meta", { campaign: "X", ad: "Promo [Video A] v2" })).toBe("Video A");
+    expect(segmentValue(seg, "google", { campaign: "X", adGroup: "Search [Lookalike 1%]" })).toBe("Lookalike 1%");
+    expect(segmentValue(seg, "meta", { campaign: "FR Brand", ad: "sans crochet" })).toBe("Francophone");
+    expect(segmentValue(seg, "meta", { campaign: "US Brand", ad: "sans crochet" })).toBe("Sans crochet");
+    // Crochets vides : la capture ne donne rien, la règle suivante s'applique.
+    expect(segmentValue(seg, "meta", { campaign: "BE Promo", ad: "[]" })).toBe("Francophone");
+  });
+
+  it("une capture sans test regex n'a pas de sens : la règle est écartée", () => {
+    const d = parseDefinitions({ segments: [{ name: "S", rules: [{ when: [{ field: "ad", any: [{ op: "contains", value: "x" }] }], value: "", capture: { group: 1 } }] }] });
+    expect(d.segments[0].rules).toHaveLength(0);
+  });
+
+  it("Funnel : =match et =matchresult deviennent une règle à capture", () => {
+    const r = fromFunnelFields([{
+      field_id: "cf1_Creative", field_name: "Creative 2", is_dimension: true, has_rules: true,
+      rules: { "=case": [{ "=when": { sourceType: { "=eq": "facebookads" } }, "=then": { "=case": [
+        { "=when": { "facebookads-ad_name": { "=match": "\\[(.*?)\\]" } }, "=then": { "=value": [{ "=matchresult": "1" }] } },
+      ] } }] },
+    }]);
+    expect(r.skipped).toEqual([]);
+    expect(r.definitions.segments[0].rules).toEqual([{ platform: "meta", when: [{ field: "ad", any: [{ op: "regex", value: "\\[(.*?)\\]" }] }], value: "", capture: { group: 1 } }]);
+  });
+});
+
+describe("Funnel : conversions Google désignées par leur nom ou leur catégorie", () => {
+  it("allConv sous condition de nom → une action par nom, en « toutes les conversions »", () => {
+    const r = fromFunnelFields([{
+      field_id: "cf1_ATC", field_name: "Total Adds to Cart", is_dimension: false, has_rules: true,
+      rules: { "=case": [
+        { "=when": { sourceType: { "=eq": "adwords" } }, "=then": { "=case": [
+          { "=when": { "adwords-conversionName": { "=or": [{ "=icontains": "add to cart" }, { "=icontains": "adds to cart" }] } }, "=then": { "=value": [{ "=get": "adwords-allConv" }] } },
+        ] } },
+        { "=when": { sourceType: { "=eq": "facebookads" } }, "=then": { "=case": [{ "=when": true, "=then": { "=value": [{ "=get": "facebookads-actions.offsite_conversion.fb_pixel_add_to_cart" }] } }] } },
+      ] },
+    }, {
+      field_id: "cf1_PV", field_name: "Purchase Value", is_dimension: false, unit: "monetary", has_rules: true,
+      rules: { "=case": [{ "=when": { sourceType: { "=eq": "adwords" } }, "=then": { "=case": [
+        { "=when": { "adwords-conversionCategoryName": { "=icontains": "purchase" } }, "=then": { "=value": [{ "=get": "adwords-allConvValue" }] } },
+        { "=when": { "adwords-conversionName": { "=eq": "Achat boutique" } }, "=then": { "=value": [{ "=get": "adwords-conversions" }] } },
+      ] } }] },
+    }]);
+    expect(r.skipped).toEqual([]);
+    const [atc, pv] = r.definitions.metrics;
+    expect(atc.terms).toEqual([
+      { platform: "google", kind: "google_conversion", key: "add to cart", by: "name", all: true },
+      { platform: "google", kind: "google_conversion", key: "adds to cart", by: "name", all: true },
+      { platform: "meta", kind: "meta_action", key: "offsite_conversion.fb_pixel_add_to_cart" },
+    ]);
+    expect(pv.terms).toEqual([
+      { platform: "google", kind: "google_conversion_value", key: "purchase", by: "category", all: true },
+      { platform: "google", kind: "google_conversion", key: "Achat boutique", by: "name", exact: true },
+    ]);
+  });
+
+  it("by / exact / all ne valent que pour Google", () => {
+    const d = parseDefinitions({ metrics: [{ name: "M", terms: [{ platform: "meta", kind: "meta_action", key: "lead", by: "name", all: true, exact: true }] }] });
+    expect(d.metrics[0].terms).toEqual([{ platform: "meta", kind: "meta_action", key: "lead" }]);
+  });
+});

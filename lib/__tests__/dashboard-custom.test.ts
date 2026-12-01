@@ -167,3 +167,42 @@ describe("séries dans le temps", () => {
     expect(seriesFields(seriesDefs).map((f) => f.id)).toEqual(["leads", "cp_lead", "cost", "clicks", "impressions"]);
   });
 });
+
+describe("actions de conversion Google désignées par nom ou catégorie", () => {
+  const named = parseDefinitions({ metrics: [
+    { id: "atc", name: "Ajouts au panier", terms: [
+      { platform: "google", kind: "google_conversion", key: "add to cart", by: "name", all: true },
+      { platform: "google", kind: "google_conversion", key: "cart", by: "name", all: true },
+    ] },
+    { id: "achats", name: "Achats", terms: [{ platform: "google", kind: "google_conversion", key: "purchase", by: "category" }] },
+    { id: "ca", name: "CA", unit: "money", terms: [{ platform: "google", kind: "google_conversion_value", key: "PURCHASE", by: "category", all: true }] },
+    { id: "exact", name: "Exact", terms: [{ platform: "google", kind: "google_conversion", key: "achat site", by: "name", exact: true }] },
+    { id: "parid", name: "Par id", terms: [{ platform: "google", kind: "google_conversion", key: "2", all: true }, { platform: "google", kind: "google_conversion", key: "1" }] },
+  ] });
+  const action = (id: string, name: string, category: string, conv: number, value: number, all: number, allValue: number) => ({
+    campaign: camp("1", "C"), segments: { conversionAction: `customers/1/conversionActions/${id}`, conversionActionName: name, conversionActionCategory: category },
+    metrics: { conversions: conv, conversionsValue: value, allConversions: all, allConversionsValue: allValue },
+  });
+  const [row] = googleCustomRows(
+    [{ campaign: camp("1", "C"), metrics: { costMicros: "1000000", clicks: 1, impressions: 1, conversions: 3 } }],
+    [action("1", "Achat site", "PURCHASE", 2, 200, 3, 310), action("2", "GA4 - Add to Cart", "ADD_TO_CART", 0, 0, 12, 0), action("3", "Achat site (app)", "PURCHASE", 1, 80, 1, 80)],
+  );
+
+  it("compte chaque action une seule fois, même nommée par deux termes", () => {
+    expect(metricValue(named.metrics[0], row)).toBe(12);
+  });
+  it("catégorie : sans tenir compte de la casse ; « conversions » ou « toutes les conversions » selon le terme", () => {
+    expect(metricValue(named.metrics[1], row)).toBe(3);
+    expect(metricValue(named.metrics[2], row)).toBe(390);
+  });
+  it("nom exact : pas les noms qui le contiennent", () => {
+    expect(metricValue(named.metrics[3], row)).toBe(2);
+  });
+  it("par identifiant : all lit toutes les conversions, sinon le comportement d'avant", () => {
+    expect(metricValue(named.metrics[4], row)).toBe(14);
+  });
+  it("par jour aussi", () => {
+    const days = googleCustomDays([], [{ ...action("2", "GA4 - Add to Cart", "ADD_TO_CART", 0, 0, 5, 0), segments: { date: "2026-11-23", conversionAction: "customers/1/conversionActions/2", conversionActionName: "GA4 - Add to Cart" } }]);
+    expect(customSeries(days, named, "atc", { since: "2026-11-23", until: "2026-11-23" }, "day")?.points).toEqual([{ date: "2026-11-23", value: 5 }]);
+  });
+});

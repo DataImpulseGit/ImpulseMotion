@@ -16,6 +16,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { PilotLinksContext, WidgetBody, WidgetFrame } from "@/components/dashboard/renderers";
+import { DefinitionsEditor } from "@/components/dashboard/definitions-editor";
 import { WidgetForm, DashboardSettingsForm, EditControls, InlineWidgetEditor, SortableWidgetFrame } from "@/components/dashboard/editor";
 import { CopilotPanel } from "@/components/dashboard/copilot";
 import { SHEETS_SHARE_EMAIL } from "@/lib/mcp-whitelist";
@@ -129,6 +130,7 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
   const [showPageForm, setShowPageForm] = useState(false);
   const [pageNote, setPageNote] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showDefinitions, setShowDefinitions] = useState(false);
   const [editingWidget, setEditingWidget] = useState<ResolvedWidget | null>(null);
   // A dashboard just created opens with the copilot (?copilot=1) and in edit mode (?edit=1).
   const [showCopilot, setShowCopilot] = useState(() => searchParams.get("copilot") === "1");
@@ -480,10 +482,18 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
           </button>
           <button
             type="button"
-            onClick={() => { setShowSettings(true); setShowAdd(false); setEditingWidget(null); }}
+            onClick={() => { setShowSettings(true); setShowDefinitions(false); setShowAdd(false); setEditingWidget(null); }}
             className="px-3 py-1.5 rounded-lg text-xs font-medium bg-ui-raised hover:bg-ui-line-strong text-ui-fg transition-colors"
           >
             Réglages
+          </button>
+          <button
+            type="button"
+            onClick={() => { setShowDefinitions(true); setShowSettings(false); setShowAdd(false); setEditingWidget(null); }}
+            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-ui-raised hover:bg-ui-line-strong text-ui-fg transition-colors"
+            title="Segments (zones, marque…), métriques (leads…) et ratios propres à ce dashboard"
+          >
+            Définitions
           </button>
         </div>
       )}
@@ -497,6 +507,13 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
       )}
       {showAdd && payload && (
         <WidgetForm dashboardId={payload.dashboard.id} widget={null} range={range} pageId={activePageId === DEFAULT_PAGE_ID ? null : activePageId} onDone={onMutated} onCancel={() => setShowAdd(false)} />
+      )}
+      {showDefinitions && payload && isStaff && (
+        <DefinitionsEditor
+          dashboardId={payload.dashboard.id}
+          onDone={() => { setShowDefinitions(false); load(); }}
+          onCancel={() => setShowDefinitions(false)}
+        />
       )}
       {showSettings && payload && (
         <DashboardSettingsForm

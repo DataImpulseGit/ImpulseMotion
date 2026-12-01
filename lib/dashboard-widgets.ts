@@ -53,7 +53,7 @@ import { getAccountProfileSettings } from "@/lib/account-settings";
 import { templateWidgets, type DashboardKind, type DashboardTemplateId } from "@/lib/dashboard-templates";
 import { relayDirectTool } from "@/lib/relay-tool";
 import { computePacing, findBudgetForMetaAccount, pickBudget } from "@/lib/budgets";
-import { prevRange as prevRangeOf } from "@/lib/date-ranges";
+import { lastFullDays, prevRange as prevRangeOf } from "@/lib/date-ranges";
 import { getHubspotSource, markSourceSync } from "@/lib/sources";
 import { getCrmSnapshotCached, type CrmSnapshot } from "@/lib/hubspot/client";
 import { isHubspotApiError } from "@/lib/hubspot/http";
@@ -1667,6 +1667,37 @@ export async function listDashboardMetaActions(
   };
 }
 
+/**
+ * What a consultant can pick when writing the dashboard's metrics: the Google
+ * conversion actions of the account and the Meta actions seen over the last
+ * 30 days. Best effort — a platform that does not answer gives an empty list.
+ */
+export async function listDashboardConversionCatalog(dashboard: ResolvableDashboard): Promise<{
+  googleActions: Array<{ id: string; name: string; category: string }>;
+  metaActions: Array<{ actionType: string; label: string }>;
+}> {
+  const range = lastFullDays(30);
+  const ctx = await buildResolveContext(dashboard, range.since, range.until, null);
+  const google = async () => {
+    if (!ctx.binding.googleCustomerId) return [];
+    const rows = await gaqlRows(ctx.binding.googleCustomerId, "conversion-actions",
+      "SELECT conversion_action.id, conversion_action.name, conversion_action.category FROM conversion_action WHERE conversion_action.status = 'ENABLED'", range.until, range.until);
+    return rows.map((r) => {
+      const a = (r.conversionAction ?? r.conversion_action ?? {}) as Record<string, unknown>;
+      return { id: String(a.id ?? ""), name: String(a.name ?? ""), category: String(a.category ?? "") };
+    }).filter((a) => a.id && a.name).sort((a, b) => a.name.localeCompare(b.name));
+  };
+  const meta = async () => {
+    if (!ctx.binding.metaAccountId) return [];
+    const { data: insight } = await getAccountInsightsCachedWithMeta(ctx.token, ctx.binding.metaAccountId, range);
+    const rows = summarizeMetaActions(insight);
+    const names = await customNamesOf(ctx, rows.map((r) => r.actionType));
+    return rows.map((r) => ({ actionType: r.actionType, label: metaActionLabel(r.actionType, names) }));
+  };
+  const [g, m] = await Promise.allSettled([google(), meta()]);
+  return { googleActions: g.status === "fulfilled" ? g.value : [], metaActions: m.status === "fulfilled" ? m.value : [] };
+}
+
 async function resolveWidgetData(
   type: string,
   cfg: Record<string, unknown>,
@@ -1726,6 +1757,9 @@ async function gaqlRows(customerId: string, key: string, query: string, since: s
   );
 }
 
+/** Each conversion action with its name and category, « conversions » and « all conversions » (secondary actions included). */
+const ACTION_FIELDS = "segments.conversion_action, segments.conversion_action_name, segments.conversion_action_category, metrics.conversions, metrics.conversions_value, metrics.all_conversions, metrics.all_conversions_value";
+
 /**
  * Google rows with the conversions of each action. At ad group level when a
  * segment reads ad group names; campaigns without ad groups (Performance Max)
@@ -1737,7 +1771,7 @@ async function googleCustomRowsFor(customerId: string, since: string, until: str
     const names = level === "ad_group" ? "campaign.id, campaign.name, ad_group.id, ad_group.name" : "campaign.id, campaign.name";
     const [metrics, actions] = await Promise.all([
       gaqlRows(customerId, `custom:${level}:metrics`, `SELECT ${names}, metrics.cost_micros, metrics.clicks, metrics.impressions, metrics.conversions FROM ${level} ${where} AND metrics.impressions > 0`, since, until),
-      gaqlRows(customerId, `custom:${level}:actions`, `SELECT ${names}, segments.conversion_action, metrics.conversions, metrics.conversions_value FROM ${level} ${where} AND metrics.conversions > 0`, since, until),
+      gaqlRows(customerId, `custom:${level}:actions2`, `SELECT ${names}, ${ACTION_FIELDS} FROM ${level} ${where} AND metrics.all_conversions > 0`, since, until),
     ]);
     return { metrics, actions };
   };
@@ -1819,7 +1853,7 @@ async function loadCustomDays(ctx: ResolveContext, since: string, until: string)
     const where = `WHERE segments.date BETWEEN '${since}' AND '${until}'`;
     jobs.push(Promise.all([
       gaqlRows(customerId, "custom:days:metrics", `SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.impressions FROM customer ${where}`, since, until),
-      gaqlRows(customerId, "custom:days:actions", `SELECT segments.date, segments.conversion_action, metrics.conversions, metrics.conversions_value FROM customer ${where} AND metrics.conversions > 0`, since, until),
+      gaqlRows(customerId, "custom:days:actions2", `SELECT segments.date, ${ACTION_FIELDS} FROM customer ${where} AND metrics.all_conversions > 0`, since, until),
     ]).then(([metrics, actions]) => { days.push(...googleCustomDays(metrics, actions)); })
       .catch((e) => { errors.push(`Google : ${errMsg(e)}`); }));
   }
