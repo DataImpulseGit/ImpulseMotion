@@ -1,8 +1,9 @@
 /**
  * Un dashboard consultant « <Client> – Pilotage » par client suivi dans Funnel : comptes du client,
- * définitions converties (convert-definitions.ts) et page « Suivi hebdo ».
- *   npx tsx --env-file=.env.local scripts/funnel/build-consultant-dashboards.ts <dir converti>           → à blanc : dit ce qui serait fait et si les comptes se lisent
- *   npx tsx --env-file=.env.local scripts/funnel/build-consultant-dashboards.ts <dir converti> --write   → crée / complète
+ * définitions converties de Funnel pour ses comptes et page « Suivi hebdo ».
+ *   npx tsx --env-file=.env.local scripts/funnel/build-consultant-dashboards.ts <dir des extractions Funnel>           → à blanc : dit ce qui serait fait et si les comptes se lisent
+ *   npx tsx --env-file=.env.local scripts/funnel/build-consultant-dashboards.ts <dir des extractions Funnel> --write   → crée / complète
+ *   … --write --refresh-definitions → réécrit aussi les définitions des dashboards déjà créés (retouches manuelles perdues)
  * Rejouable : un dashboard consultant du même nom est complété (définitions s'il n'en a pas, page si elle manque), jamais recréé.
  */
 import fs from "node:fs";
@@ -10,7 +11,7 @@ import path from "node:path";
 import { prisma } from "@/lib/prisma";
 import { createDashboardForUser, extractRows } from "@/lib/dashboard-widgets";
 import { createPageWithWidgets, validatePageWidgets } from "@/lib/dashboard-pages";
-import { parseDefinitions } from "@/lib/dashboard-definitions";
+import { fromFunnelFields, parseDefinitions, type DefPlatform, type FunnelField } from "@/lib/dashboard-definitions";
 import { mainMetric, pageTemplate } from "@/lib/dashboard-page-templates";
 import { getAccountInsightsCachedWithMeta } from "@/lib/insights";
 import { getMetaSystemToken } from "@/lib/meta-api";
@@ -56,20 +57,42 @@ async function readable(t: { meta?: string; google?: string }): Promise<{ meta?:
   return out;
 }
 
+interface FunnelDump { fields: FunnelField[]; sources: { source_groups?: Array<{ platform: string; remote_key: string; sources: Array<{ name: string }> }> } }
+const FUNNEL_PLATFORM: Record<string, DefPlatform> = { adwords: "google", facebookads: "meta", tiktok: "tiktok" };
+
+/** Les définitions du client, les règles écrites par compte tranchées pour les comptes du dashboard. */
+function convert(dir: string, t: (typeof TARGETS)[number], bound?: { meta?: string | null; google?: string | null }) {
+  const dump = JSON.parse(fs.readFileSync(path.join(dir, `${t.file}.json`), "utf8")) as FunnelDump;
+  const ids: Partial<Record<DefPlatform, string | null | undefined>> = bound ? { meta: bound.meta, google: bound.google } : { meta: t.meta, google: t.google };
+  const sourceNames: Partial<Record<DefPlatform, string[]>> = {};
+  for (const g of dump.sources.source_groups ?? []) {
+    const p = FUNNEL_PLATFORM[g.platform];
+    if (!p) continue;
+    // TikTok : tous les comptes du client ; Meta et Google : le compte du dashboard.
+    if (p !== "tiktok" && g.remote_key.split(":").pop() !== ids[p]) continue;
+    sourceNames[p] = [...(sourceNames[p] ?? []), ...g.sources.map((x) => x.name)];
+  }
+  return fromFunnelFields(dump.fields.filter((f) => f.field_id), { sourceNames }).definitions;
+}
+
 async function main() {
   const dir = process.argv[2];
   const write = process.argv.includes("--write");
+  /** Réécrit les définitions d'un dashboard existant (perd les retouches faites à la main dans l'éditeur). */
+  const refresh = process.argv.includes("--refresh-definitions");
   const only = process.argv.find((a) => a.startsWith("--only="))?.slice(7).split(",");
-  if (!dir) throw new Error("usage : build-consultant-dashboards.ts <dir converti> [--write] [--only=Fichier,…]");
+  if (!dir) throw new Error("usage : build-consultant-dashboards.ts <dir des extractions Funnel> [--write] [--only=Fichier,…]");
   const owner = await prisma.user.findUnique({ where: { email: OWNER }, select: { id: true } });
   if (!owner) throw new Error(`propriétaire ${OWNER} introuvable`);
   for (const t of TARGETS) {
     if (only && !only.includes(t.file)) continue;
-    const definitions = parseDefinitions((JSON.parse(fs.readFileSync(path.join(dir, `${t.file}.json`), "utf8")) as { definitions: unknown }).definitions);
+    const peek = t.existing ? await prisma.dashboard.findUnique({ where: { id: t.existing }, select: { metaAccountId: true, googleCustomerId: true } }) : await prisma.dashboard.findFirst({ where: { kind: "consultant", name: `${t.name} – Pilotage` }, select: { metaAccountId: true, googleCustomerId: true } });
+    // Un dashboard existant est converti pour SES comptes (ils peuvent différer de la cible : compte illisible à la création).
+    const definitions = convert(dir, t, peek ? { meta: peek.metaAccountId, google: peek.googleCustomerId } : undefined);
     const title = `${t.name} – Pilotage`;
     const existing = t.existing
-      ? await prisma.dashboard.findUnique({ where: { id: t.existing }, select: { id: true, definitions: true } })
-      : await prisma.dashboard.findFirst({ where: { kind: "consultant", name: title }, select: { id: true, definitions: true } });
+      ? await prisma.dashboard.findUnique({ where: { id: t.existing }, select: { id: true, definitions: true, metaAccountId: true, googleCustomerId: true } })
+      : await prisma.dashboard.findFirst({ where: { kind: "consultant", name: title }, select: { id: true, definitions: true, metaAccountId: true, googleCustomerId: true } });
     const access = existing ? {} : await readable(t);
     const blocked = !existing && [access.meta, access.google].filter(Boolean).every((s) => s!.startsWith("ILLISIBLE"));
     const main = mainMetric(definitions);
@@ -83,9 +106,8 @@ async function main() {
       const created = await createDashboardForUser({ userId: owner.id, name: title, kind: "consultant", template: purchases ? "ecommerce" : "leadgen", metaAccountId: usable.meta ?? null, googleCustomerId: usable.google ?? null, accountLabel: t.name });
       id = created.id;
     }
-    if (!existing || parseDefinitions(existing.definitions ?? "{}").segments.length + parseDefinitions(existing.definitions ?? "{}").metrics.length === 0) {
-      await prisma.dashboard.update({ where: { id }, data: { definitions: JSON.stringify(definitions) } });
-    }
+    const empty = !existing || parseDefinitions(existing.definitions ?? "{}").segments.length + parseDefinitions(existing.definitions ?? "{}").metrics.length === 0;
+    if (empty || refresh) await prisma.dashboard.update({ where: { id }, data: { definitions: JSON.stringify(definitions) } });
     const hasPage = await prisma.dashboardPage.findFirst({ where: { dashboardId: id, name: "Suivi hebdo" }, select: { id: true } });
     if (!hasPage) {
       const page = pageTemplate("weekly", { definitions, hasGa4: false });

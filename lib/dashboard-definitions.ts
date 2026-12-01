@@ -303,7 +303,35 @@ function funnelTests(node: unknown): TextTest[] {
 
 /** Google conversion actions designated by name or category (only meaningful in a metric). */
 interface ActionTest { by: "name" | "category"; key: string; exact: boolean }
-interface When { platform?: DefPlatform; other?: string; conditions: Condition[]; always: boolean; actions?: ActionTest[] }
+interface When {
+  platform?: DefPlatform; other?: string; conditions: Condition[]; always: boolean; actions?: ActionTest[];
+  /** Tests on the Funnel data source's name (one list per condition, ANY inside) — settled by `sourceApplies`. */
+  sources?: TextTest[][];
+}
+
+/** What the conversion knows about the dashboard it converts for. */
+export interface FunnelContext {
+  /** Names of the Funnel data sources of the accounts bound to the dashboard, per platform. */
+  sourceNames?: Partial<Record<DefPlatform, string[]>>;
+  /** YYYY-MM-DD; rules dated in the past are settled against it (default: now). */
+  today?: string;
+}
+let funnelCtx: FunnelContext = {};
+
+/** A rule dropped on purpose because it is another account's or another period's — not worth a « partial » line. */
+class NotForThisDashboard extends Error {}
+
+/**
+ * Funnel workspaces carry rules per data source (« when the source's name contains "Japan" »).
+ * A dashboard reads known accounts: such a rule either always applies or never does.
+ */
+function sourceApplies(when: When, platform: DefPlatform | undefined): boolean {
+  if (!when.sources?.length) return true;
+  const known = funnelCtx.sourceNames;
+  if (!known) throw new Untranslatable("condition sur « sourceName » non reprise");
+  const names = platform ? known[platform] ?? [] : Object.values(known).flat();
+  return when.sources.every((tests) => names.some((n) => tests.some((t) => testText(t, n))));
+}
 const FUNNEL_ACTION_FIELD: Record<string, "name" | "category"> = { "adwords-conversionName": "name", "adwords-conversionCategoryName": "category" };
 
 /** `{"=icontains": "purchase"}`, `{"=eq": "Lead"}` or an `=or` of those → the actions meant. */
@@ -337,6 +365,22 @@ function funnelWhen(node: unknown): When {
         if (SOURCE_PLATFORM[src]) out.platform = SOURCE_PLATFORM[src];
         else out.other = OTHER_SOURCES[src] ?? src;
         continue;
+      }
+      if (k === "sourceName") {
+        const tests = funnelTests(v);
+        if (tests.length > 1 && tests.some((t) => NEGATIVE.has(t.op))) throw new Untranslatable("« ou » avec une négation");
+        out.sources = [...(out.sources ?? []), tests];
+        continue;
+      }
+      if (k === "date") {
+        // « from 2025-10-01 » is always true once that day is behind us; « before 2025-10-01 » never is.
+        const today = funnelCtx.today ?? new Date().toISOString().slice(0, 10);
+        const entries = isObj(v) ? Object.entries(v) : [];
+        if (entries.length !== 1 || typeof entries[0][1] !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(entries[0][1]) || entries[0][1].slice(0, 10) > today) throw new Untranslatable("condition sur « date » non reprise");
+        const op = entries[0][0];
+        if (op === "=gte" || op === "=gt") continue;
+        if (op === "=lt" || op === "=lte") throw new NotForThisDashboard(`règle valable avant le ${entries[0][1].slice(0, 10)}`);
+        throw new Untranslatable("condition sur « date » non reprise");
       }
       const actionBy = FUNNEL_ACTION_FIELD[k];
       if (actionBy) {
@@ -388,11 +432,12 @@ function funnelSegment(field: FunnelField, partial: FunnelSkip[]): SegmentDef {
     for (const branch of arr(isObj(node) ? node["=case"] : null)) {
       if (!isObj(branch)) continue;
       let when: When;
-      try { when = funnelWhen(branch["=when"]); } catch (e) { dropped.add((e as Error).message); continue; }
+      try { when = funnelWhen(branch["=when"]); } catch (e) { if (!(e instanceof NotForThisDashboard)) dropped.add((e as Error).message); continue; }
       const merged: When = {
         platform: when.platform ?? outer.platform, other: when.other ?? outer.other,
         conditions: [...outer.conditions, ...when.conditions], always: outer.always && when.always,
       };
+      try { if (!sourceApplies(when, merged.platform)) continue; } catch (e) { dropped.add((e as Error).message); continue; }
       if (merged.other) { dropped.add(`règles ${merged.other} (plateforme non reliée)`); continue; }
       if (when.actions) { dropped.add("condition sur le nom de la conversion dans une dimension"); continue; }
       const then = branch["=then"];
@@ -475,16 +520,18 @@ function funnelMetric(field: FunnelField, byId: Map<string, FunnelField>, partia
       dropped.add("opération non reprise dans la formule");
     }
   };
-  const walk = (node: unknown) => {
+  const walk = (node: unknown, outerPlatform?: DefPlatform) => {
     for (const branch of arr(isObj(node) ? node["=case"] : null)) {
       if (!isObj(branch)) continue;
       let when: When;
-      try { when = funnelWhen(branch["=when"]); } catch (e) { dropped.add((e as Error).message); continue; }
+      try { when = funnelWhen(branch["=when"]); } catch (e) { if (!(e instanceof NotForThisDashboard)) dropped.add((e as Error).message); continue; }
+      const platform = when.platform ?? outerPlatform;
+      try { if (!sourceApplies(when, platform)) continue; } catch (e) { dropped.add((e as Error).message); continue; }
       if (when.other) { dropped.add(`${when.other} (plateforme non reliée)`); continue; }
       if (when.conditions.length) { dropped.add("condition sur un nom (campagne, annonce) dans une métrique"); continue; }
       const then = branch["=then"];
       if (isObj(then) && then["=case"]) {
-        if (when.actions) dropped.add("condition sur le nom de la conversion au-dessus d'autres règles"); else walk(then);
+        if (when.actions) dropped.add("condition sur le nom de la conversion au-dessus d'autres règles"); else walk(then, platform);
       } else addValue(then, when.actions);
     }
   };
@@ -502,9 +549,16 @@ const FUNNEL_BASE: Record<string, string> = { "common-cost": "cost", "common-cli
 /**
  * Converts the custom fields of a Funnel workspace. `skipped` lists the fields
  * left out entirely, `partial` those converted with something missing (a
- * platform ImpulseMotion does not read, a rule it cannot express).
+ * platform ImpulseMotion does not read, a rule it cannot express). With the
+ * `context` of a dashboard, the rules written for one data source or one
+ * period are settled: kept when they are this dashboard's, left out otherwise.
  */
-export function fromFunnelFields(fields: FunnelField[]): FunnelConversion {
+export function fromFunnelFields(fields: FunnelField[], context: FunnelContext = {}): FunnelConversion {
+  funnelCtx = context;
+  try { return convertFunnelFields(fields); } finally { funnelCtx = {}; }
+}
+
+function convertFunnelFields(fields: FunnelField[]): FunnelConversion {
   const skipped: FunnelSkip[] = [];
   const partial: FunnelSkip[] = [];
   const byId = new Map(fields.filter((f) => f.field_id).map((f) => [f.field_id as string, f]));

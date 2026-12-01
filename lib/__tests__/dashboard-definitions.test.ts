@@ -192,3 +192,42 @@ describe("Funnel : conversions Google désignées par leur nom ou leur catégori
     expect(d.metrics[0].terms).toEqual([{ platform: "meta", kind: "meta_action", key: "lead" }]);
   });
 });
+
+describe("Funnel : règles par compte (sourceName) et par date", () => {
+  const leads = {
+    field_id: "cf1_Leads", field_name: "Total Leads", is_dimension: false, has_rules: true,
+    rules: { "=case": [{ "=when": { sourceType: { "=eq": "adwords" } }, "=then": { "=case": [
+      { "=when": { "=and": [{ "adwords-conversionCategoryName": { "=eq": "SUBMIT_LEAD_FORM" } }, { date: { "=lt": "2025-10-01" } }] }, "=then": { "=value": [{ "=get": "adwords-allConv" }] } },
+      { "=when": { date: { "=gte": "2025-10-01" } }, "=then": { "=value": [{ "=get": "adwords-conversions.7324675672" }] } },
+      { "=when": { sourceName: { "=icontains": "autre client" } }, "=then": { "=value": [{ "=get": "adwords-conversions.111" }] } },
+      { "=when": { sourceName: { "=icontains": "icn" } }, "=then": { "=value": [{ "=get": "adwords-conversions.222" }] } },
+    ] } }] },
+  };
+  const zone = {
+    field_id: "dim-1_Zone", field_name: "Zone", is_dimension: true, has_rules: true,
+    rules: { "=case": [
+      { "=when": { sourceType: { "=eq": "adwords" } }, "=then": { "=case": [{ "=when": { sourceName: { "=icontains": "Japan" } }, "=then": { "=value": [{ "=string": "Japan" }] } }] } },
+      { "=when": true, "=then": { "=case": [{ "=when": { campaign: { "=contains": "NA" } }, "=then": { "=value": [{ "=string": "NA" }] } }] } },
+    ] },
+  };
+
+  it("sans contexte : comme avant, la règle par compte est signalée et laissée", () => {
+    const r = fromFunnelFields([leads, zone], { today: "2026-12-01" });
+    expect(r.partial.map((p) => p.reason).join(" ")).toContain("sourceName");
+    expect(r.definitions.metrics[0].terms.map((t) => t.key)).toEqual(["7324675672"]);
+  });
+
+  it("avec les comptes du dashboard : garde les règles de ses comptes, écarte celles des autres et celles d'avant", () => {
+    const r = fromFunnelFields([leads, zone], { today: "2026-12-01", sourceNames: { google: ["ICN - ARTEM"], meta: ["ICN Business School"] } });
+    expect(r.partial).toEqual([]);
+    expect(r.definitions.metrics[0].terms.map((t) => t.key)).toEqual(["7324675672", "222"]);
+    expect(r.definitions.segments[0].rules).toEqual([{ when: [{ field: "campaign", any: [{ op: "contains", value: "NA" }] }], value: "NA" }]);
+    const japan = fromFunnelFields([zone], { sourceNames: { google: ["Liferay Japan - KW"] } });
+    expect(japan.definitions.segments[0].rules[0]).toEqual({ platform: "google", when: [], value: "Japan" });
+  });
+
+  it("une date encore à venir n'est pas tranchée", () => {
+    const r = fromFunnelFields([leads], { today: "2025-06-01" });
+    expect([...r.partial, ...r.skipped].map((p) => p.reason).join(" ")).toContain("date");
+  });
+});
