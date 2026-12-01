@@ -246,3 +246,12 @@ describe("attribution Meta du dashboard", () => {
     expect(metaWindowsFromFunnelLabel("Ad | Actions, Conversions, Ad Creative, Video")).toBeNull();
   });
 });
+
+describe("comptes supplémentaires", () => {
+  it("garde des identifiants de compte propres, sans doublon, et rien quand il n'y en a pas", () => {
+    expect(parseDefinitions({ extraAccounts: { meta: ["act_1248520098607619", "1248520098607619", "abc", 42], google: ["636-458-6756"] } }).extraAccounts)
+      .toEqual({ meta: ["1248520098607619"], google: ["6364586756"] });
+    expect(parseDefinitions({ extraAccounts: { meta: [] } }).extraAccounts).toBeUndefined();
+    expect(parseDefinitions({ extraAccounts: "x" }).extraAccounts).toBeUndefined();
+  });
+});

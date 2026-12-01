@@ -59,7 +59,11 @@ async function main() {
     if (!d) { console.log(`\n## ${DASHBOARD[key]} : pas de dashboard`); continue; }
     const defs = parseDefinitions(d.definitions ?? "{}");
     const main = mainMetric(defs);
-    const bound: Record<string, string[]> = { google: d.googleCustomerId ? [d.googleCustomerId] : [], meta: d.metaAccountId ? [d.metaAccountId.replace(/^act_/, "")] : [], tiktok: d.sources.map((s) => s.externalId) };
+    const bound: Record<string, string[]> = {
+      google: [...(d.googleCustomerId ? [d.googleCustomerId] : []), ...(defs.extraAccounts?.google ?? [])],
+      meta: [...(d.metaAccountId ? [d.metaAccountId.replace(/^act_/, "")] : []), ...(defs.extraAccounts?.meta ?? [])],
+      tiktok: d.sources.map((s) => s.externalId),
+    };
     const used = primary(ref.sources).filter((s) => OURS[s.platform] && bound[OURS[s.platform]].includes(s.account));
     const elsewhere = primary(ref.sources).filter((s) => !used.includes(s) && s.row && s.row[0] > 0);
     const sum = (i: number) => used.reduce((n, s) => n + (s.row?.[i] ?? 0), 0);

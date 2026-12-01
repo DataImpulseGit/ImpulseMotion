@@ -1741,8 +1741,12 @@ async function resolveWidgetData(
 async function definitionsOf(ctx: ResolveContext): Promise<DashboardDefinitions> {
   if (!ctx.defs.promise) {
     ctx.defs.promise = prisma.dashboard
-      .findUnique({ where: { id: ctx.dashboardId }, select: { definitions: true } })
-      .then((d) => parseDefinitions(d?.definitions ?? "{}"));
+      .findUnique({ where: { id: ctx.dashboardId }, select: { definitions: true, kind: true } })
+      .then((d) => {
+        const { extraAccounts, ...defs } = parseDefinitions(d?.definitions ?? "{}");
+        // Extra accounts are a consultant's working view: never on a dashboard a client may open.
+        return d?.kind === "consultant" && extraAccounts ? { ...defs, extraAccounts } : defs;
+      });
   }
   return ctx.defs.promise;
 }
@@ -1786,6 +1790,12 @@ async function googleCustomRowsFor(customerId: string, since: string, until: str
 
 interface CustomLoad { rows: CustomRow[]; errors: string[]; currency: string | null }
 
+/** The Meta and Google accounts the custom figures read: the dashboard's own, then the definitions' extra ones (consultant dashboards). */
+function customAccounts(ctx: ResolveContext, defs: DashboardDefinitions): { meta: string[]; google: string[] } {
+  const list = (own: string | null, extra: string[] | undefined) => [...new Set([...(own ? [own.replace(/^act_/, "")] : []), ...(extra ?? [])])];
+  return { meta: list(ctx.binding.metaAccountId, defs.extraAccounts?.meta), google: list(ctx.binding.googleCustomerId, defs.extraAccounts?.google) };
+}
+
 /**
  * TikTok advertisers that enter the custom figures: all of them when their
  * currency is the dashboard's (two currencies are never summed), none otherwise — and it is said.
@@ -1800,26 +1810,27 @@ function tiktokForCustom(ctx: ResolveContext): { ids: string[]; skipped: string 
 
 /** Campaign rows of every bound platform that the definitions can read (Meta, Google). */
 async function loadCustomRows(ctx: ResolveContext, since: string, until: string, opts: { googleAdGroups: boolean; platforms?: string[] }): Promise<CustomLoad> {
-  const { metaWindows: windows, metaClicks } = await definitionsOf(ctx);
+  const defs = await definitionsOf(ctx);
+  const { metaWindows: windows, metaClicks } = defs;
   const linkClicks = metaClicks === "link";
   const rows: CustomRow[] = [];
   const errors: string[] = [];
   const wants = (p: string) => !opts.platforms || opts.platforms.includes(p);
   const jobs: Array<Promise<void>> = [];
-  if (ctx.binding.googleCustomerId && wants("google")) {
-    jobs.push(googleCustomRowsFor(ctx.binding.googleCustomerId, since, until, opts.googleAdGroups)
+  const accounts = customAccounts(ctx, defs);
+  for (const customerId of wants("google") ? accounts.google : []) {
+    jobs.push(googleCustomRowsFor(customerId, since, until, opts.googleAdGroups)
       .then((r) => { rows.push(...r); })
-      .catch((e) => { errors.push(`Google : ${errMsg(e)}`); }));
+      .catch((e) => { errors.push(`Google ${accounts.google.length > 1 ? `${customerId} ` : ""}: ${errMsg(e)}`); }));
   }
-  if (ctx.binding.metaAccountId && wants("meta")) {
-    const accountId = ctx.binding.metaAccountId;
+  for (const accountId of wants("meta") ? accounts.meta : []) {
     // Asked-for attribution windows change what Meta answers: their own cache entry.
     jobs.push(cachedWithMeta(
       `meta:campaigns:${accountId}:${since}_${until}${windows ? `:w=${windows.join("+")}` : ""}`,
       () => getCampaignInsightsPaged(ctx.token, accountId, { since, until }, windows ? { attributionWindows: windows } : {}),
       { ttlMs: ttlForRange({ since, until }) },
     ).then((res) => { rows.push(...metaCustomRows(res.data.data, (i) => purchasesFor(i, ctx.conversionEvent), { windows, linkClicks })); })
-      .catch((e) => { errors.push(`Meta : ${errMsg(e)}`); }));
+      .catch((e) => { errors.push(`Meta ${accounts.meta.length > 1 ? `${accountId} ` : ""}: ${errMsg(e)}`); }));
   }
   const tiktok = tiktokForCustom(ctx);
   if (tiktok.ids.length && wants("tiktok")) {
@@ -1866,28 +1877,28 @@ async function resolveSegmentTable(cfg: Record<string, unknown>, ctx: ResolveCon
 
 /** Account-level days of every bound platform the definitions can read, with each day's events. */
 async function loadCustomDays(ctx: ResolveContext, since: string, until: string): Promise<{ days: CustomDay[]; errors: string[] }> {
-  const { metaWindows: windows, metaClicks } = await definitionsOf(ctx);
+  const defs = await definitionsOf(ctx);
+  const { metaWindows: windows, metaClicks } = defs;
   const linkClicks = metaClicks === "link";
   const days: CustomDay[] = [];
   const errors: string[] = [];
   const jobs: Array<Promise<void>> = [];
-  const customerId = ctx.binding.googleCustomerId;
-  if (customerId) {
+  const accounts = customAccounts(ctx, defs);
+  for (const customerId of accounts.google) {
     const where = `WHERE segments.date BETWEEN '${since}' AND '${until}'`;
     jobs.push(Promise.all([
       gaqlRows(customerId, "custom:days:metrics", `SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.impressions FROM customer ${where}`, since, until),
       gaqlRows(customerId, "custom:days:actions2", `SELECT segments.date, ${ACTION_FIELDS} FROM customer ${where} AND metrics.all_conversions > 0`, since, until),
     ]).then(([metrics, actions]) => { days.push(...googleCustomDays(metrics, actions)); })
-      .catch((e) => { errors.push(`Google : ${errMsg(e)}`); }));
+      .catch((e) => { errors.push(`Google ${accounts.google.length > 1 ? `${customerId} ` : ""}: ${errMsg(e)}`); }));
   }
-  if (ctx.binding.metaAccountId) {
-    const accountId = ctx.binding.metaAccountId;
+  for (const accountId of accounts.meta) {
     jobs.push(cachedWithMeta(
       `meta:daily:${accountId}:${since}_${until}${windows ? `:w=${windows.join("+")}` : ""}`,
       () => getAccountDailyInsightsPaged(ctx.token, `act_${accountId}`, { since, until }, windows ? { attributionWindows: windows } : {}),
       { ttlMs: ttlForRange({ since, until }) },
     ).then((res) => { days.push(...metaCustomDays(res.data.data, { windows, linkClicks })); })
-      .catch((e) => { errors.push(`Meta : ${errMsg(e)}`); }));
+      .catch((e) => { errors.push(`Meta ${accounts.meta.length > 1 ? `${accountId} ` : ""}: ${errMsg(e)}`); }));
   }
   const tiktok = tiktokForCustom(ctx);
   if (tiktok.ids.length) {

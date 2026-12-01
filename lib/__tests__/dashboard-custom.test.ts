@@ -221,7 +221,9 @@ describe("TikTok dans les métriques personnalisées", () => {
     expect(metricValue(tk.metrics[0], rows[0])).toBe(3);
     expect(metricValue(tk.metrics[1], rows[0])).toBe(0);
     expect(tiktokFieldIsRead("total_purchase")).toBe(true);
-    expect(tiktokFieldIsRead("form")).toBe(false);
+    expect(tiktokFieldIsRead("form")).toBe(true);
+    expect(tiktokFieldIsRead("profile_visits")).toBe(false);
+    expect(metricValue(tk.metrics[1], tiktokCustomRows([{ name: "Lead gen", ...stats, forms: 6 }])[0])).toBe(6);
     expect(aggregateBySegment(rows, tk.segments[0], tk.metrics[0]).get("FR")).toEqual({ cost: 50, impressions: 1000, clicks: 20, conversions: 3 });
   });
   it("par jour, avec les autres plateformes", () => {

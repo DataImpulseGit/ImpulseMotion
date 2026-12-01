@@ -379,7 +379,7 @@ export function DefinitionsEditor({ dashboardId, onDone, onCancel }: { dashboard
           {error && <div className="text-xs text-ui-neg mt-3">{error}</div>}
           <div className="mt-4 flex items-center gap-3">
             <button type="button" onClick={save} disabled={saving} className={primaryBtnCls}>{saving ? "Enregistrement…" : "Enregistrer les définitions"}</button>
-            <span className="text-[11px] text-ui-muted">TikTok : conversions, achats et leur valeur, vues vidéo (lectures, 2 s, 100 %). Les autres champs du rapport ne sont pas encore lus.</span>
+            <span className="text-[11px] text-ui-muted">TikTok : conversions, achats et leur valeur, formulaires, vues vidéo (lectures, 2 s, 100 %). Les autres champs du rapport ne sont pas encore lus.</span>
           </div>
         </>
       )}

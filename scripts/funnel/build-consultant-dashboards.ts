@@ -20,12 +20,13 @@ import { lastFullDays } from "@/lib/date-ranges";
 
 const OWNER = "bot@impulse-analytics.com";
 /** Le compte principal de chaque client (Funnel en liste parfois plusieurs : pays, anciens comptes). */
-const TARGETS: Array<{ file: string; name: string; meta?: string; google?: string; existing?: string; note?: string; metaActions?: Record<string, [string, string]> }> = [
+const TARGETS: Array<{ file: string; name: string; meta?: string; google?: string; existing?: string; note?: string; metaActions?: Record<string, [string, string]>; extraMeta?: string[]; extraGoogle?: string[] }> = [
   { file: "B_aba", name: "Béaba", meta: "1427783260871010" },
-  { file: "Cotton_Bird", name: "Cotton Bird", meta: "108994799191266", note: "compte France ; Espagne, Pays-Bas et Allemagne ont chacun leur compte Meta" },
-  { file: "France_Montgolfiere", name: "France Montgolfière", meta: "361878548", google: "6123576469", note: "le compte Google « Airshow » (1854416760) n'est pas compté" },
-  { file: "Hellin_Taquin", name: "Hellin", meta: "630401743416154", google: "3028549174", note: "comptes Meta Taquin et ancien Hellin non comptés" },
-  { file: "ICN", name: "ICN", existing: "cmx3evz090024fuat9hgnkrlc" },
+  { file: "Cotton_Bird", name: "Cotton Bird", meta: "108994799191266", extraMeta: ["1248520098607619", "101529926872905", "1765998080376994"], note: "France + Espagne, Pays-Bas, Allemagne" },
+  { file: "France_Montgolfiere", name: "France Montgolfière", meta: "361878548", google: "6123576469", extraGoogle: ["1854416760"], note: "Google France Montgolfières : pas d'accès (normal, Melvin 2026-12-01) ; « Airshow » lu en compte supplémentaire" },
+  { file: "Hellin_Taquin", name: "Hellin", meta: "630401743416154", google: "3028549174", extraMeta: ["317336767404283"], note: "Hellin + Taquin" },
+  // Le compte Meta d'ICN se lit bien avec le jeton de l'agence (vérifié 2026-12-01) : compte supplémentaire du dashboard existant (Google + TikTok).
+  { file: "ICN", name: "ICN", existing: "cmx3evz090024fuat9hgnkrlc", extraMeta: ["618725045351314"] },
   // Fiche HQ projects/joista/client.yaml : l'achat est la conversion personnalisée « Achat » ; Funnel la désigne par un code d'événement pixel que Meta ne rend pas.
   { file: "Joista", name: "Joïsta", meta: "2587283798144117", metaActions: { "offsite_conversion.fb_pixel_custom.f13c4fbf062ec423428436096071c317": ["offsite_conversion.custom.1115123507182550", "Achat (conv. perso)"] } },
   { file: "Kiddom", name: "Kiddom", google: "1389897830" },
@@ -34,9 +35,9 @@ const TARGETS: Array<{ file: string; name: string; meta?: string; google?: strin
   { file: "Majorant", name: "Majorant", meta: "1634049117635357", google: "5228298221" },
   { file: "PGE_PGO", name: "PGE-PGO", meta: "1228057679041753", google: "9012971302" },
   { file: "Terres_Olive", name: "Terres Olive", meta: "1537738093965425" },
-  { file: "Vins_de_Provence", name: "Vins de Provence", meta: "836912136394205", google: "4368639392", note: "compte Meta « Wines of Provence » (847885395010103) non compté" },
-  { file: "Vorwerk", name: "Vorwerk", meta: "554304992122341", google: "7007144389", note: "Thermomix FR + Google e-commerce ; Kobold FR et Google Lead PMax non comptés" },
-  { file: "XPENG", name: "XPENG", meta: "1373044916704261", google: "8213168400", note: "comptes « XPENG 2 » (Meta) et Asset OLD (Google) non comptés" },
+  { file: "Vins_de_Provence", name: "Vins de Provence", meta: "836912136394205", google: "4368639392", extraMeta: ["847885395010103"], note: "CIVP + Wines of Provence" },
+  { file: "Vorwerk", name: "Vorwerk", meta: "554304992122341", google: "7007144389", extraMeta: ["761130182982479"], extraGoogle: ["6364586756"], note: "Thermomix + Kobold, Google e-commerce + lead" },
+  { file: "XPENG", name: "XPENG", meta: "1373044916704261", google: "8213168400", note: "« XPENG 2 » (Meta 1737557790512629) et Google : le client n'a pas ouvert l'accès à l'agence (refus Meta #200 et Google, 2026-12-01)" },
   { file: "Yale_Home", name: "Yale Home", meta: "1940599586882323", google: "1819850645" },
 ];
 
@@ -68,12 +69,14 @@ const metaSourceRank = (label: string): number => (/^Ad \| Actions/.test(label) 
 function convert(dir: string, t: (typeof TARGETS)[number], bound?: { meta?: string | null; google?: string | null }) {
   const dump = JSON.parse(fs.readFileSync(path.join(dir, `${t.file}.json`), "utf8")) as FunnelDump;
   const ids: Partial<Record<DefPlatform, string | null | undefined>> = bound ? { meta: bound.meta, google: bound.google } : { meta: t.meta, google: t.google };
+  const extra: Partial<Record<DefPlatform, string[]>> = { meta: t.extraMeta ?? [], google: t.extraGoogle ?? [] };
   const sourceNames: Partial<Record<DefPlatform, string[]>> = {};
   for (const g of dump.sources.source_groups ?? []) {
     const p = FUNNEL_PLATFORM[g.platform];
     if (!p) continue;
     // TikTok : tous les comptes du client ; Meta et Google : le compte du dashboard.
-    if (p !== "tiktok" && g.remote_key.split(":").pop() !== ids[p]) continue;
+    const account = g.remote_key.split(":").pop() ?? "";
+    if (p !== "tiktok" && account !== ids[p] && !extra[p]?.includes(account)) continue;
     sourceNames[p] = [...(sourceNames[p] ?? []), ...g.sources.map((x) => x.name)];
   }
   const definitions = fromFunnelFields(dump.fields.filter((f) => f.field_id), { sourceNames }).definitions;
@@ -87,7 +90,8 @@ function convert(dir: string, t: (typeof TARGETS)[number], bound?: { meta?: stri
   }
   // « Clicks » de l'espace Funnel : s'il lit facebookads-actions.link_click, le dashboard compte les clics sur le lien.
   const linkClicks = JSON.stringify(dump.common ?? []).includes("facebookads-actions.link_click");
-  return { ...definitions, ...(metaWindows ? { metaWindows } : {}), ...(linkClicks ? { metaClicks: "link" as const } : {}) };
+  const extraAccounts = t.extraMeta?.length || t.extraGoogle?.length ? { extraAccounts: { ...(t.extraMeta?.length ? { meta: t.extraMeta } : {}), ...(t.extraGoogle?.length ? { google: t.extraGoogle } : {}) } } : {};
+  return { ...definitions, ...(metaWindows ? { metaWindows } : {}), ...(linkClicks ? { metaClicks: "link" as const } : {}), ...extraAccounts };
 }
 
 async function main() {

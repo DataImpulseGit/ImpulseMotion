@@ -69,6 +69,13 @@ export interface DashboardDefinitions {
   metaWindows?: MetaWindow[];
   /** "link" = Meta « clicks » are link clicks only (some weekly reports count them so); absent = every click on the ad. */
   metaClicks?: "link";
+  /**
+   * More accounts of the same client read with the dashboard's own (a brand
+   * with one Meta account per country, a second Google account). They enter
+   * the custom figures only, and only on a CONSULTANT dashboard — a client
+   * dashboard reads the accounts it is bound to, nothing else.
+   */
+  extraAccounts?: { meta?: string[]; google?: string[] };
 }
 export const EMPTY_DEFINITIONS: DashboardDefinitions = { segments: [], metrics: [], ratios: [] };
 
@@ -187,7 +194,10 @@ export function parseDefinitions(input: unknown): DashboardDefinitions {
     ratios.push({ id: uniqueId(r.id, name), name, unit, numerator, denominator });
   }
   const metaWindows = META_WINDOWS.filter((w) => arr(raw.metaWindows).includes(w));
-  return { segments, metrics, ratios, ...(metaWindows.length ? { metaWindows } : {}), ...(raw.metaClicks === "link" ? { metaClicks: "link" as const } : {}) };
+  const ids = (v: unknown): string[] => [...new Set(arr(v).map((x) => String(x ?? "").replace(/^act_/, "").replace(/\D/g, "")).filter((x) => /^\d{6,20}$/.test(x)))].slice(0, 8);
+  const extra = isObj(raw.extraAccounts) ? { meta: ids(raw.extraAccounts.meta), google: ids(raw.extraAccounts.google) } : { meta: [], google: [] };
+  const extraAccounts = extra.meta.length || extra.google.length ? { extraAccounts: { ...(extra.meta.length ? { meta: extra.meta } : {}), ...(extra.google.length ? { google: extra.google } : {}) } } : {};
+  return { segments, metrics, ratios, ...(metaWindows.length ? { metaWindows } : {}), ...(raw.metaClicks === "link" ? { metaClicks: "link" as const } : {}), ...extraAccounts };
 }
 
 /** « Ad | 7-day click, 1-day view | Actions… » (the label of a Funnel Facebook source) → the windows it reads; null = the ad sets' own setting. */

@@ -148,7 +148,7 @@ export function metaCustomRows<T extends MetaCampaignLike>(insights: T[], conver
 export interface TikTokLike {
   name?: string | null; date?: string | null;
   spend: number; impressions: number; clicks: number; conversions: number;
-  purchases: number; purchaseValue: number; videoViews: number; videoViews2s: number; videoP100: number;
+  purchases: number; purchaseValue: number; videoViews: number; videoViews2s: number; videoP100: number; forms?: number;
 }
 
 /**
@@ -163,6 +163,7 @@ const TIKTOK_FIELDS: Record<string, keyof TikTokLike> = {
   video_play_actions: "videoViews", total_play: "videoViews",
   video_watched_2s: "videoViews2s", play_duration_2s: "videoViews2s",
   video_views_p100: "videoP100", play_over: "videoP100",
+  form: "forms",
 };
 export const tiktokFieldIsRead = (key: string): boolean => key in TIKTOK_FIELDS;
 
