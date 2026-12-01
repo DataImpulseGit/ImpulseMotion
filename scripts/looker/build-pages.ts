@@ -182,9 +182,20 @@ function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatfo
     return out;
   };
 
+  /** A tile's own period in days (« last 30 days ») → the widget's period, when it is one the dashboard knows. */
+  const daysOf = (c: Component): string | null => {
+    const d = c.dateDuration;
+    if (!d || d.startOffsetUnit !== 3) return null;
+    return [7, 30, 90, 365].includes(d.startOffset ?? 0) ? `d${d.startOffset}` : null;
+  };
   const weeksOf = (c: Component): number | "month" | null => {
     const d = c.dateDuration;
-    if (!d || d.startOffsetUnit === undefined) return null;
+    if (!d || d.startOffsetUnit === undefined) {
+      // A fixed range (« January 2024 ») is a picture of the past the dashboard cannot pin.
+      if (d && Object.keys(d).length) throw new Skip("période figée du graphique");
+      return null;
+    }
+    if (d.startOffsetUnit === 3 && !daysOf(c)) throw new Skip("période propre au graphique");
     if (d.startOffsetUnit === 5) return [4, 8, 12, 26].find((n) => n >= (d.startOffset ?? 8)) ?? 26; // weeks
     if (d.startOffsetUnit === 6) return (d.startOffset ?? 0) === 0 ? "month" : 26;                      // months
     return null;
@@ -204,8 +215,9 @@ function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatfo
       const isDate = (d: Concept) => /date|week|month|semaine|mois/.test(norm(d.field));
       if (c.type === "kpi-metric") {
         const id = metricId((c.metrics ?? [])[0] ?? {});
-        const month = span === "month";
-        widgets.push({ type: "custom_kpi", title: titled(`${(c.metrics?.[0]?.name ?? label(id))}${month ? " — ce mois" : ""}`), width: "third", config: { metric: id, ...common, ...(month ? { period: "month" } : {}) } });
+        const period = span === "month" ? "month" : daysOf(c);
+        const suffix = period === "month" ? " — ce mois" : period ? ` — ${period.slice(1)} derniers jours` : "";
+        widgets.push({ type: "custom_kpi", title: titled(`${(c.metrics?.[0]?.name ?? label(id))}${suffix}`), width: "third", config: { metric: id, ...common, ...(period ? { period } : {}) } });
       } else if (["simple-linechart", "simple-areachart", "simple-barchart", "simple-combochart"].includes(c.type) && dims.length === 1 && isDate(dims[0])) {
         const ids = (c.metrics ?? []).map(metricId);
         const weeks = typeof span === "number" ? span : narrow.where.length ? 8 : 0;
@@ -218,7 +230,7 @@ function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatfo
         // The table's own conversions column: its first metric that is one of the dashboard's custom counts.
         const custom = (c.metrics ?? []).map((m) => { try { return metricId(m); } catch { return null; } }).find((id) => !!id && defs.metrics.some((x) => x.id === id && x.unit === "number"));
         const segName = by === "by_campaign" ? "campagne" : by === "by_platform" ? "plateforme" : (defs.segments.find((s) => s.id === by)?.name ?? by).toLowerCase();
-        widgets.push({ type: "segment_table", title: titled(c.title ?? `Par ${segName}`), width: "full", config: { segment: by, ...(custom ? { metric: custom } : {}), ...common, ...(span === "month" ? { period: "month" } : {}), ...(by === "by_campaign" ? { limit: Math.min(Math.max(c.rows ?? 25, 5), 50) } : {}) } });
+        widgets.push({ type: "segment_table", title: titled(c.title ?? `Par ${segName}`), width: "full", config: { segment: by, ...(custom ? { metric: custom } : {}), ...common, ...(span === "month" ? { period: "month" } : daysOf(c) ? { period: daysOf(c) } : {}), ...(by === "by_campaign" ? { limit: Math.min(Math.max(c.rows ?? 25, 5), 50) } : {}) } });
       } else {
         throw new Skip(`graphique « ${c.type} »`);
       }

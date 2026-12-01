@@ -359,6 +359,13 @@ export function monthRange(until: string): { since: string; until: string } {
   return { since: `${until.slice(0, 7)}-01`, until };
 }
 
+/** A widget's own period ("month", "d30"…) ending with `until`; null when it follows the page. */
+export function ownPeriod(period: unknown, until: string): { since: string; until: string } | null {
+  if (period === "month") return monthRange(until);
+  const days = typeof period === "string" ? Number(/^d(\d{1,3})$/.exec(period)?.[1] ?? 0) : 0;
+  return days > 0 ? { since: isoDay(dayMs(until) - (days - 1) * DAY_MS), until } : null;
+}
+
 /** The weeks of a range, Monday → Sunday, the first and last cut to the range. */
 export function weeksOf(range: { since: string; until: string }): Array<{ since: string; until: string }> {
   const out: Array<{ since: string; until: string }> = [];

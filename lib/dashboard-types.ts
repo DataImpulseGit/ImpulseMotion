@@ -181,11 +181,17 @@ function customWhere(cfg: Record<string, unknown>): { where?: WidgetWhere[] } {
   });
   return { where };
 }
-/** `{ period: "month" }` = the calendar month of the period's last day, up to that day (« this month » tiles of the weekly reports). */
-function customPeriod(cfg: Record<string, unknown>): { period?: "month" } {
+/**
+ * A tile's own period, whatever the page shows — the « this month », « last 30 days » tiles of the weekly reports:
+ * "month" = the calendar month of the period's last day, up to that day ; "d7" | "d30" | "d90" | "d365" = that many days ending with it.
+ */
+export const CUSTOM_PERIODS = ["month", "d7", "d30", "d90", "d365"] as const;
+export type CustomPeriod = (typeof CUSTOM_PERIODS)[number];
+function customPeriod(cfg: Record<string, unknown>): { period?: CustomPeriod } {
   if (cfg.period === undefined || cfg.period === null || cfg.period === "") return {};
-  if (cfg.period !== "month") throw widgetIssue("period invalide (month, ou rien pour la période choisie)");
-  return { period: "month" };
+  const period = CUSTOM_PERIODS.find((p) => p === cfg.period);
+  if (!period) throw widgetIssue(`period invalide (${CUSTOM_PERIODS.join(", ")}, ou rien pour la période choisie)`);
+  return { period };
 }
 
 const defId = (v: unknown): string => (typeof v === "string" && /^[a-z0-9_]{1,80}$/.test(v) ? v : "");

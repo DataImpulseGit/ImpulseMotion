@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBy, aggregateBySegment, BUILTIN_RATIOS, BUILTIN_SEGMENTS, conversionActionId, filterRows, monthRange, weeksOf, customFields, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, metricValue, seriesFields, tiktokCustomDays, tiktokCustomRows, tiktokFieldIsRead, weekStart, weeksRange,
+  aggregateBy, aggregateBySegment, BUILTIN_RATIOS, BUILTIN_SEGMENTS, conversionActionId, filterRows, monthRange, ownPeriod, weeksOf, customFields, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, metricValue, seriesFields, tiktokCustomDays, tiktokCustomRows, tiktokFieldIsRead, weekStart, weeksRange,
 } from "@/lib/dashboard-custom";
 import { validateWidgetConfig } from "@/lib/dashboard-types";
 
@@ -302,5 +302,10 @@ describe("filtres de lignes et périodes", () => {
     expect(() => validateWidgetConfig("custom_timeseries", { metric: "cost", where })).toThrow(/par semaine/);
     expect(() => validateWidgetConfig("custom_kpi", { metric: "cost", where: [{ by: "Zone v3", op: "eq", values: ["x"] }] })).toThrow(/where 1/);
     expect(() => validateWidgetConfig("custom_kpi", { metric: "cost", period: "year" })).toThrow(/period invalide/);
+    expect(validateWidgetConfig("custom_kpi", { metric: "cost", period: "d30" })).toEqual({ metric: "cost", period: "d30" });
+    expect(ownPeriod("d7", "2026-11-29")).toEqual({ since: "2026-11-23", until: "2026-11-29" });
+    expect(ownPeriod("d30", "2026-11-29")).toEqual({ since: "2026-10-31", until: "2026-11-29" });
+    expect(ownPeriod("month", "2026-11-29")).toEqual({ since: "2026-11-01", until: "2026-11-29" });
+    expect(ownPeriod(undefined, "2026-11-29")).toBeNull();
   });
 });

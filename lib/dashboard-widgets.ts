@@ -17,7 +17,7 @@ import { cached, cachedWithMeta, ttlForRange } from "@/lib/kpi-cache";
 import { ga4Date, getDashboardGa4Property, runGa4Report, type Ga4Property } from "@/lib/ga4";
 import { parseDefinitions, segmentFields, type DashboardDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBy, aggregateBySegment, BUILTIN_SEGMENTS, isBuiltinSegment, filterRows, monthRange, weeksOf, weekStart, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, tiktokCustomDays, tiktokCustomRows, weeksRange,
+  aggregateBy, aggregateBySegment, BUILTIN_SEGMENTS, isBuiltinSegment, filterRows, ownPeriod, weeksOf, weekStart, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, tiktokCustomDays, tiktokCustomRows, weeksRange,
   type CustomDay, type CustomField, type CustomRow, type CustomUnit, type RowWhere,
 } from "@/lib/dashboard-custom";
 import { GA4_TABLE_METRICS, ga4Display, type Ga4DimensionId, type Ga4KpiData, type Ga4MetricId, type Ga4TableData, type Ga4TimeseriesData } from "@/lib/ga4-metrics";
@@ -1861,11 +1861,12 @@ async function resolveSegmentTable(cfg: Record<string, unknown>, ctx: ResolveCon
   if (where?.some((w) => { const sg = defs.segments.find((x) => x.id === w.by); return !!sg && segmentFields(sg, "google").includes("adGroup"); })) opts.googleAdGroups = true;
   const group = (rows: CustomRow[]) => { const kept = filterRows(rows, where, defs); return segment ? aggregateBySegment(kept, segment, metric) : aggregateBy(kept, builtin!.keyOf, metric); };
   const limit = Number(cfg.limit ?? 0);
-  const period = cfg.period === "month" ? monthRange(ctx.until) : { since: ctx.since, until: ctx.until };
+  const own = ownPeriod(cfg.period, ctx.until);
+  const period = own ?? { since: ctx.since, until: ctx.until };
   const current = await loadCustomRows(ctx, period.since, period.until, opts);
   let previous: CustomLoad | null = null;
   // « This month » has no comparison: the previous window of the page is another span.
-  if (ctx.compare && cfg.period !== "month") {
+  if (ctx.compare && !own) {
     try { previous = await loadCustomRows(ctx, ctx.compare.since, ctx.compare.until, opts); } catch { /* comparison is optional */ }
   }
   const cur = group(current.rows);
@@ -1980,12 +1981,13 @@ async function resolveCustomKpi(cfg: Record<string, unknown>, ctx: ResolveContex
     const l = await loadCustomRows(ctx, since, until, { googleAdGroups, platforms });
     return { ...l, found: customValue(id, defs, customTotals(filterRows(l.rows, where, defs), defs)) };
   };
-  const period = cfg.period === "month" ? monthRange(ctx.until) : { since: ctx.since, until: ctx.until };
+  const own = ownPeriod(cfg.period, ctx.until);
+  const period = own ?? { since: ctx.since, until: ctx.until };
   const current = await load(period.since, period.until);
   if (!current.found) throw issue(`Métrique « ${id} » introuvable dans les définitions de ce dashboard`);
   let previous: number | null = null;
   let deltaPct: number | null = null;
-  if (ctx.compare && cfg.period !== "month") {
+  if (ctx.compare && !own) {
     try {
       previous = (await load(ctx.compare.since, ctx.compare.until)).found?.value ?? null;
       if (previous !== null && previous > 0) deltaPct = Math.round(((current.found.value - previous) / previous) * 1000) / 10;
@@ -1997,7 +1999,7 @@ async function resolveCustomKpi(cfg: Record<string, unknown>, ctx: ResolveContex
     value: round(current.found.value), previous: previous === null ? null : round(previous), deltaPct,
     compareKind: ctx.compare?.kind ?? null, compareSince: ctx.compare?.since ?? null, compareUntil: ctx.compare?.until ?? null,
     platforms: platforms ?? metricPlatforms(id, defs),
-    ...(cfg.period === "month" ? { period: "month", since: period.since, until: period.until } : {}),
+    ...(own ? { period: String(cfg.period), since: period.since, until: period.until } : {}),
     ...(current.currency ? { currency: current.currency } : {}),
     ...(current.errors.length ? { partial: true, errors: current.errors } : {}),
   };
