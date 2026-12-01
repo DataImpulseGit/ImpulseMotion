@@ -27,7 +27,7 @@ function primary(sources: Source[]): Source[] {
     const l = s.label ?? "";
     // With a Performance Max source beside it, the ad-level source is the rest of the account; without one, only a campaign-level source is complete.
     if (s.platform === "adwords") return /PMax Only/.test(l) ? 0 : /\] Campaign( \||$)/.test(l) ? (hasPmax(s) ? 3 : 1) : /\] Ad \|/.test(l) ? 2 : /\] Ad Group \|/.test(l) ? 2.5 : 99;
-    if (s.platform === "facebookads") return /^Ad \| Actions/.test(l) ? 1 : /^Ad \| 7-day click, 1-day view/.test(l) ? 2 : /^Ad \| 7-day click/.test(l) ? 3 : /^Ad \| 1-day click/.test(l) ? 4 : 99;
+    if (s.platform === "facebookads") return /^Ad \| Actions/.test(l) ? 1 : /^Ad \| 7-day click, 1-day view/.test(l) ? 2 : /^Ad \| 7-day click/.test(l) ? 3 : /^Ad \| 1-day click/.test(l) ? 4 : /^Ad \| /.test(l) ? 5 : 99;
     if (s.platform === "tiktok") return l === "Basic Ad" ? 1 : 99;
     return 99;
   };

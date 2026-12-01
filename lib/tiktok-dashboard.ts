@@ -125,7 +125,7 @@ const ttl = (since: string, until: string) => ({ ttlMs: ttlForRange({ since, unt
 /** Totals of the advertisers over the range, summed (cached per advertiser). */
 export async function tiktokTotals(ids: string[], since: string, until: string): Promise<TikTokStats> {
   const all = await Promise.all(ids.map((id) =>
-    cached(`tiktok:totals:${id}:${since}_${until}`, () => fetchTikTokTotals(id, since, until), ttl(since, until)),
+    cached(`tiktok2:totals:${id}:${since}_${until}`, () => fetchTikTokTotals(id, since, until), ttl(since, until)),
   ));
   return all.reduce((acc, s) => addStats(acc, s), emptyTikTokStats());
 }
@@ -133,7 +133,7 @@ export async function tiktokTotals(ids: string[], since: string, until: string):
 /** One row per day of activity, the advertisers summed, oldest first. */
 export async function tiktokDaily(ids: string[], since: string, until: string): Promise<TikTokDailyRow[]> {
   const all = await Promise.all(ids.map((id) =>
-    cached(`tiktok:daily:${id}:${since}_${until}`, () => fetchTikTokDaily(id, since, until), ttl(since, until)),
+    cached(`tiktok2:daily:${id}:${since}_${until}`, () => fetchTikTokDaily(id, since, until), ttl(since, until)),
   ));
   const byDay = new Map<string, TikTokStats>();
   for (const rows of all) {
@@ -145,7 +145,7 @@ export async function tiktokDaily(ids: string[], since: string, until: string): 
 /** Campaigns of every advertiser, highest spend first. */
 export async function tiktokCampaigns(ids: string[], since: string, until: string): Promise<TikTokCampaignRow[]> {
   const all = await Promise.all(ids.map((id) =>
-    cached(`tiktok:campaigns:${id}:${since}_${until}`, () => fetchTikTokCampaigns(id, since, until), ttl(since, until)),
+    cached(`tiktok2:campaigns:${id}:${since}_${until}`, () => fetchTikTokCampaigns(id, since, until), ttl(since, until)),
   ));
   return all.flat().sort((a, b) => b.spend - a.spend);
 }

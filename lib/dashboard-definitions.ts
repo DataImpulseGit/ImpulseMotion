@@ -499,9 +499,11 @@ function funnelTerm(id: string, labels: Map<string, string>): MetricTerm | null 
   const label = labels.get(id);
   const withLabel = (t: MetricTerm): MetricTerm => (label ? { ...t, label } : t);
   let m = /^adwords-(conversions|allConv)\.(\d+)$/.exec(id);
-  if (m) return withLabel({ platform: "google", kind: "google_conversion", key: m[2], ...(m[1] === "allConv" ? { all: true } : {}) });
+  // A per-action field of the reporting hub counts EVERY conversion of that action, secondary ones included
+  // (checked on Vorwerk 2026-12-01: « Ventes » = 0 conversions but 470 « all conversions » on the lead account, 453 in the hub).
+  if (m) return withLabel({ platform: "google", kind: "google_conversion", key: m[2], all: true });
   m = /^adwords-(allConvValue|totalConvValue|conversion_value|conversionValue)\.(\d+)$/.exec(id);
-  if (m) return withLabel({ platform: "google", kind: "google_conversion_value", key: m[2] });
+  if (m) return withLabel({ platform: "google", kind: "google_conversion_value", key: m[2], all: true });
   m = /^facebookads-(?:actions|conversions)\.(.+)$/.exec(id);
   if (m) return withLabel({ platform: "meta", kind: "meta_action", key: m[1] });
   m = /^facebookads-(?:action_values|conversion_values)\.(.+)$/.exec(id);
