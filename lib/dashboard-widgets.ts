@@ -495,7 +495,7 @@ async function kpiValue(
 
   const [metaRes, googleRes, tiktokRes] = await Promise.allSettled([
     useMeta
-      ? getAccountInsightsCachedWithMeta(ctx.token, ctx.binding.metaAccountId!, { since, until })
+      ? metaAccountInsight(ctx, ctx.binding.metaAccountId!, { since, until })
       : Promise.resolve(null),
     useGoogle
       ? fetchGoogleCampaignRows(ctx.binding.googleCustomerId!, since, until).then(googleTotals)
@@ -755,7 +755,9 @@ async function resolveTimeseries(cfg: Record<string, unknown>, ctx: ResolveConte
   );
   let estimated = false;
   let unavailable = false;
-  const points = paged.data.map((r) => {
+  const link = await readsLinkClicks(ctx);
+  const points = paged.data.map((row) => {
+    const r = link ? linkClickRow(row) : row;
     const m = metaMetricValue(r, metric, ctx.aov, ctx.conversionEvent);
     if (m.estimated) estimated = true;
     if (m.unavailable) unavailable = true;
@@ -765,13 +767,48 @@ async function resolveTimeseries(cfg: Record<string, unknown>, ctx: ResolveConte
   return { metric, source, points, estimated, truncated: paged.truncated, fetchedAt, ...(currency ? { currency } : {}), ...(unavailable ? { unavailable: true } : {}) };
 }
 
+// ---------------------------------------------------------------------------
+// Meta clicks as the dashboard reads them. A dashboard whose definitions say
+// « metaClicks: link » (the weekly reports count link clicks, not every click on
+// the ad) gets link clicks everywhere: its standard widgets agree with its
+// custom ones. CTR and CPC follow.
+// ---------------------------------------------------------------------------
+
+interface MetaClickRow {
+  spend?: unknown; impressions?: unknown; clicks?: unknown; ctr?: unknown; cpc?: unknown; inline_link_clicks?: unknown;
+  actions?: Array<{ action_type: string; value: string }>;
+}
+
+export function linkClickRow<T extends MetaClickRow>(r: T): T {
+  const link = r.inline_link_clicks !== undefined && r.inline_link_clicks !== null
+    ? toNum(r.inline_link_clicks as string)
+    : toNum(r.actions?.find((a) => a.action_type === "link_click")?.value);
+  const impressions = toNum(r.impressions as string);
+  const spend = toNum(r.spend as string);
+  return {
+    ...r,
+    clicks: String(link),
+    ...(r.ctr !== undefined ? { ctr: String(impressions > 0 ? (link / impressions) * 100 : 0) } : {}),
+    ...(r.cpc !== undefined ? { cpc: String(link > 0 ? spend / link : 0) } : {}),
+  };
+}
+
+const readsLinkClicks = async (ctx: ResolveContext): Promise<boolean> => (await definitionsOf(ctx)).metaClicks === "link";
+
+/** Account-level Meta insights of a period, read as the dashboard reads clicks. */
+async function metaAccountInsight(ctx: ResolveContext, accountId: string, range: { since: string; until: string }) {
+  const [res, link] = await Promise.all([getAccountInsightsCachedWithMeta(ctx.token, accountId, range), readsLinkClicks(ctx)]);
+  return link && res.data ? { ...res, data: linkClickRow(res.data) } : res;
+}
+
 /** Campaign-level Meta insights for the period (cached, shared by tables and CRM widgets). */
-function fetchMetaCampaignRows(ctx: ResolveContext, accountId: string) {
-  return cachedWithMeta(
+async function fetchMetaCampaignRows(ctx: ResolveContext, accountId: string) {
+  const [res, link] = await Promise.all([cachedWithMeta(
     `meta:campaigns:${accountId}:${ctx.since}_${ctx.until}`,
     () => getCampaignInsightsPaged(ctx.token, accountId, { since: ctx.since, until: ctx.until }),
     { ttlMs: ttlForRange({ since: ctx.since, until: ctx.until }) },
-  );
+  ), readsLinkClicks(ctx)]);
+  return link ? { ...res, data: { ...res.data, data: res.data.data.map(linkClickRow) } } : res;
 }
 
 async function resolveTable(cfg: Record<string, unknown>, ctx: ResolveContext) {
@@ -1087,7 +1124,7 @@ async function platformStats(
   }
   if (source === "meta") {
     if (!ctx.binding.metaAccountId) throw issue("Aucun compte Meta autorisé");
-    const { data: insight } = await getAccountInsightsCachedWithMeta(ctx.token, ctx.binding.metaAccountId, { since, until });
+    const { data: insight } = await metaAccountInsight(ctx, ctx.binding.metaAccountId, { since, until });
     const purchases = purchasesFor(insight, ctx.conversionEvent);
     return statsFrom(toNum(insight.spend), toNum(insight.impressions), toNum(insight.clicks), purchases);
   }
@@ -1251,7 +1288,7 @@ async function resolveFunnel(cfg: Record<string, unknown>, ctx: ResolveContext) 
 
   const errors: string[] = [];
   const [metaRes, googleRes] = await Promise.allSettled([
-    wantMeta ? getAccountInsightsCachedWithMeta(ctx.token, ctx.binding.metaAccountId!, { since: ctx.since, until: ctx.until }) : Promise.resolve(null),
+    wantMeta ? metaAccountInsight(ctx, ctx.binding.metaAccountId!, { since: ctx.since, until: ctx.until }) : Promise.resolve(null),
     wantGoogle ? fetchGoogleCampaignRows(ctx.binding.googleCustomerId!, ctx.since, ctx.until).then(googleTotals) : Promise.resolve(null),
   ]);
   if (metaRes.status === "fulfilled") insight = metaRes.value?.data ?? null;
@@ -1297,14 +1334,15 @@ function breakdownMetricValue(row: MetaBreakdownInsight, metric: string, convers
   }
 }
 
-function fetchMetaBreakdown(ctx: ResolveContext, accountId: string, breakdowns: string) {
+async function fetchMetaBreakdown(ctx: ResolveContext, accountId: string, breakdowns: string) {
   // The fetched fields (spend,clicks,actions) never depend on the widget's
   // metric, so the cache key doesn't either.
-  return cachedWithMeta(
+  const [res, link] = await Promise.all([cachedWithMeta(
     `meta:breakdown-${breakdowns.replace(/,/g, "-")}:${accountId}:${ctx.since}_${ctx.until}`,
     () => getAccountBreakdownInsightsPaged(ctx.token, accountId, { since: ctx.since, until: ctx.until }, breakdowns),
     { ttlMs: ttlForRange({ since: ctx.since, until: ctx.until }) },
-  );
+  ), readsLinkClicks(ctx)]);
+  return link ? { ...res, data: { ...res.data, data: res.data.data.map(linkClickRow) } } : res;
 }
 
 async function resolveDemographics(cfg: Record<string, unknown>, ctx: ResolveContext) {
@@ -1467,7 +1505,7 @@ async function loadAdSideForCrm(ctx: ResolveContext): Promise<{ spend: CrmSpendB
 
   const [metaAcc, metaCamp, googleCamp] = await Promise.allSettled([
     ctx.binding.metaAccountId
-      ? getAccountInsightsCachedWithMeta(ctx.token, ctx.binding.metaAccountId, { since: ctx.since, until: ctx.until })
+      ? metaAccountInsight(ctx, ctx.binding.metaAccountId, { since: ctx.since, until: ctx.until })
       : Promise.resolve(null),
     ctx.binding.metaAccountId ? fetchMetaCampaignRows(ctx, ctx.binding.metaAccountId) : Promise.resolve(null),
     ctx.binding.googleCustomerId ? fetchGoogleCampaignRows(ctx.binding.googleCustomerId, ctx.since, ctx.until) : Promise.resolve(null),
@@ -1607,7 +1645,7 @@ async function resolveMetaActions(cfg: Record<string, unknown>, ctx: ResolveCont
   const limit = Math.min(Math.max(Number(cfg.limit ?? 15) || 15, 1), 50);
   const accountId = ctx.binding.metaAccountId;
 
-  const { data: insight, fetchedAt } = await getAccountInsightsCachedWithMeta(ctx.token, accountId, { since: ctx.since, until: ctx.until });
+  const { data: insight, fetchedAt } = await metaAccountInsight(ctx, accountId, { since: ctx.since, until: ctx.until });
   let rows = summarizeMetaActions(insight, only);
   if (only.length === 0) rows = rows.slice(0, limit);
   const names = await customNamesOf(ctx, rows.map((r) => r.actionType));
@@ -1616,7 +1654,7 @@ async function resolveMetaActions(cfg: Record<string, unknown>, ctx: ResolveCont
   let prevCounts: Map<string, number> | null = null;
   if (ctx.compare) {
     try {
-      const { data: prev } = await getAccountInsightsCachedWithMeta(ctx.token, accountId, { since: ctx.compare.since, until: ctx.compare.until });
+      const { data: prev } = await metaAccountInsight(ctx, accountId, { since: ctx.compare.since, until: ctx.compare.until });
       prevCounts = new Map(summarizeMetaActions(prev, rows.map((r) => r.actionType)).map((r) => [r.actionType, r.count]));
     } catch { /* comparison optional */ }
   }
@@ -1653,7 +1691,7 @@ export async function listDashboardMetaActions(
 ): Promise<{ accountDefault: string; accountDefaultLabel: string; actions: Array<{ actionType: string; label: string; count: number }> }> {
   const ctx = await buildResolveContext(dashboard, since, until, null);
   if (!ctx.binding.metaAccountId) throw issue("Aucun compte Meta lié à ce dashboard");
-  const { data: insight } = await getAccountInsightsCachedWithMeta(ctx.token, ctx.binding.metaAccountId, { since, until });
+  const { data: insight } = await metaAccountInsight(ctx, ctx.binding.metaAccountId, { since, until });
   const rows = summarizeMetaActions(insight);
   const names = await customNamesOf(ctx, [ctx.conversionEvent, ...rows.map((r) => r.actionType)]);
   return {
@@ -1689,7 +1727,7 @@ export async function listDashboardConversionCatalog(dashboard: ResolvableDashbo
   };
   const meta = async () => {
     if (!ctx.binding.metaAccountId) return [];
-    const { data: insight } = await getAccountInsightsCachedWithMeta(ctx.token, ctx.binding.metaAccountId, range);
+    const { data: insight } = await metaAccountInsight(ctx, ctx.binding.metaAccountId, range);
     const rows = summarizeMetaActions(insight);
     const names = await customNamesOf(ctx, rows.map((r) => r.actionType));
     return rows.map((r) => ({ actionType: r.actionType, label: metaActionLabel(r.actionType, names) }));
