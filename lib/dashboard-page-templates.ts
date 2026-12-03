@@ -55,6 +55,17 @@ export function mainMetric(defs: DashboardDefinitions): MetricDef | null {
   return named(/^(total )?(web )?(purchases?|achats?)$/i) ?? named(/^(total )?leads?$/i) ?? named(/purchase|achat/i) ?? named(/lead/i) ?? counts[0] ?? null;
 }
 
+/**
+ * Titles in French for names that come in English from the definitions. A segment named after a
+ * platform level (« Campaign », « Ad Group », « Platform ») is a grouping of that level, not the
+ * level itself (« Par campagne » lists the real campaigns): its title says so.
+ */
+const FR_SEGMENT: Record<string, string> = {
+  campaign: "campagne (regroupée)", "ad group": "groupe d'annonces (regroupé)", platform: "plateforme (regroupée)", creative: "créa",
+};
+export const segmentTitle = (name: string): string => `Par ${FR_SEGMENT[name.trim().toLowerCase()] ?? name.toLowerCase()}`;
+export const metricTitle = (name: string): string => (name.trim().toLowerCase() === "clicks" ? "Clics" : name);
+
 const ratioOf = (defs: DashboardDefinitions, numerator: string, denominator: string): RatioDef | null =>
   defs.ratios.find((r) => r.numerator === numerator && r.denominator === denominator) ?? null;
 
@@ -70,8 +81,8 @@ function weeklyPage(defs: DashboardDefinitions): PageTemplate {
     config: { markdown: `**Suivi hebdomadaire.** ${main ? `« ${main.name} » et ses ratios viennent des définitions de ce dashboard. ` : ""}Les courbes couvrent les 8 dernières semaines (lundi → dimanche) jusqu'à la fin de la période choisie.` },
   }];
   const kpis = [main, cost, rate, value, roas].filter((x): x is MetricDef | RatioDef => !!x).slice(0, 6);
-  for (const k of evenRows(kpis.map((x): PageTemplateWidget => ({ type: "custom_kpi", title: x.name, width: "third", config: { metric: x.id } })))) widgets.push(k);
-  const curve = (id: string, name: string): PageTemplateWidget => ({ type: "custom_timeseries", title: `${name} — 8 dernières semaines`, width: "third", config: { metric: id, weeks: 8 } });
+  for (const k of evenRows(kpis.map((x): PageTemplateWidget => ({ type: "custom_kpi", title: metricTitle(x.name), width: "third", config: { metric: x.id } })))) widgets.push(k);
+  const curve = (id: string, name: string): PageTemplateWidget => ({ type: "custom_timeseries", title: `${metricTitle(name)} — 8 dernières semaines`, width: "third", config: { metric: id, weeks: 8 } });
   widgets.push(curve("cost", "Dépenses"));
   if (main) widgets.push(curve(main.id, main.name));
   if (cost) widgets.push(curve(cost.id, cost.name)); else if (roas) widgets.push(curve(roas.id, roas.name)); else widgets.push(curve("clicks", "Clics"));
@@ -79,7 +90,7 @@ function weeklyPage(defs: DashboardDefinitions): PageTemplate {
   const usable = defs.segments.filter((s) => s.rules.length > 0 && !s.rules.every((r) => r.when.some((c) => c.field === "ad")));
   const first = (re: RegExp) => usable.find((s) => re.test(s.name));
   const ordered = [first(/^platform|plateforme/i), first(/brand|marque/i), ...usable].filter((s, i, a): s is NonNullable<typeof s> => !!s && a.indexOf(s) === i);
-  for (const s of ordered.slice(0, 4)) widgets.push({ type: "segment_table", title: `Par ${s.name.toLowerCase()}`, width: "full", config: { segment: s.id, ...(main ? { metric: main.id } : {}) } });
+  for (const s of ordered.slice(0, 4)) widgets.push({ type: "segment_table", title: segmentTitle(s.name), width: "full", config: { segment: s.id, ...(main ? { metric: main.id } : {}) } });
   return { name: "Suivi hebdo", widgets };
 }
 
@@ -97,8 +108,8 @@ function platformPage(platform: DefPlatform, defs: DashboardDefinitions): PageTe
   const rate = main ? ratioOf(defs, main.id, "clicks") : null;
   const value = defs.metrics.find((m) => m.unit === "money" && counted(m)) ?? null;
   const roas = value ? ratioOf(defs, value.id, "cost") : null;
-  const kpi = (id: string, title: string): PageTemplateWidget => ({ type: "custom_kpi", title, width: "third", config: { metric: id, platform } });
-  const curve = (id: string, title: string): PageTemplateWidget => ({ type: "custom_timeseries", title: `${title} — 8 dernières semaines`, width: "third", config: { metric: id, weeks: 8, platform } });
+  const kpi = (id: string, title: string): PageTemplateWidget => ({ type: "custom_kpi", title: metricTitle(title), width: "third", config: { metric: id, platform } });
+  const curve = (id: string, title: string): PageTemplateWidget => ({ type: "custom_timeseries", title: `${metricTitle(title)} — 8 dernières semaines`, width: "third", config: { metric: id, weeks: 8, platform } });
   const widgets: PageTemplateWidget[] = [
     { type: "text", title: info.name, width: "full", config: { markdown: `**${info.label} seul.** Les chiffres de cette page ne comptent que cette plateforme ; les courbes couvrent les 8 dernières semaines jusqu'à la fin de la période choisie.` } },
     kpi("cost", "Dépenses"), kpi("impressions", "Impressions"), kpi("clicks", "Clics"),
@@ -111,7 +122,7 @@ function platformPage(platform: DefPlatform, defs: DashboardDefinitions): PageTe
   widgets.push({ type: "segment_table", title: "Par campagne", width: "full", config: { segment: "by_campaign", platform, limit: 25, ...(main ? { metric: main.id } : {}) } });
   // Segments that say something on this platform: a rule for it (or for every platform) reading campaign or ad group names.
   const speaks = defs.segments.filter((s) => !/^platform|plateforme/i.test(s.name) && s.rules.some((r) => (!r.platform || r.platform === platform) && r.when.length > 0 && !r.when.some((c) => c.field === "ad")));
-  for (const s of speaks.slice(0, 3)) widgets.push({ type: "segment_table", title: `Par ${s.name.toLowerCase()}`, width: "full", config: { segment: s.id, platform, ...(main ? { metric: main.id } : {}) } });
+  for (const s of speaks.slice(0, 3)) widgets.push({ type: "segment_table", title: segmentTitle(s.name), width: "full", config: { segment: s.id, platform, ...(main ? { metric: main.id } : {}) } });
   return { name: info.name, widgets };
 }
 

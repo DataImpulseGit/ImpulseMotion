@@ -14,6 +14,7 @@ import { listDashboardConversionCatalog } from "@/lib/dashboard-widgets";
 import { createPageWithWidgets, validatePageWidgets, MAX_PAGES, MAX_WIDGETS_PER_PAGE, type PageWidgetSpec } from "@/lib/dashboard-pages";
 import { BUILTIN_RATIOS } from "@/lib/dashboard-custom";
 import type { WidgetWhere } from "@/lib/dashboard-types";
+import { segmentTitle } from "@/lib/dashboard-page-templates";
 
 interface Leaf { include: boolean; field: string | null; formula?: string | null; op: string | null; values: string[] }
 type Expr = Leaf | { and: Expr[] } | { or: Expr[] } | null;
@@ -260,8 +261,9 @@ function convert(page: Page, defs: DashboardDefinitions, bound: Record<DefPlatfo
         const custom = (c.metrics ?? []).map((m) => { try { return metricId(m); } catch { return null; } }).find((id) => !!id && defs.metrics.some((x) => x.id === id && x.unit === "number"));
         // Ad names exist on Meta only (Google rows stop at the ad group).
         if (by === "by_ad" && narrow.platform !== "meta") throw new Skip("tableau par annonce hors Meta");
-        const segName = by === "by_campaign" ? "campagne" : by === "by_platform" ? "plateforme" : by === "by_ad_group" ? "groupe d'annonces" : by === "by_ad" ? "annonce" : (defs.segments.find((s) => s.id === by)?.name ?? by).toLowerCase();
-        widgets.push({ type: "segment_table", title: titled(c.title ?? `Par ${segName}`), width: "full", config: { segment: by, ...(custom ? { metric: custom } : {}), ...common, ...(span === "month" ? { period: "month" } : daysOf(c) ? { period: daysOf(c) } : {}), ...(by === "by_campaign" || by === "by_ad_group" || by === "by_ad" ? { limit: Math.min(Math.max(c.rows ?? 25, 5), 50) } : {}) } });
+        const segName = by === "by_campaign" ? "campagne" : by === "by_platform" ? "plateforme" : by === "by_ad_group" ? "groupe d'annonces" : by === "by_ad" ? "annonce" : null;
+        const segTitle = segName ? `Par ${segName}` : segmentTitle(defs.segments.find((s) => s.id === by)?.name ?? by);
+        widgets.push({ type: "segment_table", title: titled(c.title ?? segTitle), width: "full", config: { segment: by, ...(custom ? { metric: custom } : {}), ...common, ...(span === "month" ? { period: "month" } : daysOf(c) ? { period: daysOf(c) } : {}), ...(by === "by_campaign" || by === "by_ad_group" || by === "by_ad" ? { limit: Math.min(Math.max(c.rows ?? 25, 5), 50) } : {}) } });
       } else {
         throw new Skip(`graphique « ${c.type} »`);
       }
