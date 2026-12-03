@@ -184,7 +184,11 @@ export function parseDefinitions(input: unknown): DashboardDefinitions {
       });
     }
     if (!terms.length) continue;
-    metrics.push({ id: uniqueId(m.id, name), name, unit: m.unit === "money" ? "money" : "number", terms });
+    // A metric named after a base measure (« Clicks » = Meta link clicks, in the reports) would be added on
+    // top of that measure and count it twice: the base measure stands, read as the dashboard says (metaClicks).
+    const id = uniqueId(m.id, name);
+    if ((BASE_MEASURES as readonly string[]).includes(id)) continue;
+    metrics.push({ id, name, unit: m.unit === "money" ? "money" : "number", terms });
   }
 
   const known = new Set<string>([...BASE_MEASURES, ...metrics.map((m) => m.id)]);

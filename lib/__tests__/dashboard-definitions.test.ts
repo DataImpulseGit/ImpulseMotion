@@ -37,6 +37,20 @@ describe("parseDefinitions", () => {
   });
 });
 
+describe("parseDefinitions : mesures de base", () => {
+  it("écarte une métrique qui porte le nom d'une mesure de base (elle serait comptée deux fois)", () => {
+    const d = parseDefinitions({
+      metrics: [
+        { id: "clicks", name: "Clicks", terms: [{ platform: "meta", kind: "meta_action", key: "link_click" }] },
+        { id: "leads", name: "Leads", terms: [{ platform: "meta", kind: "meta_action", key: "lead" }] },
+      ],
+      ratios: [{ id: "cr", name: "CR", numerator: "leads", denominator: "clicks", unit: "percent" }],
+    });
+    expect(d.metrics.map((m) => m.id)).toEqual(["leads"]);
+    expect(d.ratios.map((r) => r.denominator)).toEqual(["clicks"]);
+  });
+});
+
 describe("segmentValue", () => {
   const def = parseDefinitions({ segments: [zone] }).segments[0];
   it("prend la première règle qui passe, par plateforme", () => {

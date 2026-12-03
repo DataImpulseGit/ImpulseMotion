@@ -217,6 +217,23 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
     return orderedIds.map((x) => byId.get(x)).filter((w): w is ResolvedWidget => !!w);
   }, [sourceWidgets, orderedIds]);
 
+  // Outside edit mode, a budget widget with no budget entered is left out: an error there reads as a breakdown.
+  const editingNow = isStaff && editMode;
+  const shownWidgets = useMemo(
+    () => (editingNow ? widgets : widgets.filter((w) => !(w.type === "pacing" && w.error?.startsWith("Aucun budget mensuel")))),
+    [widgets, editingNow],
+  );
+  // Every spend figure of the page read, and all at zero: say it once instead of leaving a wall of zeros unexplained.
+  const noSpend = useMemo(() => {
+    if (loading || widgets.some((w) => w.pending)) return false;
+    const spends = widgets.flatMap((w) => {
+      const d = w.data as { metric?: string; value?: unknown } | undefined;
+      const isSpend = (w.type === "kpi" && d?.metric === "spend") || (w.type === "custom_kpi" && d?.metric === "cost");
+      return isSpend && !w.error && typeof d?.value === "number" ? [d.value] : [];
+    });
+    return spends.length > 0 && spends.every((v) => v === 0);
+  }, [widgets, loading]);
+
   /**
    * Single reorder path shared by drag & drop and the ↑/↓ buttons:
    * apply locally right away, persist with PUT { order }, revert on failure.
@@ -548,6 +565,15 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
         <div className="text-sm text-ui-neg bg-ui-neg/10 rounded-xl px-4 py-3">{error ?? payload?.error}</div>
       )}
 
+      {noSpend && !(isStaff && showHistory) && (
+        <div className="text-sm text-ui-fg2 bg-ui-raised rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <span><span className="text-ui-fg font-medium">Aucune dépense sur cette période.</span> Les comptes répondent normalement : ils n&apos;ont simplement rien diffusé entre ces dates.</span>
+          {!isCustom && days < 90 && (
+            <button type="button" onClick={() => setDays(90)} className="px-3 py-1.5 rounded-lg text-xs font-medium border bg-ui-card border-ui-line text-ui-fg2 hover:text-ui-fg">Voir les 90 derniers jours</button>
+          )}
+        </div>
+      )}
+
       {isStaff && showHistory ? (
         <PilotHistoryTab dashboardId={id} />
       ) : loading && !payload ? (
@@ -562,7 +588,7 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
           const grid = (
             <PilotLinksContext.Provider value={isStaff}>
             <div className="grid grid-cols-6 gap-4">
-              {widgets.map((w) => {
+              {shownWidgets.map((w) => {
                 if (!editing || !payload) {
                   // Client view: untouched (no DnD wrapper, no handle).
                   return (
