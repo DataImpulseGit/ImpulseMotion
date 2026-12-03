@@ -433,6 +433,21 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
           {isStaff && (
             <button
               type="button"
+              onClick={() => { setShowHistory((v) => !v); setEditMode(false); }}
+              aria-pressed={showHistory}
+              title="Modifications faites sur les comptes et leur impact à J+7 / J+14"
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                showHistory
+                  ? "bg-ui-accent border-ui-accent text-ui-on-accent"
+                  : "bg-ui-card border-ui-line text-ui-fg2 hover:text-ui-fg"
+              }`}
+            >
+              {showHistory ? "← Dashboard" : "Historique"}
+            </button>
+          )}
+          {isStaff && (
+            <button
+              type="button"
               onClick={() => setShowCopilot((v) => !v)}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
                 showCopilot
@@ -446,7 +461,7 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
           {isStaff && (
             <button
               type="button"
-              onClick={() => { setEditMode((v) => !v); setShowAdd(false); setEditingWidget(null); setShowSettings(false); }}
+              onClick={() => { setEditMode((v) => !v); setShowHistory(false); setShowAdd(false); setEditingWidget(null); setShowSettings(false); }}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
                 editMode
                   ? "bg-ui-accent border-ui-accent text-ui-on-accent"
@@ -465,7 +480,6 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
           activePageId={activePageId}
           editing={isStaff && editMode}
           onSelect={(pid) => { setShowHistory(false); navigate({ page: pid }); }}
-          extraTabs={isStaff ? [{ id: "history", label: "Historique & impact", active: showHistory, onSelect: () => { setShowHistory(true); setEditMode(false); } }] : []}
           onAdd={() => { setShowPageForm(true); setShowAdd(false); setEditingWidget(null); setShowSettings(false); }}
           onRename={renamePage}
           onDelete={deletePage}
