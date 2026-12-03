@@ -5,6 +5,7 @@ import { useEffect, useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useSession } from "next-auth/react"
+import { useOpenDashboardKind } from "@/lib/open-dashboard-kind"
 import {
   Settings,
   Sparkles,
@@ -158,6 +159,8 @@ const ROLE_LABELS: Record<string, string> = {
 
 export function Sidebar() {
   const pathname = usePathname()
+  // A consultant dashboard is opened on /d/[id] like a client one: it belongs to « Mes dashboards ».
+  const onConsultantDashboard = useOpenDashboardKind() === "consultant" && /^\/d\/[^/]+/.test(pathname)
   const { data: session } = useSession()
   const role = session?.role ?? "client"
   const isAdmin = role === "admin"
@@ -227,7 +230,9 @@ export function Sidebar() {
             )}
             <div className={cn("flex flex-col gap-0.5", !collapsed && folded[section.label] ? "hidden" : "")}>
               {items.map(({ href, icon: Icon, label, match }) => {
-                const active = match ? match(pathname) : pathname === href
+                const active = onConsultantDashboard && (href === "/dashboards" || href === "/d")
+                  ? href === "/dashboards"
+                  : match ? match(pathname) : pathname === href
                 return (
                   <Link
                     key={href}

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
+import { prisma } from "@/lib/prisma";
 import { ClientDashboardsList, ConsultantDashboardsList } from "@/components/dashboard/staff-lists";
 
 /**
@@ -11,10 +12,16 @@ import { ClientDashboardsList, ConsultantDashboardsList } from "@/components/das
  * The former free-HTML dashboards are no longer listed (2026-11-30): they are being
  * rebuilt as widget dashboards. Their pages and data stay in place until that is done.
  */
-export default async function DashboardsHub({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
+export default async function DashboardsHub({ searchParams }: { searchParams: Promise<{ tab?: string; from?: string }> }) {
   const session = await auth();
   if (!session?.userId) redirect("/login?callbackUrl=/dashboards");
-  const tab = (await searchParams).tab === "client" ? "client" : "consultant";
+  const params = await searchParams;
+  // « ← » clicked on a dashboard that had not finished loading: the tab is the one of that dashboard.
+  let fromKind: string | null = null;
+  if (!params.tab && params.from) {
+    fromKind = (await prisma.dashboard.findUnique({ where: { id: params.from }, select: { kind: true } }).catch(() => null))?.kind ?? null;
+  }
+  const tab = (params.tab ?? fromKind) === "client" ? "client" : "consultant";
   const tabCls = (on: boolean) =>
     `px-3 py-2 text-sm border-b-2 -mb-px transition-colors ${on ? "border-ui-accent text-ui-fg font-medium" : "border-transparent text-ui-fg2 hover:text-ui-fg"}`;
   return (

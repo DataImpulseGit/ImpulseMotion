@@ -11,6 +11,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, use } from
 import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { setOpenDashboardKind } from "@/lib/open-dashboard-kind";
 import {
   DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent,
 } from "@dnd-kit/core";
@@ -195,6 +196,12 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
   useEffect(() => { load(); }, [load]);
 
   const isConsultantKind = payload?.dashboard.kind === "consultant";
+  // The sidebar highlights « Mes dashboards » or « Dashboards client » from this.
+  const openKind = payload?.dashboard.kind ?? null;
+  useEffect(() => {
+    setOpenDashboardKind(openKind);
+    return () => setOpenDashboardKind(null);
+  }, [openKind]);
   const sourceWidgets = payload?.widgets ?? NO_WIDGETS;
   const orderedIds = useMemo(() => {
     const serverIds = sourceWidgets.map((w) => w.id);
@@ -331,7 +338,7 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-3xl font-normal leading-tight text-ui-fg flex items-center gap-3">
-            <Link href={isStaff ? `/dashboards?tab=${isConsultantKind ? "consultant" : "client"}` : "/d"} className="text-ui-muted hover:text-ui-fg2 text-xl transition-colors duration-150" title="Tous les dashboards" aria-label="Tous les dashboards">←</Link>
+            <Link href={session?.role === "client" ? "/d" : payload ? `/dashboards?tab=${isConsultantKind ? "consultant" : "client"}` : `/dashboards?from=${id}`} className="text-ui-muted hover:text-ui-fg2 text-xl transition-colors duration-150" title="Tous les dashboards" aria-label="Tous les dashboards">←</Link>
             {payload?.dashboard.name ?? "Pilotage"}
           </h1>
           <p className="text-sm text-ui-fg2 mt-2 flex items-center gap-3 flex-wrap">
