@@ -29,7 +29,7 @@ function StatusPill({ c }: { c: ClientView }) {
   if (c.status === "critical") return <Pill tone="red">Rupture</Pill>;
   if (c.status === "warning") return <Pill tone="amber">À corriger</Pill>;
   if (c.status === "ok") return <Pill tone="emerald">Sain</Pill>;
-  if (c.status === "out") return <Pill>Accès manquant</Pill>;
+  if (c.status === "out") return <Pill>Non suivi</Pill>;
   return <Pill>{c.status === "never" ? "Pas encore contrôlé" : "Rien de lisible"}</Pill>;
 }
 
