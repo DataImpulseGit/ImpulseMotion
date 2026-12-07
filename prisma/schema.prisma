@@ -1885,3 +1885,64 @@ model AdAgentRun {
   @@index([accountKey, createdAt])
   @@index([accountKey, creativeKey])
 }
+
+/// Tracking monitor (lib/tracking): what the staff sets for a client. Without a row, everything
+/// is found automatically (site = where the ads send people, GA4 = dashboard or tag seen on the site).
+model TrackingTarget {
+  /// AlertClient id (the client registry).
+  clientId      String   @id
+  /// Page the robot opens, when the automatic choice is wrong. Several addresses separated by a line break.
+  siteUrl       String?  @db.Text
+  /// GA4 property to compare with, when the automatic match is wrong.
+  ga4PropertyId String?
+  /// Not checked at night (site under construction, client on pause…).
+  muted         Boolean  @default(false)
+  note          String?  @db.Text
+  updatedBy     String?
+  updatedAt     DateTime @updatedAt
+}
+
+/// One nightly check of one client: the reading (site, pixels, ads, GA4 day series) and its verdict.
+model TrackingScan {
+  id         String   @id @default(cuid())
+  clientId   String
+  /// Day the run happened (yyyy-mm-dd, UTC). One row per client per day: a second run replaces the first.
+  day        String
+  /// ok | warning | critical | unknown
+  status     String
+  critical   Int      @default(0)
+  warning    Int      @default(0)
+  /// JSON ClientReading (lib/tracking/types.ts), series trimmed to what the page shows.
+  dataJson   String   @db.Text
+  durationMs Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  @@unique([clientId, day])
+  @@index([day])
+}
+
+/// A tracking problem followed over the nights (new → still there → resolved), so that Slack only hears about changes.
+model TrackingFinding {
+  id          String    @id @default(cuid())
+  clientId    String
+  /// Stable within a client: "meta:pixel_silent@<pixelId>", "gtm:missing@<host>", "ecart:purchases"…
+  key         String
+  kind        String
+  /// site | gtm | ga4 | meta | google | ecart
+  layer       String
+  /// critical | warning | info
+  severity    String
+  status      String    @default("open") // open | resolved
+  title       String
+  detail      String    @db.Text
+  /// Consecutive runs without seeing it; closed at 2 (one quiet night is not a fix).
+  missCount   Int       @default(0)
+  firstSeenAt DateTime  @default(now())
+  lastSeenAt  DateTime  @default(now())
+  resolvedAt  DateTime?
+  /// First delivery to Slack; null = never delivered.
+  notifiedAt  DateTime?
+
+  @@unique([clientId, key])
+  @@index([status, severity])
+}

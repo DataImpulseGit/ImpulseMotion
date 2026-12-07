@@ -20,7 +20,7 @@ import {
   MessageSquare,
   Repeat,
   SlidersHorizontal,
-  PenTool, PanelLeftClose, PanelLeftOpen, ChevronDown, AudioLines, Images,
+  PenTool, PanelLeftClose, PanelLeftOpen, ChevronDown, AudioLines, Images, Radar,
 } from "lucide-react"
 import { LogoMark } from "@/components/brand/logo-mark"
 import { cn } from "@/lib/utils"
@@ -90,6 +90,8 @@ const NAV_SECTIONS: NavSection[] = [
         label: "Pilotage",
         match: (p) => p === "/pilotage" || p.startsWith("/pilotage/"),
       },
+      // Nightly tracking check (sites, GTM, GA4, Meta pixel, Google Ads), staff only: proxy.ts keeps /tracking out of the client prefixes.
+      { href: "/tracking", icon: Radar, label: "Tracking", match: (p) => p === "/tracking" || p.startsWith("/tracking/") },
       {
         href: "/analyse",
         icon: Sparkles,

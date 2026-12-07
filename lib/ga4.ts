@@ -29,7 +29,7 @@ export function normalizeGa4PropertyId(raw: unknown): string | null {
 const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 
 /** The tools of this server take one stringified JSON argument. */
-async function ga4Tool(tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function ga4Tool(tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
   const raw = await relayDirectTool(`${GA4_SERVER}.${tool}`, { input: JSON.stringify(args) }, TIMEOUT_MS);
   const value = typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Réponse GA4 illisible");

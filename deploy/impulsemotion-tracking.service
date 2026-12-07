@@ -1,0 +1,15 @@
+# Tracking monitor on the relay host: a headless Chromium opens each client's site, then the
+# tools (GA4, Meta pixel, Google Ads) are read and compared (lib/tracking, scripts/tracking-monitor.ts).
+# Install: cp deploy/impulsemotion-tracking.{service,timer} /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now impulsemotion-tracking.timer
+# By hand:  systemctl start impulsemotion-tracking.service   ·   journalctl -u impulsemotion-tracking.service -n 200
+# Slack stays silent unless TRACKING_SLACK=1 and TRACKING_SLACK_CHANNEL are set in .env.local.
+[Unit]
+Description=ImpulseMotion — contrôle de nuit du tracking (sites, GTM, GA4, pixel Meta, Google Ads)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/ImpulseMotion
+ExecStart=/root/ImpulseMotion/node_modules/.bin/tsx --env-file=/root/ImpulseMotion/.env.local /root/ImpulseMotion/scripts/tracking-monitor.ts --minutes=90
+TimeoutStartSec=7200
+Nice=10
