@@ -53,7 +53,7 @@ async function main() {
       }
     }
     const count = (s: string) => summary.clients.filter((c) => c.status === s).length;
-    log(`terminé : ${summary.clients.length} clients — ${count("critical")} en rupture, ${count("warning")} à corriger, ${count("ok")} sains, ${count("unknown")} sans lecture${summary.skipped ? `, ${summary.skipped} non contrôlés` : ""}`);
+    log(`terminé : ${summary.clients.length} clients suivis${summary.aside ? `, ${summary.aside} à l'écart (accès manquant)` : ""} — ${count("critical")} en rupture, ${count("warning")} à corriger, ${count("ok")} sains, ${count("unknown")} sans lecture${summary.skipped ? `, ${summary.skipped} non contrôlés` : ""}`);
     if (summary.digest) log(`message Slack ${summary.sent ? "envoyé" : "NON envoyé (TRACKING_SLACK ≠ 1, pas de canal, ou essai à blanc)"} :\n${summary.digest}`);
   } finally {
     await scanner?.close();

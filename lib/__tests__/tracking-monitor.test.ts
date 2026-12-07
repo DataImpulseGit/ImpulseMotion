@@ -191,3 +191,26 @@ describe("tracking — Slack message", () => {
     expect(text).toContain("… et 5 autres.");
   });
 });
+
+describe("missingAccess", () => {
+  const site = { error: null, blocked: false, status: 200 } as never;
+  const ads = [{ platform: "google", accountId: "1", name: "x", spend: [], clicks: [] }] as never;
+  const ga4 = { propertyId: "1" } as never;
+  it("follows a client whose site, GA4 and platform are readable", async () => {
+    const { missingAccess } = await import("@/lib/tracking/access");
+    expect(missingAccess({ sites: [site], ads, ga4, errors: [] }, { siteKnown: true, ga4Identified: true })).toEqual([]);
+  });
+  it("sets aside a client without a GA4 property, or without a readable platform", async () => {
+    const { missingAccess } = await import("@/lib/tracking/access");
+    expect(missingAccess({ sites: [site], ads, ga4: null, errors: [] }, { siteKnown: true, ga4Identified: false })).toEqual(["ga4"]);
+    expect(missingAccess({ sites: [site], ads: [], ga4, errors: [] }, { siteKnown: true, ga4Identified: true })).toEqual(["platform"]);
+    expect(missingAccess({ sites: [], ads, ga4, errors: [] }, { siteKnown: false, ga4Identified: true })).toEqual(["site"]);
+  });
+  it("does not confuse a failed read or a site down tonight with a missing access", async () => {
+    const { missingAccess } = await import("@/lib/tracking/access");
+    const down = { error: "timeout", blocked: false, status: null } as never;
+    expect(missingAccess({ sites: [down], ads, ga4: null, errors: [] }, { siteKnown: true, ga4Identified: true, previous: { sites: [{}] } as never })).toEqual([]);
+    expect(missingAccess({ sites: [down], ads, ga4, errors: [] }, { siteKnown: true, ga4Identified: true })).toEqual(["site_unreadable"]);
+    expect(missingAccess({ sites: [site], ads: [], ga4, errors: [{ source: "Google Ads x", message: "503" }] }, { siteKnown: true, ga4Identified: true })).toEqual([]);
+  });
+});

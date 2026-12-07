@@ -47,7 +47,10 @@ export interface SaveResult { status: ScanStatus; opened: Finding[]; resolved: s
  * open before this run: what a digest may announce.
  */
 export async function saveScan(clientId: string, runDay: string, reading: ClientReading, findings: Finding[], durationMs: number): Promise<SaveResult> {
-  const status = statusOf(findings, reading);
+  // A client set aside (an access is missing) keeps its reading, but carries no verdict and no open finding.
+  const aside = (reading.missing?.length ?? 0) > 0;
+  if (aside) findings = [];
+  const status = aside ? "unknown" : statusOf(findings, reading);
   const dataJson = JSON.stringify(reading);
   const counts = { critical: findings.filter((f) => f.severity === "critical").length, warning: findings.filter((f) => f.severity === "warning").length };
   await prisma.trackingScan.upsert({
@@ -82,7 +85,7 @@ export async function saveScan(clientId: string, runDay: string, reading: Client
     if (prev.status !== "open" || seen.has(prev.key)) continue;
     const missCount = prev.missCount + 1;
     // Context lines (info) vanish at once; a problem needs two quiet runs.
-    const close = prev.severity === "info" || missCount >= 2;
+    const close = aside || prev.severity === "info" || missCount >= 2;
     await prisma.trackingFinding.update({ where: { id: prev.id }, data: close ? { status: "resolved", resolvedAt: now, missCount } : { missCount } });
     if (close) resolved.push(prev.title);
   }

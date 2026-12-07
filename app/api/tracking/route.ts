@@ -12,6 +12,7 @@ import { prisma } from "@/lib/prisma";
 import { requireStaff } from "@/lib/auth-helpers";
 import { clientInScope, parseAlertAccounts } from "@/lib/auto-alerts/clients";
 import { getAccountScope } from "@/lib/scope";
+import { ACCESS_HELP, ACCESS_LABEL, missingAccess, type AccessGap } from "@/lib/tracking/access";
 import { listTrackingClients } from "@/lib/tracking/targets";
 import { figuresOf, layersOf, sitesOf, type ClientView } from "@/lib/tracking/view";
 import type { ClientReading, Layer, ScanStatus, Severity } from "@/lib/tracking/types";
@@ -47,12 +48,15 @@ export async function GET() {
     const scan = scanOf.get(c.clientId);
     let reading: ClientReading | null = null;
     try { reading = scan ? (JSON.parse(scan.dataJson) as ClientReading) : null; } catch { reading = null; }
-    const mine = findings.filter((f) => f.clientId === c.clientId).sort((a, b) => (rank[a.severity] ?? 3) - (rank[b.severity] ?? 3));
+    // Readings stored before the access rule carry no list: it is worked out from what they hold.
+    const gaps = (reading ? ((reading.missing as AccessGap[] | undefined) ?? missingAccess(reading, { siteKnown: c.siteUrls.length > 0, ga4Identified: !!c.ga4 })) : []).filter((g) => g in ACCESS_LABEL);
+    const mine = (gaps.length ? [] : findings).filter((f) => f.clientId === c.clientId).sort((a, b) => (rank[a.severity] ?? 3) - (rank[b.severity] ?? 3));
     const target = targetOf.get(c.clientId);
     // The verdict follows the findings still open (a problem stays for two quiet runs), not only the last reading.
-    const status: ClientView["status"] = !scan ? "never" : mine.some((f) => f.severity === "critical") ? "critical" : mine.some((f) => f.severity === "warning") ? "warning" : (scan.status as ScanStatus) === "unknown" ? "unknown" : "ok";
+    const status: ClientView["status"] = !scan ? "never" : gaps.length ? "out" : mine.some((f) => f.severity === "critical") ? "critical" : mine.some((f) => f.severity === "warning") ? "warning" : (scan.status as ScanStatus) === "unknown" ? "unknown" : "ok";
     return {
       clientId: c.clientId, name: c.name, status,
+      missing: gaps.map((g) => ({ code: g, label: ACCESS_LABEL[g], help: ACCESS_HELP[g] })),
       runDay: scan?.day ?? null, day: reading?.day ?? null,
       layers: layersOf(reading, mine),
       findings: mine.map((f) => ({ key: f.key, kind: f.kind, layer: f.layer as Layer, severity: f.severity as Severity, title: f.title, detail: f.detail, firstSeenAt: f.firstSeenAt.toISOString() })),

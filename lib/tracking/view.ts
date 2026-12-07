@@ -16,7 +16,10 @@ export interface FigureView { label: string; yesterday: number; usual: number }
 export interface ClientView {
   clientId: string;
   name: string;
-  status: ScanStatus | "never";
+  /** « out » = set aside: an access is missing, nothing is judged. */
+  status: ScanStatus | "never" | "out";
+  /** What is missing to follow this client (label + what to do); empty when followed. */
+  missing: Array<{ code: string; label: string; help: string }>;
   /** Day of the last run (yyyy-mm-dd) and the day it judged. */
   runDay: string | null;
   day: string | null;

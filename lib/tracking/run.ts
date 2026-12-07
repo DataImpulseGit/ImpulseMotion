@@ -14,6 +14,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { postDigest } from "@/lib/auto-alerts/slack";
+import { ACCESS_LABEL, missingAccess, type AccessGap } from "@/lib/tracking/access";
 import { SITE_REGRESSION_KINDS, addDays, evaluate, sumWindow } from "@/lib/tracking/checks";
 import { composeDigest } from "@/lib/tracking/digest";
 import { mergeTags } from "@/lib/tracking/site-parse";
@@ -36,7 +37,7 @@ export interface RunOptions {
 }
 
 export interface ClientResult { clientId: string; name: string; status: ScanStatus; findings: Finding[]; opened: Finding[]; errors: ClientReading["errors"]; ms: number; reading: ClientReading }
-export interface RunSummary { day: string; clients: ClientResult[]; skipped: number; digest: string | null; sent: boolean }
+export interface RunSummary { day: string; clients: ClientResult[]; skipped: number; /** Clients set aside: an access is missing. */ aside: number; digest: string | null; sent: boolean }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 200);
 
@@ -47,7 +48,7 @@ function trimSeries(map: Record<string, DayValue[]>, max: number): Record<string
   return Object.fromEntries(entries.slice(0, max).map(([k, s]) => [k, s]));
 }
 
-async function readClient(client: TrackingClient, scanner: SiteScannerLike | null, index: Ga4Stream[], day: string): Promise<ClientReading> {
+async function readClient(client: TrackingClient, scanner: SiteScannerLike | null, index: Ga4Stream[], day: string): Promise<{ reading: ClientReading; ga4Identified: boolean }> {
   const reading: ClientReading = { day, sites: [], pixels: [], ads: [], ga4: null, errors: [] };
   if (scanner) {
     for (const url of client.siteUrls) {
@@ -91,7 +92,7 @@ async function readClient(client: TrackingClient, scanner: SiteScannerLike | nul
       reading.ga4 = ga4;
     } catch (e) { reading.errors.push({ source: `GA4 ${property.name}`, message: message(e) }); }
   }
-  return reading;
+  return { reading, ga4Identified: !!property };
 }
 
 export async function runTracking(scanner: SiteScannerLike | null, opts: RunOptions): Promise<RunSummary> {
@@ -110,12 +111,23 @@ export async function runTracking(scanner: SiteScannerLike | null, opts: RunOpti
   };
   const results: ClientResult[] = [];
   let skipped = 0;
+  let aside = 0;
   for (const client of clients) {
     if (Date.now() > opts.deadline) { skipped++; continue; }
     const t0 = Date.now();
     try {
-      const reading = await readClient(client, cached, index, day);
+      const { reading, ga4Identified } = await readClient(client, cached, index, day);
       const previous = opts.dry ? null : await previousState(client.clientId, runDay);
+      // Only clients we can read end to end are judged: the others are set aside with what is missing.
+      const missing: AccessGap[] = missingAccess(reading, { siteKnown: client.siteUrls.length > 0, ga4Identified, previous, sitesSkipped: !scanner });
+      if (missing.length) {
+        reading.missing = missing;
+        const ms = Date.now() - t0;
+        if (!opts.dry) await saveScan(client.clientId, runDay, reading, [], ms);
+        aside++;
+        log(`à l'écart ${client.name} — accès manquant : ${missing.map((m) => ACCESS_LABEL[m]).join(", ")}, ${Math.round(ms / 1000)} s`);
+        continue;
+      }
       let findings = evaluate(reading, previous);
       // A tag that « no longer fires » is read a second time before it is believed: what either visit saw counts.
       if (scanner && findings.some((f) => SITE_REGRESSION_KINDS.has(f.kind))) {
@@ -138,6 +150,7 @@ export async function runTracking(scanner: SiteScannerLike | null, opts: RunOpti
       log(`échec    ${client.name} — ${message(e)}`);
     }
   }
+  if (aside) log(`${aside} client(s) mis à l'écart : accès manquant, aucun constat ouvert`);
   if (skipped) log(`${skipped} client(s) non contrôlé(s) : temps imparti écoulé`);
 
   const appUrl = (process.env.TRACKING_APP_URL || "https://impulsemotion.ai").replace(/\/$/, "");
@@ -153,5 +166,5 @@ export async function runTracking(scanner: SiteScannerLike | null, opts: RunOpti
     } catch (e) { log(`Slack : envoi refusé — ${message(e)}`); }
   }
   if (!opts.dry) await pruneScans().catch(() => undefined);
-  return { day, clients: results, skipped, digest, sent };
+  return { day, clients: results, skipped, aside, digest, sent };
 }

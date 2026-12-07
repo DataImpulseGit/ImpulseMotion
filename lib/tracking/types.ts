@@ -124,6 +124,8 @@ export interface ClientReading {
   ga4: Ga4Series | null;
   /** Reads that failed (tool, reason): shown as is, never turned into an alert. */
   errors: Array<{ source: string; message: string }>;
+  /** Accesses missing to follow this client (lib/tracking/access.ts). Non-empty = set aside, no finding opened. */
+  missing?: string[];
 }
 
 /** What the robot saw over the last seven nights (union of the tags per site, latest containers), to tell a regression from a state that never existed. */

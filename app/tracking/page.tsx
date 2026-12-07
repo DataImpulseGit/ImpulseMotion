@@ -7,10 +7,10 @@ import { cn } from "@/lib/utils";
 import { LAYERS, LAYER_LABEL, type Layer } from "@/lib/tracking/types";
 import type { ClientView, LayerState } from "@/lib/tracking/view";
 
-type Filter = "all" | "critical" | "warning" | "ok" | "unread";
+type Filter = "all" | "critical" | "warning" | "ok" | "out";
 
 const FILTERS: Array<{ id: Filter; label: string }> = [
-  { id: "all", label: "Tous" }, { id: "critical", label: "En rupture" }, { id: "warning", label: "À corriger" }, { id: "ok", label: "Sains" }, { id: "unread", label: "Non contrôlés" },
+  { id: "all", label: "Suivis" }, { id: "critical", label: "En rupture" }, { id: "warning", label: "À corriger" }, { id: "ok", label: "Sains" }, { id: "out", label: "Accès manquants" },
 ];
 const DOT: Record<LayerState, string> = { critical: "bg-ui-neg", warning: "bg-ui-warn", ok: "bg-ui-pos", none: "bg-ui-line-strong" };
 const STATE_WORD: Record<LayerState, string> = { critical: "rupture", warning: "à corriger", ok: "en place", none: "non lu" };
@@ -20,13 +20,16 @@ const since = (iso: string) => {
   const days = Math.floor((Date.now() - Date.parse(iso)) / 86400_000);
   return days <= 0 ? "depuis cette nuit" : days === 1 ? "depuis hier" : `depuis ${days} jours`;
 };
-const inFilter = (c: ClientView, f: Filter) => f === "all" || (f === "unread" ? c.status === "never" || c.status === "unknown" || c.target.muted : c.status === f && !c.target.muted);
+/** Followed = every needed access is there and the night judged it. The rest (access missing, paused, never read) sits in the last tab. */
+const followed = (c: ClientView) => !c.target.muted && (c.status === "critical" || c.status === "warning" || c.status === "ok");
+const inFilter = (c: ClientView, f: Filter) => (f === "out" ? !followed(c) : followed(c) && (f === "all" || c.status === f));
 
 function StatusPill({ c }: { c: ClientView }) {
   if (c.target.muted) return <Pill>En pause</Pill>;
   if (c.status === "critical") return <Pill tone="red">Rupture</Pill>;
   if (c.status === "warning") return <Pill tone="amber">À corriger</Pill>;
   if (c.status === "ok") return <Pill tone="emerald">Sain</Pill>;
+  if (c.status === "out") return <Pill>Accès manquant</Pill>;
   return <Pill>{c.status === "never" ? "Pas encore contrôlé" : "Rien de lisible"}</Pill>;
 }
 
@@ -79,6 +82,24 @@ function Detail({ c, onSaved }: { c: ClientView; onSaved: () => void }) {
   const h = "text-xs font-medium text-ui-fg2 mb-2";
   return (
     <div className="px-4 pb-5 pt-1 space-y-5 border-t border-ui-line">
+      {c.missing.length > 0 && (
+        <div className="pt-4">
+          <p className={h}>Client non suivi : il manque un accès</p>
+          <ul className="space-y-2">
+            {c.missing.map((m) => (
+              <li key={m.code} className="flex gap-3">
+                <span className="mt-1.5 w-2 h-2 rounded-full shrink-0 bg-ui-line-strong" />
+                <div className="min-w-0">
+                  <p className="text-sm text-ui-fg first-letter:uppercase">{m.label}</p>
+                  <p className="text-sm text-ui-fg2 leading-relaxed">{m.help}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <p className="text-[11px] text-ui-muted mt-2">Tant qu&apos;un accès manque, aucun constat n&apos;est ouvert et aucune alerte ne part pour ce client. Ce qui a pu être lu reste affiché ci-dessous.</p>
+        </div>
+      )}
+
       {c.findings.length > 0 && (
         <div className="pt-4">
           <p className={h}>Constats ouverts</p>
@@ -97,7 +118,7 @@ function Detail({ c, onSaved }: { c: ClientView; onSaved: () => void }) {
       )}
 
       {c.sites.length > 0 && (
-        <div className={c.findings.length ? "" : "pt-4"}>
+        <div className={c.findings.length || c.missing.length ? "" : "pt-4"}>
           <p className={h}>Ce que le robot a vu sur le site</p>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -173,7 +194,7 @@ export default function TrackingPage() {
   useEffect(() => { const t = setTimeout(() => { void load(); }, 0); return () => clearTimeout(t); }, [load]);
 
   const sorted = useMemo(() => {
-    const rank: Record<string, number> = { critical: 0, warning: 1, ok: 2, unknown: 3, never: 4 };
+    const rank: Record<string, number> = { critical: 0, warning: 1, ok: 2, out: 3, unknown: 4, never: 5 };
     return [...(clients ?? [])].sort((a, b) => (a.target.muted ? 9 : rank[a.status]) - (b.target.muted ? 9 : rank[b.status]) || a.name.localeCompare(b.name, "fr"));
   }, [clients]);
   const shown = sorted.filter((c) => inFilter(c, filter) && (!query.trim() || c.name.toLowerCase().includes(query.trim().toLowerCase())));
@@ -183,7 +204,7 @@ export default function TrackingPage() {
     <div className="p-4 sm:p-6 max-w-6xl mx-auto space-y-6">
       <PageHeader
         title="Tracking"
-        subtitle="Chaque nuit, un robot ouvre le site de chaque client, vérifie que GTM, GA4, le pixel Meta et Google Ads se déclenchent, puis compare ce que les outils ont reçu entre eux."
+        subtitle="Chaque nuit, un robot ouvre le site des clients dont nous lisons tout (site, GA4, plateformes), vérifie que GTM, GA4, le pixel Meta et Google Ads se déclenchent, puis compare ce que les outils ont reçu entre eux."
       />
 
       {error && <Card padded className="text-sm text-ui-neg">{error}</Card>}
@@ -226,7 +247,7 @@ export default function TrackingPage() {
                   <button onClick={() => setOpen(isOpen ? null : c.clientId)} aria-expanded={isOpen} className="w-full flex flex-wrap sm:flex-nowrap items-center gap-3 px-4 py-3 text-left hover:bg-ui-raised/50">
                     <span className="flex-1 min-w-0">
                       <span className="block text-sm text-ui-fg truncate">{c.name}</span>
-                      <span className="block text-xs text-ui-muted truncate">{top ? top.title : c.sites.map((s) => s.host).join(", ") || (c.status === "never" ? "en attente du premier passage" : "aucun site connu")}</span>
+                      <span className="block text-xs text-ui-muted truncate">{c.missing.length ? `Manque : ${c.missing.map((m) => m.label).join(", ")}` : top ? top.title : c.sites.map((s) => s.host).join(", ") || (c.status === "never" ? "en attente du premier passage" : "aucun site connu")}</span>
                     </span>
                     {LAYERS.map((l: Layer) => (
                       <span key={l} className="w-16 hidden sm:flex justify-center" title={`${LAYER_LABEL[l]} : ${STATE_WORD[c.layers[l]]}`}>
@@ -243,7 +264,7 @@ export default function TrackingPage() {
           </Card>
 
           <p className="text-xs text-ui-muted leading-relaxed">
-            Point rouge : rupture nette depuis hier ou depuis le dernier contrôle (tag qui ne part plus, outil qui ne reçoit plus, deux outils qui s&apos;accordaient et ne s&apos;accordent plus). Point orange : défaut installé, à corriger sans urgence. Point vert : lu et en place. Point gris : pas lu pour ce client (pas de propriété GA4 trouvée, pas de compte sur la plateforme, site qui bloque le robot). Un constat disparaît après deux nuits sans réapparaître.
+            Point rouge : rupture nette depuis hier ou depuis le dernier contrôle (tag qui ne part plus, outil qui ne reçoit plus, deux outils qui s&apos;accordaient et ne s&apos;accordent plus). Point orange : défaut installé, à corriger sans urgence. Point vert : lu et en place. Point gris : pas lu pour ce client (pas de compte sur la plateforme, par exemple). Un client n&apos;est suivi que si son site, une propriété GA4 et au moins une plateforme publicitaire sont lisibles ; les autres sont dans « Accès manquants », avec ce qu&apos;il faut obtenir. Un constat disparaît après deux nuits sans réapparaître.
           </p>
         </>
       )}
