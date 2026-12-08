@@ -7,6 +7,7 @@ import { aclVersion } from "@/lib/acl-version";
 import { effectiveRole } from "@/lib/roles";
 import { hasRoutinesAccess } from "@/lib/routines/access-rule";
 import { clientIp, recordFailure, recordSuccess, signInLocked } from "@/lib/login-throttle";
+import { recordSignIn, requestIp } from "@/lib/login-history";
 
 /** How long a session token may keep its cached role before the database has
  *  the final word again. Bounds how long a revoked admin keeps their powers,
@@ -104,6 +105,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         token.roleCheckedAt = Date.now();
         token.issuedAt = Date.now();
         token.acl = (await readAccess(user.id as string).catch(() => null))?.acl;
+        // The address of this sign-in is kept and compared with the usual ones (lib/login-history.ts).
+        await recordSignIn(user.id as string, await requestIp(), account?.provider ?? "credentials");
         return token;
       }
       if (!token.userId) return token;

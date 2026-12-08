@@ -1946,3 +1946,18 @@ model TrackingFinding {
   @@unique([clientId, key])
   @@index([status, severity])
 }
+
+/// One row per successful sign-in (lib/login-history.ts): the address it came from, and
+/// whether the account had never been seen from it before.
+model LoginEvent {
+  id        String   @id @default(cuid())
+  userId    String
+  ip        String?
+  /// credentials | google
+  provider  String
+  /// The account already had sign-ins, none of them from this address.
+  unusual   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
