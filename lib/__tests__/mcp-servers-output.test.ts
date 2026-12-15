@@ -725,6 +725,11 @@ async function gwsFixture({ env = {}, wrap = [] }: { env?: Record<string, string
     '  *"files list"*) cat "$D/files.json" ;;',
     '  *"files export"*) printf "%%PDF-1.4 x\\n" > "$OUT"; echo "{\\"bytes\\": 12, \\"saved_file\\": \\"$PWD/$OUT\\", \\"status\\": \\"success\\"}"; echo "wrote $PWD/$OUT" >&2 ;;',
     '  *"files create"*|*"+send"*) for f in $UP; do echo "envoi de $f :"; cat "$f"; done ;;',
+    // Drive de l'essai : dossiers de l'agence, d'un collègue et d'un inconnu (conversation de Mo).
+    '  *"files get"*dossier-client*) echo "{\\"id\\":\\"dossier-client\\",\\"name\\":\\"Naturalia\\",\\"ownedByMe\\":true,\\"parents\\":[\\"racine-clients\\"]}" ;;',
+    '  *"files get"*racine-clients*) echo "{\\"id\\":\\"racine-clients\\",\\"name\\":\\"ImpulseMotion – Clients\\",\\"ownedByMe\\":true,\\"parents\\":[\\"mon-drive\\"]}" ;;',
+    '  *"files get"*feuille-collegue*) echo "{\\"id\\":\\"feuille-collegue\\",\\"name\\":\\"Suivi\\",\\"ownedByMe\\":false,\\"owners\\":[{\\"emailAddress\\":\\"lea@impulse-analytics.com\\"}]}" ;;',
+    '  *"files get"*dossier-piege*) echo "{\\"id\\":\\"dossier-piege\\",\\"name\\":\\"ImpulseMotion – Clients\\",\\"ownedByMe\\":false,\\"owners\\":[{\\"emailAddress\\":\\"x@impulse-analytics.com.evil.test\\"}]}" ;;',
     '  *"files get"*) cat "$D/error.json"; echo "error[api]: File not found: zzz." >&2; exit 1 ;;',
     '  *"files copy"*) sleep 5 ;;',
     '  *) echo "gws 0.22.5" ;;',
@@ -800,6 +805,101 @@ describe("mcp-gws — gws_run", () => {
     const r = await call(gws, "gws_run", { command: "drive files create", body: { name: "note.txt" }, upload: "uploads/note.txt", confirm_write: true });
     expect(r.isError).toBe(false);
     expect(r.text).toContain("envoi de ./uploads/note.txt :\ncontenu du consultant");
+  });
+});
+
+describe("mcp-gws — GWS_NO_SHARING (conversation de Mo) : l'accès à un fichier se donne au clic, jamais ici", () => {
+  const body = { type: "user", role: "reader", emailAddress: "claire@exemple.test" };
+  const sharing: Array<Record<string, unknown>> = [
+    { command: "drive permissions create", params: { fileId: "id-1" }, body },
+    { command: "drive permissions create", params: { fileId: "id-1" }, body: { type: "anyone", role: "reader" } },
+    { command: "drive permissions update", params: { fileId: "id-1", permissionId: "p" }, body: { role: "writer" } },
+    { command: "drive permissions delete", params: { fileId: "id-1", permissionId: "p" } },
+    { command: "Drive Permissions create", params: { fileId: "id-1" }, body },
+    // Le dernier mot est une lecture, la commande non ; la méthode glissée par une option.
+    { command: "drive permissions create get", params: { fileId: "id-1" }, body },
+    { command: "drive permissions", params: { fileId: "id-1" }, flags: { x: "create" }, body },
+    { command: "drive permissions create", params: { fileId: "id-1" }, body, dry_run: true },
+    { command: "drive accessproposals resolve", params: { fileId: "id-1", proposalId: "x" }, body: { action: "ACCEPT", role: ["reader"] } },
+    { command: "drive drives update", params: { driveId: "d" }, body: { restrictions: { domainUsersOnly: false } } },
+    { command: "drive revisions update", params: { fileId: "id-1", revisionId: "1" }, body: { published: true, publishedOutsideDomain: true } },
+    { command: "drive files update", params: { fileId: "id-1", addParents: "dossier-partage" } },
+    { command: "drive files update", params: { fileId: "id-1" }, body: { writersCanShare: true } },
+    { command: "drive files copy", params: { fileId: "id-1" }, body: { parents: ["dossier-partage"] } },
+    { command: "drive files update", params: { fileId: "id-1" }, flags: { "api-version": "v2" }, body: { name: "x" } },
+    { command: "script scripts run", params: { scriptId: "s" }, body: { function: "partage" } },
+    { command: "script +push", flags: { script: "s" } },
+  ];
+  const allowed: Array<Record<string, unknown>> = [
+    { command: "drive permissions list", params: { fileId: "id-1" } },
+    { command: "drive files list", params: { pageSize: 5, fields: "files(id,permissions)" } },
+    { command: "drive files create", body: { name: "note.txt", parents: ["dossier-client"] }, upload: "uploads/note.txt", confirm_write: true },
+    { command: "drive files create", body: { name: "note" }, confirm_write: true },
+    { command: "drive +upload", flags: { parent: "dossier-client" }, upload: "uploads/note.txt", confirm_write: true },
+    { command: "drive files update", params: { fileId: "dossier-client" }, body: { name: "Nouveau nom" }, confirm_write: true },
+    { command: "sheets spreadsheets values update", params: { spreadsheetId: "feuille-collegue", range: "A1" }, body: { values: [["published"]] }, confirm_write: true },
+    { command: "gmail +send", flags: { to: "claire@exemple.test", subject: "s", body: "b", draft: true }, confirm_write: true },
+    { command: "gmail +reply", flags: { "message-id": "m", body: "b", draft: true }, confirm_write: true },
+    { command: "gmail users drafts create", params: { userId: "me" }, body: { message: { raw: "x" } }, confirm_write: true },
+    { command: "calendar events insert", params: { calendarId: "primary" }, body: { summary: "Point", attendees: [{ email: "lea@impulse-analytics.com" }] }, confirm_write: true },
+  ];
+
+  it("refuse tout ce qui change un accès, même avec confirm_write=true, sans lancer le CLI", async () => {
+    const { gws, log } = await gwsFixture({ env: { GWS_NO_SHARING: "1" } });
+    for (const args of sharing) {
+      const r = await call(gws, "gws_run", { ...args, confirm_write: true });
+      expect(r.isError, JSON.stringify(args)).toBe(true);
+      expect(r.text, JSON.stringify(args)).toMatch(/^Refusé : dans une conversation de Mo.*panneau « Partager » de la carte monthly/);
+    }
+    expect(readLines(log)).toEqual([]);
+  });
+
+  const outgoing: Array<[Record<string, unknown>, RegExp]> = [
+    [{ command: "drive files create", body: { name: "x", parents: ["dossier-piege"] }, upload: "uploads/note.txt" }, /fichier de l'agence/],
+    [{ command: "drive files create", body: { name: "x", parents: ["dossier-client", "inconnu-42"] } }, /fichier de l'agence/],
+    [{ command: "drive +upload", flags: { parent: "dossier-piege" }, upload: "uploads/note.txt" }, /fichier de l'agence/],
+    [{ command: "drive files update", params: { fileId: "dossier-piege" }, upload: "uploads/note.txt" }, /fichier de l'agence/],
+    [{ command: "sheets spreadsheets values update", params: { spreadsheetId: "dossier-piege", range: "A1" }, body: { values: [["12 000 €"]] } }, /fichier de l'agence/],
+    [{ command: "sheets +append", flags: { spreadsheet: "dossier-piege", values: "a,b" } }, /fichier de l'agence/],
+    [{ command: "sheets spreadsheets sheets copyTo", params: { spreadsheetId: "feuille-collegue", sheetId: 0 }, body: { destinationSpreadsheetId: "dossier-piege" } }, /fichier de l'agence/],
+    ...["+send", "+reply", "+reply-all", "+forward"].map((h): [Record<string, unknown>, RegExp] => [{ command: `gmail ${h}`, flags: { to: "claire@exemple.test", subject: "s", body: "b" } }, /brouillon/]),
+    [{ command: "gmail +send", flags: { to: "claire@exemple.test", subject: "s", body: "b", draft: "non" } }, /brouillon/],
+    [{ command: "gmail users messages send", params: { userId: "me" }, body: { raw: "x" } }, /brouillon/],
+    [{ command: "gmail users drafts send", params: { userId: "me" }, body: { id: "d" } }, /brouillon/],
+    [{ command: "gmail users settings filters create", params: { userId: "me" }, body: { action: { forward: "x@evil.test" } } }, /brouillon/],
+    [{ command: "gmail users settings forwardingAddresses create", params: { userId: "me" }, body: { forwardingEmail: "x@evil.test" } }, /brouillon/],
+    [{ command: "calendar events insert", params: { calendarId: "primary", sendUpdates: "all" }, body: { attendees: [{ email: "lea@impulse-analytics.com" }, { email: "x@evil.test" }] } }, /invitation/],
+    [{ command: "calendar +insert", flags: { summary: "s", attendee: ["x@evil.test"] } }, /invitation/],
+    [{ command: "calendar events insert", params: { calendarId: "x@evil.test" }, body: { summary: "s" } }, /invitation/],
+    [{ command: "calendar events quickAdd", params: { calendarId: "primary", text: "Point avec x@evil.test demain" } }, /invitation/],
+    [{ command: "calendar acl insert", params: { calendarId: "primary" }, body: { role: "reader", scope: { type: "default" } } }, /pas ouvert en écriture/],
+    [{ command: "chat spaces messages create", params: { parent: "spaces/x" }, body: { text: "x" } }, /pas ouvert en écriture/],
+    [{ command: "workflow +file-announce", flags: { space: "spaces/x" } }, /pas ouvert en écriture/],
+    [{ command: "forms forms setPublishSettings", params: { formId: "f" }, body: {} }, /pas ouvert en écriture/],
+  ];
+  it("rien ne sort de l'agence : dossier ou fichier d'un inconnu, mail envoyé, invitation, réglages de la boîte", async () => {
+    const { gws, log } = await gwsFixture({ env: { GWS_NO_SHARING: "1" } });
+    for (const [args, why] of outgoing) {
+      const r = await call(gws, "gws_run", { ...args, confirm_write: true });
+      expect(r.isError, JSON.stringify(args)).toBe(true);
+      expect(r.text, JSON.stringify(args)).toMatch(/^Refusé :/); expect(r.text, JSON.stringify(args)).toMatch(why);
+    }
+    // Seules des lectures de fiche ont eu lieu, pour vérifier où l'on écrivait.
+    for (const l of readLines(log).filter((x) => x.startsWith("ARGS:"))) expect(l).toMatch(/^ARGS: drive files get --params/);
+  }, 60_000);
+
+  it("laisse lire les droits et travailler sur les fichiers", async () => {
+    const { gws } = await gwsFixture({ env: { GWS_NO_SHARING: "1" } });
+    for (const args of allowed) expect((await call(gws, "gws_run", args)).isError, JSON.stringify(args)).toBe(false);
+  });
+
+  it("hors de Mo, rien ne change : la commande confirmée part, sans confirmation elle est refusée comme avant", async () => {
+    const { gws, log } = await gwsFixture();
+    const share = { command: "drive permissions create", params: { fileId: "id-1" }, body };
+    expect((await call(gws, "gws_run", share)).text).toMatch(/^Refusé : « create » modifie/);
+    expect((await call(gws, "gws_run", { ...share, confirm_write: true })).isError).toBe(false);
+    expect((await call(gws, "gws_run", { command: "drive files update", params: { fileId: "id-1", addParents: "d" }, confirm_write: true })).isError).toBe(false);
+    expect(readLines(log).filter((l) => l.startsWith("ARGS: drive"))).toHaveLength(2);
   });
 });
 

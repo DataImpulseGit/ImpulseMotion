@@ -7,50 +7,77 @@
  * the left (« Aujourd'hui », client pages, free pages), the journal of the day
  * on the right, ⌘K for clients / actions / pages. Hold SPACE (or the orb) to
  * talk; release to send. The moment a message leaves, a ghost card marks where
- * the answer will land (inside the client's frame); Mo answers out loud and
- * its cards replace the ghost. /mo opens « Aujourd'hui », /mo?b= a page. The
+ * the answer will land (inside the client's frame); its cards replace the
+ * ghost. Mo writes every answer and says it only when nothing could be shown
+ * (components/mo/use-speak-policy.ts). « Conversation » keeps the microphone
+ * open from one sentence to the next (components/mo/use-conversation.ts); a
+ * sentence said while Mo works waits its turn. /mo opens « Aujourd'hui », /mo?b= a page. The
  * « Mo » intro plays once (localStorage).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Briefcase, ChevronDown, ChevronUp, Columns3, FileOutput, Frame as FrameIcon, LayoutGrid, Maximize2, PanelLeft, PanelRight, Rows3, Search, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowLeft, Briefcase, ChevronDown, ChevronUp, Columns3, Expand, FileOutput, Frame as FrameIcon, LayoutGrid, Maximize2, Minimize, Rows3, Scan, Search, Volume2, VolumeX, X } from "lucide-react";
 import { Board, type BoardHandle } from "@/components/mo/board";
 import { MoCardView, MoGhostCard, MoUploadCard, type CardBusy, type Ghost, type PublishEdits, type Upload, type WholeCardAction } from "@/components/mo/card";
 import { MoFrameView, MoGhostFrame } from "@/components/mo/frame";
+import { EdgeHandle } from "@/components/mo/edge-handle";
+import { useBoardSpace } from "@/components/mo/use-board-space";
+import { useHands } from "@/components/mo/hands/use-hands";
+import { HandsLayer } from "@/components/mo/hands/layer";
+import { HandsPanel } from "@/components/mo/hands/panel";
 import { PagesRail } from "@/components/mo/pages-rail";
 import { JournalRail } from "@/components/mo/journal-rail";
 import { MoPalette, type PaletteMode } from "@/components/mo/mo-palette";
 import type { ClientRow } from "@/components/client-palette";
-import { frameChildren, frameForMovedCard, frames as framesOf, isFrame, layoutWithFrames, moveFrameChildren, type MoFrame } from "@/lib/mo/frames";
+import { frameChildren, frames as framesOf, isFrame, layoutWithFrames, type MoFrame } from "@/lib/mo/frames";
 import { pageTitle, type MoPages } from "@/lib/mo/pages";
+import { patched } from "@/lib/mo/board-api";
 import { localDay, type JournalEntry } from "@/lib/mo/journal";
 import type { CreativeAction } from "@/components/mo/card-actions";
 import { Composer, type ComposerAsk, type ComposerHandle } from "@/components/mo/composer";
+import { hqConfirmTarget } from "@/lib/mo/hq-draft";
 import { warmMoBoard } from "@/components/mo/warm";
+import { createBoardWatch, LIVE_POLL_MS, oneAtATime } from "@/lib/mo/live-cards";
 import { WaveCanvas, type WaveMood } from "@/components/mo/wave-canvas";
 import { useVoice } from "@/components/mo/use-voice";
+import { useEarlyStart } from "@/components/mo/use-early-start";
+import { useConversation } from "@/components/mo/use-conversation";
+import { useSpeakPolicy } from "@/components/mo/use-speak-policy";
+import { judgeTurnEnd } from "@/lib/mo/turn-end";
+import { dropPhrase, enqueuePhrase, isCorrection, isMumble, leftBehind, parseVoiceOrder, pickChip, QUEUE_MAX, type QueuedPhrase } from "@/lib/mo/conversation";
+import type { MoVia } from "@/lib/mo/consent";
+import { nextEscape } from "@/lib/mo/escape";
+import { boardKey, isTypingIn } from "@/lib/mo/shortcuts";
 import { CARD_SIZES, COL_GAP, type MoBoardData, type MoCard, type MoCardPatch, type MoCardSpec } from "@/lib/mo/model";
 import { applySheetEdit, type SheetEdit } from "@/lib/mo/sheet";
-import { applyMonthlyEdit } from "@/lib/mo/monthly";
-import type { MonthlyOp } from "@/components/mo/monthly-card";
+import { useMonthly } from "@/components/mo/use-monthly";
+import { useCreatives } from "@/components/mo/use-creatives";
+import { MoClients } from "@/components/mo/variations-body";
+import { shownItems } from "@/lib/mo/library";
+import { isVariationsCard } from "@/lib/mo/variations";
 import { MAX_UPLOAD_BYTES, cardClientOf, fileKindOf, isSheetCard, type SheetCard } from "@/lib/mo/act";
-import { GRID, SNAP_SCREEN_PX, arrangeCards, linkAnchors, linkPath, rectOf, resizeRect, snapMove, topZ, type ArrangeLayout, type Guide, type HandleDir, type Rect } from "@/lib/mo/geometry";
-
-const sameGuides = (a: Guide[], b: Guide[]) => a.length === b.length && a.every((g, i) => g.axis === b[i].axis && g.pos === b[i].pos && g.from === b[i].from && g.to === b[i].to);
+import { linkAnchors, linkPath, rectOf, topZ, type ArrangeLayout, type Rect } from "@/lib/mo/geometry";
+import { myChrome } from "@/lib/mo/my-chrome";
+import { LastSentence } from "@/lib/mo/pilot";
 import { PERIOD_OPTIONS, completeQuickAsk, ghostTitle, orderClientCandidates, parseFactoryIntent, parseFollowUpIntent, parseFollowUpQuick, parseNavIntent, parseQuickIntent, targetIndexes, withClientAliases, type IntentClient, type QuickAsk, type QuickFollowUp, type QuickResult } from "@/lib/mo/intents";
 import { cardRemovedTooSoon, misunderstoodBy } from "@/lib/mo/measure";
-import { nextSentences, sayProgress } from "@/lib/mo/voice";
+import { VOICE_MODES, asksAloud, asksToRepeat, boardChange, type VoiceMode } from "@/lib/mo/voice";
 import { actStatusLabel, moStatusLabel } from "@/lib/mo/status";
 import { readLastPage, readView, saveLastPage, saveView, startPageId } from "@/lib/mo/last-page";
-import { AI_JOB_STARTED_EVENT, followJob, stopJob, type JobEvent } from "@/lib/ai-job-client";
+import { AI_JOB_STARTED_EVENT, followJob, stopJob, type JobEvent, type JobOutcome } from "@/lib/ai-job-client";
 import { INITIAL_ACTIVITY, reduceActivity, type ActivityState } from "@/lib/ai-activity";
 
 interface Run { jobId: string; startedAt: number; activity: ActivityState }
 /** The last turn measured (spec §6): its MoTurn id, what was said, when, the cards it produced — to detect a reformulation, a 👎, a card removed at once. */
 interface LastTurn { id: string | null; text: string; at: number; cardIds: string[]; path: "nav" | "quick" | "act" | "model" | "ask"; firstCardSent: boolean }
-interface QuickResponse { say: string; cardIds: string[]; cards?: MoCard[]; messages?: MoBoardData["messages"]; turnId?: string | null; needs?: "client" | "brands" | "card"; question?: string; options?: string[]; error?: string }
+interface QuickResponse { say: string; cardIds: string[]; cards?: MoCard[]; messages?: MoBoardData["messages"]; turnId?: string | null; needs?: "client" | "brands" | "card"; question?: string; options?: string[]; error?: string; failed?: boolean }
+/** How a sentence reached Mo: a chip is a click; `waitedMs` = it waited for the end of the turn before. */
+interface SendOptions { fromChip?: boolean; via?: MoVia; waitedMs?: number; /** When it was said, for a sentence that waited. */ saidAt?: number; /** « Réessayer »: a click, not the sentence said again. */ again?: boolean; /** Saying it already made Mo quiet: a « stop » has then done its work. */ silencedMo?: boolean }
+const WHICH_TO_CLOSE = "Laquelle je ferme ?";
+/** Cards taken off the board, until « Annuler » is over. */
+interface Removed { cards: MoCard[]; freed: Array<{ id: string; frame: string }>; timer: number }
 /** An action of the board running (POST /api/mo/[id]/act): which card, which button, since when. */
 interface Acting { cardId: string | null; key: CardBusy; action: string; startedAt: number }
 interface ActResponse { say?: string; cardIds?: string[]; card?: MoCard; open?: string; needs?: { adset: Array<{ adsetId: string; adset: string; campaign: string; spend_30d: number; status: string | null }> }; turnId?: string; error?: string }
@@ -59,16 +86,10 @@ const readDataUrl = (f: File) => new Promise<string>((res, rej) => { const r = n
 
 /** The « Mo » wordmark plays on the first visit only. */
 const INTRO_KEY = "mo:intro-seen";
-/** The rails stay as the person left them. */
-const RAIL_LEFT_KEY = "mo:rail-left";
-const RAIL_RIGHT_KEY = "mo:rail-right";
-const railPref = (key: string, fallback: boolean) => { try { const v = localStorage.getItem(key); return v === null ? fallback : v === "1"; } catch { return fallback; } };
 const rectOfCard = (c: MoCard) => ({ x: c.x, y: c.y, w: c.w, h: c.h ?? CARD_SIZES[c.type].h });
 /** Chips offered when Mo asks for the client (the rest behind « autre… »). */
 const MAX_CHIPS = 6;
 
-/** Said when the answer takes more than a moment to start (one of them, at random). */
-const ACKS = ["Je regarde.", "Un instant.", "Je m'en occupe."];
 const SUGGESTIONS = [
   "Hello Mo, montre-moi les créas Meta de Naturalia postées vendredi avec CPA, CPL et leads.",
   "Compare ça avec les créas de la semaine d'avant.",
@@ -80,18 +101,20 @@ export function MoPage() {
   const params = useSearchParams();
   const wanted = params.get("b");
   const boardRef = useRef<BoardHandle>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const kRef = useRef(1);
   /** The page the camera belongs to (set once the page's view is placed): only then is it remembered for that page. */
   const viewOwner = useRef<string | null>(null);
   const [board, setBoard] = useState<MoBoardData | null>(null);
   const [pages, setPages] = useState<MoPages | null>(null);
-  const [run, setRun] = useState<Run | null>(null);
+  const [run, setRunState] = useState<Run | null>(null);
+  /** The same, read at once: a sentence can arrive between two renders. */
+  const runRef = useRef<Run | null>(null);
+  const setRun = useCallback((next: Run | null | ((r: Run | null) => Run | null)) => { runRef.current = typeof next === "function" ? next(runRef.current) : next; setRunState(runRef.current); }, []);
   const [error, setError] = useState<string | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [lastSaid, setLastSaid] = useState<{ you: string; mo: string | null } | null>(null);
   const [intro, setIntro] = useState(false);
-  const [railLeft, setRailLeft] = useState(true);
-  const [railRight, setRailRight] = useState(true);
   const [palette, setPalette] = useState<{ open: boolean; mode: PaletteMode }>({ open: false, mode: "all" });
   /** The menu of a frame (right-click / ⋯): screen point and frame id. */
   const [menu, setMenu] = useState<{ frameId: string; x: number; y: number } | null>(null);
@@ -107,25 +130,35 @@ export function MoPage() {
   /** Chips of an action in progress (which ad set, which visual, which client for a dropped file). */
   const [choice, setChoice] = useState<ComposerAsk | null>(null);
   /** The action of the board running now (verdict, publication, file…), shown in the composer's state line. */
-  const [acting, setActing] = useState<Acting | null>(null);
+  const [acting, setActingState] = useState<Acting | null>(null);
+  const actingRef = useRef<Acting | null>(null);
+  const setActing = useCallback((next: Acting | null) => { actingRef.current = next; setActingState(next); }, []);
+  /** Sentences said while Mo works, sent in order at the end of the turn (three at most). */
+  const [queued, setQueuedState] = useState<QueuedPhrase[]>([]);
+  const queuedRef = useRef<QueuedPhrase[]>([]);
+  const setQueued = useCallback((next: QueuedPhrase[]) => { queuedRef.current = next; setQueuedState(next); }, []);
+  const queuedId = useRef(0);
+  /** The turn is being posted and must stop as soon as its job exists. */
+  const stopWanted = useRef(false);
   /** Files dropped on the board, being sent (their local preview sits where the card will land). */
   const [uploads, setUploads] = useState<Upload[]>([]);
   /** The visual the pointer or the focus is on (« garde celle-là »). */
   const hotItem = useRef<{ cardId: string; index: number } | null>(null);
   const composerRef = useRef<ComposerHandle>(null);
-  const [muted, setMuted] = useState(false);
+  /** The only door to Mo's voice (lib/mo/voice.ts shouldSpeak). */
+  const speech = useSpeakPolicy();
+  const { tell } = speech;
+  /** The key or the orb went down while Mo was speaking: this sentence made it quiet. */
+  const silencedByTalk = useRef(false);
+  /** The cards as they were when the turn started: what changed since is what the answer shows. */
+  const cardsAtStart = useRef<MoCard[]>([]);
   const follower = useRef<AbortController | null>(null);
-  const seenTurns = useRef<number>(-1);
   const pending = useRef<Map<string, MoCardPatch>>(new Map());
   const flushTimer = useRef<number | null>(null);
-  /** Mo's voice (set once the voice hook is up; it is used by the reply handler above it). */
-  const speakRef = useRef<(text: string) => void>(() => undefined);
-  /** Mo's voice, queued: a sentence said after the one being said (the answer streams sentence by sentence). */
-  const sayRef = useRef<(text: string) => void>(() => undefined);
-  /** The sentence spoken as soon as it appeared in the stream (finishTurn then does not say it twice). */
-  const earlySaid = useRef<string | null>(null);
-  /** Sentences of the streaming « say » already handed to the voice (spoken one by one, lib/mo/voice.ts). */
-  const spokenCount = useRef(0);
+  /** Cards just taken off, for 5 s (and what they held: the cards of a frame). Read at once through the ref. */
+  const [undo, setUndoState] = useState<Removed | null>(null);
+  const undoRef = useRef<Removed | null>(null);
+  const setUndo = useCallback((u: Removed | null) => { undoRef.current = u; setUndoState(u); }, []);
   /** The last turn, for the measures (reformulation within 60 s, 👎, card removed within 30 s). */
   const lastTurn = useRef<LastTurn | null>(null);
   /** Fire-and-forget writes of the measures (never block a turn). */
@@ -137,20 +170,28 @@ export function MoPage() {
   const streamText = useRef("");
   /** Ids of the cards the person already has (new ones found by the live refresh get the spotlight). */
   const knownIds = useRef<Set<string>>(new Set());
-  const ackTimer = useRef<number | null>(null);
   const boardStateRef = useRef<MoBoardData | null>(null);
   useEffect(() => { boardStateRef.current = board; }, [board]);
+  const lastSaidRef = useRef<{ you: string; mo: string | null } | null>(null);
+  useEffect(() => { lastSaidRef.current = lastSaid; }, [lastSaid]);
 
   // ── Loading ───────────────────────────────────────────────────────────
+  /** What the server sends while a move or a removal is still on its way: what the person did stays. */
+  const withMine = useCallback(<B extends { cards: MoCard[] }>(b: B): B => {
+    const off = new Set(undoRef.current?.cards.map((c) => c.id) ?? []);
+    if (!off.size && !pending.current.size) return b;
+    return { ...b, cards: b.cards.filter((c) => !off.has(c.id) && !pending.current.get(c.id)?.removed).map((c) => { const p = pending.current.get(c.id); return p ? patched(c, p) : c; }) };
+  }, []);
   const loadBoard = useCallback(async (id: string) => {
     const r = await fetch(`/api/mo/${id}`, { cache: "no-store" });
     if (!r.ok) throw new Error(r.status === 404 ? "Session introuvable" : `Erreur ${r.status}`);
     const j = (await r.json()) as { board: MoBoardData; jobId: string | null };
+    j.board = withMine(j.board);
     setBoard(j.board);
     knownIds.current = new Set(j.board.cards.map((c) => c.id));
     warmMoBoard(j.board.id);
     return j;
-  }, []);
+  }, [withMine]);
 
   /** The pages of the workspace (rail): home, client pages, free pages. */
   const loadPages = useCallback(async (): Promise<MoPages | null> => {
@@ -170,13 +211,16 @@ export function MoPage() {
   const openPage = useCallback(async (id: string, focusIds?: string[]) => {
     setFresh(new Set()); setSelected(new Set()); setGhost(null); setMenu(null);
     viewOwner.current = null;
+    leavePage.current();
     const home = pagesRef.current?.home.id;
     router.replace(id === home ? "/mo" : `/mo?b=${id}`);
+    const from = boardStateRef.current?.id;
     const j = await loadBoard(id);
+    // What waited was said about the page left: it must not be answered on this one.
+    if (from && from !== id && queuedRef.current.length) { setError(leftBehind(queuedRef.current)); setQueued([]); }
     // Back on /mo later, this page reopens (lib/mo/last-page.ts).
     if (home) saveLastPage(home, id);
-    seenTurns.current = j.board.messages.filter((m) => m.role === "assistant").length;
-    if (j.jobId) followRef.current?.(j.jobId, id);
+    if (j.jobId) { cardsAtStart.current = j.board.cards; speech.begin(); followRef.current?.(j.jobId, id); }
     const last = [...j.board.messages].reverse();
     const you = last.find((m) => m.role === "user");
     setLastSaid(you ? { you: you.content, mo: last.find((m) => m.role === "assistant")?.say ?? null } : null);
@@ -186,13 +230,16 @@ export function MoPage() {
       if (wanted.length) { setSelected(new Set(wanted.map((c) => c.id))); boardRef.current?.fit(wanted.map(rectOfCard), 90, { kMin: 0.5, kMax: 1 }); return; }
       // The camera of last time on this page, else every card in view.
       const saved = home && j.board.cards.length ? readView(home, id) : null;
-      if (saved) { boardRef.current?.setView(saved); return; }
+      if (saved) { boardRef.current?.setView(fromHomeRef.current(saved)); return; }
       const rects = j.board.cards.map(rectOfCard);
       if (rects.length) boardRef.current?.fit(rects, 90);
     }, 60);
     return j.board;
-  }, [loadBoard, router]);
+  }, [loadBoard, router, speech, setQueued]);
   const followRef = useRef<((jobId: string, boardId: string) => void) | null>(null);
+  /** What was moved or closed on the page left is saved there, and can no longer be undone here (set below). */
+  const leavePage = useRef<() => void>(() => undefined);
+  const fromHomeRef = useRef((v: { x: number; y: number; k: number }) => v);
 
   /** A new page: free, or the client's (created when missing). Opens it. */
   const createPage = useCallback(async (body: { kind: "free"; title?: string } | { kind: "client"; clientId: string }) => {
@@ -207,17 +254,25 @@ export function MoPage() {
   const createBoard = useCallback(() => createPage({ kind: "free" }), [createPage]);
 
   // ── Following a reply ─────────────────────────────────────────────────
-  const finishTurn = useCallback(async (id: string) => {
+  const finishTurn = useCallback(async (id: string, outcome: JobOutcome) => {
     // The "done" event is released after the answer is stored; a short retry covers a slow write anyway.
+    // The person went to another page meanwhile: the answer waits on its own board, nothing moves under their eyes.
+    const elsewhere = () => !!boardStateRef.current && boardStateRef.current.id !== id;
+    const leaveIt = () => { setGhost(null); setJournalTick((t) => t + 1); };
+    if (elsewhere()) { leaveIt(); return; }
     let j: Awaited<ReturnType<typeof loadBoard>> | null = null;
+    let end = judgeTurnEnd(null, outcome);
     for (let attempt = 0; attempt < 4; attempt++) {
       j = await loadBoard(id).catch(() => null);
-      const count = j?.board.messages.filter((m) => m.role === "assistant").length ?? 0;
-      if (j && count > seenTurns.current) { seenTurns.current = count; break; }
+      end = judgeTurnEnd(j?.board.messages ?? null, outcome);
+      if (!end.readAgain) break;
       await new Promise((r) => window.setTimeout(r, 500 * (attempt + 1)));
+      if (elsewhere()) { leaveIt(); return; }
     }
-    if (!j) return;
-    const last = [...j.board.messages].reverse().find((m) => m.role === "assistant");
+    if (end.failure) tell(end.failure, { failed: true });
+    if (!j) { setError("Mo n'a pas répondu."); return; }
+    // Without a new answer, the last one on the board is an old one: neither written again nor said.
+    const last = end.answer;
     const ids = new Set(last?.cardIds ?? []);
     setFresh(ids);
     knownIds.current = new Set(j.board.cards.map((c) => c.id));
@@ -225,20 +280,17 @@ export function MoPage() {
     if (lastTurn.current && lastTurn.current.path === "model") lastTurn.current.cardIds = [...ids];
     // The answer is in: the ghost has done its job (a card replaced it, or Mo only spoke).
     setGhost((g) => (g && g.state === "pending" ? null : g));
-    setLastSaid((s) => ({ you: s?.you ?? "", mo: last?.say ?? null }));
-    // What the stream did not say yet (the sentences were spoken one by one as they arrived) is said now.
-    if (last?.say && !muted) {
-      const left = earlySaid.current && last.say.startsWith(earlySaid.current) ? last.say.slice(earlySaid.current.length).trim() : earlySaid.current ? "" : last.say;
-      if (left) sayRef.current(left);
+    if (last) setLastSaid((s) => ({ you: s?.you ?? "", mo: last.say ?? null }));
+    if (last?.say && outcome !== "failed") {
+      const change = boardChange(cardsAtStart.current, j.board.cards);
+      speech.end(last.say, { shown: change.shown || !!last.open, question: change.question });
     }
-    earlySaid.current = null;
-    spokenCount.current = 0;
     const rects = j.board.cards.filter((c) => ids.has(c.id)).map(rectOfCard);
     if (rects.length) window.setTimeout(() => boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }), 60);
     setJournalTick((t) => t + 1);
     // Mo was asked to open a page: the board stays (reopened from the rail), the page comes up once the sentence is said.
     if (last?.open && !last.cardIds?.length) window.setTimeout(() => router.push(last.open!), 900);
-  }, [loadBoard, muted, router, firstCardLanded]);
+  }, [loadBoard, router, firstCardLanded, speech, tell]);
 
   const follow = useCallback((jobId: string, boardId: string) => {
     follower.current?.abort();
@@ -246,63 +298,56 @@ export function MoPage() {
     follower.current = ctl;
     setRun({ jobId, startedAt: Date.now(), activity: INITIAL_ACTIVITY });
     streamText.current = "";
-    earlySaid.current = null;
-    spokenCount.current = 0;
-    // A short word if Mo has not started answering after a moment (the voice assistants people know do this).
-    if (ackTimer.current) window.clearTimeout(ackTimer.current);
-    ackTimer.current = window.setTimeout(() => { ackTimer.current = null; if (!muted && !streamText.current) speakRef.current(ACKS[Math.floor(Math.random() * ACKS.length)]); }, 2500);
-    // The cards a tool posts land on the board while the turn still runs: look every 2 s, light the new ones up.
-    const live = window.setInterval(() => {
-      if (ctl.signal.aborted) { window.clearInterval(live); return; }
-      fetch(`/api/mo/${boardId}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((j: { board: MoBoardData } | null) => {
-        if (!j || ctl.signal.aborted) return;
+    // A tool of Mo may show something by itself: what is said then waits for the board.
+    let moToolRan = false;
+    // The cards a tool posts land on the board while the turn still runs: read as soon as the tool is done (its event in the stream), light the new ones up.
+    const boardMayHaveChanged = createBoardWatch();
+    const readCards = oneAtATime(async () => {
+      if (ctl.signal.aborted) return;
+      await fetch(`/api/mo/${boardId}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((j: { board: MoBoardData } | null) => {
+        // A turn that ended meanwhile has loaded the board itself (finishTurn).
+        if (!j || ctl.signal.aborted || follower.current !== ctl) return;
         const added = j.board.cards.filter((c) => !knownIds.current.has(c.id));
         if (!added.length) return;
         for (const c of added) knownIds.current.add(c.id);
-        setBoard(j.board);
+        setBoard(withMine(j.board));
         setGhost(null);
         firstCardLanded();
         setFresh((f) => new Set([...f, ...added.map((c) => c.id)]));
         const rects = added.map((c) => ({ x: c.x, y: c.y, w: c.w, h: c.h ?? CARD_SIZES[c.type].h }));
         window.setTimeout(() => boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }), 60);
-      }).catch(() => undefined);
-    }, 2000);
+      });
+    });
+    // Fallback only (a card laid in the background, an event lost): the stream above is what brings the cards.
+    const live = window.setInterval(() => { if (ctl.signal.aborted) window.clearInterval(live); else readCards(); }, LIVE_POLL_MS);
     const onEvent = (e: JobEvent) => {
       if (e.type === "job") return;
-      // « say » is the first field of the answer: spoken sentence by sentence as it streams, cards or not (lib/mo/voice.ts).
+      if (boardMayHaveChanged(e)) readCards();
+      if (e.type === "tool_call" && e.name?.startsWith("mcp__mo__")) moToolRan = true;
+      // « say » is the first field of the answer: written sentence by sentence as it streams, said only when nothing else shows (use-speak-policy).
       if ((e.type === "delta" || e.type === "content") && typeof e.text === "string") {
         streamText.current = e.type === "content" && !streamText.current ? e.text : streamText.current + (e.type === "delta" ? e.text : "");
-        const progress = sayProgress(streamText.current);
-        if (progress && progress.text.trim()) {
-          const { sentences, spoken } = nextSentences(progress, spokenCount.current);
-          spokenCount.current = spoken;
-          if (sentences.length) {
-            if (ackTimer.current) { window.clearTimeout(ackTimer.current); ackTimer.current = null; }
-            earlySaid.current = `${earlySaid.current ? `${earlySaid.current} ` : ""}${sentences.join(" ")}`;
-            setLastSaid((s) => ({ you: s?.you ?? "", mo: earlySaid.current }));
-            if (!muted) for (const sentence of sentences) sayRef.current(sentence);
-          }
-        }
+        const written = speech.stream(streamText.current, !moToolRan);
+        if (written) setLastSaid((s) => ({ you: s?.you ?? "", mo: written }));
       }
       setRun((r) => (r && r.jobId === jobId ? { ...r, activity: reduceActivity(r.activity, e) } : r));
       if (e.type === "error" && e.message) { setError(e.message); setGhost((g) => (g && g.state === "pending" ? { ...g, state: "error", message: e.message } : g)); }
     };
     void followJob(jobId, onEvent, ctl.signal).then(async (outcome) => {
       window.clearInterval(live);
-      if (ackTimer.current) { window.clearTimeout(ackTimer.current); ackTimer.current = null; }
       if (outcome === "aborted") return;
       follower.current = null;
-      setRun(null);
       if (outcome === "failed" || outcome === "stopped") setGhost((g) => (g && g.state === "pending" ? { ...g, state: "error", message: outcome === "stopped" ? "Arrêté." : "La réponse a échoué." } : g));
-      await finishTurn(boardId);
-    }).catch((e) => { window.clearInterval(live); follower.current = null; setRun(null); const msg = e instanceof Error ? e.message : "Suivi interrompu"; setError(msg); setGhost((g) => (g && g.state === "pending" ? { ...g, state: "error", message: msg } : g)); });
-  }, [finishTurn, muted, firstCardLanded]);
+      // Busy until the answer is on the board: a sentence sent meanwhile would mix the two turns.
+      await finishTurn(boardId, outcome);
+      setRun((r) => (r?.jobId === jobId ? null : r));
+    }).catch((e) => { window.clearInterval(live); follower.current = null; setRun(null); const msg = e instanceof Error ? e.message : "Suivi interrompu"; setError(msg); tell(msg, { failed: true }); setGhost((g) => (g && g.state === "pending" ? { ...g, state: "error", message: msg } : g)); });
+  }, [finishTurn, firstCardLanded, setRun, speech, tell, withMine]);
   useEffect(() => { followRef.current = follow; }, [follow]);
 
   // First load: the wanted page (deep link), else the page opened last (still there, not archived), else « Aujourd'hui » (always there).
   useEffect(() => {
     let cancelled = false;
-    queueMicrotask(() => { setRailLeft(railPref(RAIL_LEFT_KEY, true)); setRailRight(railPref(RAIL_RIGHT_KEY, true)); });
     (async () => {
       try {
         const p = await loadPages();
@@ -327,10 +372,6 @@ export function MoPage() {
     const t = window.setInterval(load, 60_000);
     return () => { cancelled = true; window.clearInterval(t); };
   }, [journal.day, journalTick]);
-  const toggleRail = useCallback((side: "left" | "right") => {
-    if (side === "left") setRailLeft((v) => { try { localStorage.setItem(RAIL_LEFT_KEY, v ? "0" : "1"); } catch { /* fine */ } return !v; });
-    else setRailRight((v) => { try { localStorage.setItem(RAIL_RIGHT_KEY, v ? "0" : "1"); } catch { /* fine */ } return !v; });
-  }, []);
 
   // The wordmark plays once; afterwards the board is usable the moment it loads.
   useEffect(() => {
@@ -345,9 +386,11 @@ export function MoPage() {
   // ── Sending ───────────────────────────────────────────────────────────
   // Clients of the viewer (names → ids) for the instant navigation path (lib/mo/intents.ts).
   const clientsRef = useRef<IntentClient[]>([]);
+  const [clientNames, setClientNames] = useState<IntentClient[]>([]);
   useEffect(() => {
     fetch("/api/clients").then((r) => (r.ok ? r.json() : { clients: [] })).then((j: { clients: Array<{ id: string; name: string; dashboardId: string | null; aliasIds?: string[] }> }) => {
       clientsRef.current = withClientAliases((j.clients ?? []).map((c) => ({ id: c.id, name: c.name, dashboardId: c.dashboardId, aliasIds: c.aliasIds ?? [] })));
+      setClientNames(clientsRef.current);
     }).catch(() => undefined);
   }, []);
 
@@ -374,10 +417,68 @@ export function MoPage() {
   }, []);
 
   /** `send` is called from the chips it offers (428 answers): through this ref, so the callback does not depend on itself. */
-  const sendRef = useRef<(text: string, opts?: { fromChip?: boolean }) => Promise<void>>(async () => undefined);
-  const send = useCallback(async (text: string, opts: { fromChip?: boolean } = {}) => {
-    const t = text.trim();
-    if (!t || !board || run || acting) return;
+  const sendRef = useRef<(text: string, opts?: SendOptions) => Promise<void>>(async () => undefined);
+  /** Orders to Mo itself (stop, pause, end…): set below, once the voice exists. Returns what is left to send: null when the sentence was an order and nothing else. */
+  const orderRef = useRef<(text: string, silencedMo: boolean) => string | null>((text) => text);
+  /** How the last sentence arrived: « Réessayer » sends it again as it was said, never as something stronger (lib/mo/consent.ts). */
+  const lastVia = useRef<MoVia>("text");
+  /** When the person last spoke: « crée la campagne » opens that click only if nothing was said since (lib/mo/pilot.ts). */
+  const lastSentence = useRef(new LastSentence());
+  /** Orders for the board itself (« élargis », « range », « ferme-la »…): set below. True when the sentence was one. */
+  const boardOrderRef = useRef<(text: string) => boolean>(() => false);
+  /** « Active les mains », « éteins la caméra », « refais le tuto »: what Mo answers, null when it is something else. */
+  const handsOrderRef = useRef<(text: string) => string | null>(() => null);
+  /** « Que les vidéos », over a card of Meta's library (components/mo/use-creatives.ts): what Mo answers, null when it is something else. */
+  const libraryOrderRef = useRef<(text: string) => string | null>(() => null);
+  const clearNotice = useRef<() => void>(() => undefined);
+  /** The chips on screen: « Naturalia » or « la deuxième » said out loud picks one. */
+  const chipsRef = useRef<ComposerAsk | null>(null);
+  /** Stops the running turn. False when it cannot be (an action already sent to a platform runs to its end). */
+  const stopTurn = useCallback((): boolean => {
+    const r = runRef.current;
+    if (!r || actingRef.current || r.jobId.startsWith("quick")) return false;
+    if (r.jobId === "pending") stopWanted.current = true;
+    else void stopJob(r.jobId).catch(() => undefined);
+    return true;
+  }, []);
+  /** The only way in, typed or spoken: orders to Mo, orders for the board (both also while Mo works), then the chips on screen, then the request itself — which waits when Mo is busy. */
+  const send = useCallback(async (text: string, opts: SendOptions = {}) => {
+    let t = text.trim();
+    if (!t || !board) return;
+    const via: MoVia = opts.fromChip ? "click" : opts.via ?? "text";
+    const at = opts.saidAt ?? Date.now();
+    lastSentence.current.heard(at);
+    // While Mo works, « crée la campagne » is no longer their last sentence, whatever becomes of this one (an order to Mo, a full queue): the relay takes the right to that click back first.
+    if ((runRef.current || actingRef.current) && myChrome.sharing()) void fetch(`/api/mo/${board.id}/early`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ newer: true, said: at }) }).catch(() => undefined);
+    if (!opts.fromChip) {
+      const left = orderRef.current(t, !!opts.silencedMo);
+      if (left === null) return;
+      t = left;
+      // « Je prends la main », « arrête mon Chrome » : about the shared tab (lib/mo/my-chrome.ts), even while Mo works in it.
+      const tabOrder = myChrome.order(t, via === "conversation");
+      if (tabOrder) { setLastSaid({ you: t, mo: tabOrder }); return; }
+      const handsOrder = handsOrderRef.current(t);
+      if (handsOrder) { setLastSaid({ you: t, mo: handsOrder }); return; }
+      if (boardOrderRef.current(t)) return;
+      const chips = chipsRef.current?.chips.filter((c) => !c.muted) ?? [];
+      const picked = runRef.current || actingRef.current ? null : pickChip(t, chips.map((c) => c.label));
+      if (picked !== null) { chips[picked].onPick(); return; }
+    }
+    if (runRef.current || actingRef.current) {
+      const correction = !opts.fromChip && isCorrection(t);
+      const next = enqueuePhrase(queuedRef.current, { id: ++queuedId.current, text: t, via, at }, correction);
+      if (!next.accepted) { setError(`${QUEUE_MAX} phrases attendent déjà : « ${t.length > 60 ? `${t.slice(0, 59)}…` : t} » n'a pas été prise. Retires-en une, ou attends la fin.`); return; }
+      setQueued(next.queue);
+      setError(correction && !stopTurn() ? "Ce qui est en cours ne peut plus être arrêté : ta correction part juste après." : null);
+      return;
+    }
+    setChoice(null);
+    clearNotice.current();
+    lastVia.current = via;
+    const said = { via, ...(opts.waitedMs ? { waitedMs: opts.waitedMs } : {}) };
+    const asked = asksAloud(t);
+    cardsAtStart.current = boardStateRef.current?.cards ?? [];
+    speech.begin(asked);
     setGhost((g) => (g && g.state === "error" ? null : g));
     setError(null);
     setLastSaid({ you: t, mo: null });
@@ -395,12 +496,14 @@ export function MoPage() {
     const nav = parseNavIntent(t, clientsRef.current);
     if (nav) {
       setLastSaid({ you: t, mo: nav.say });
-      if (!muted) speakRef.current(nav.say);
+      tell(nav.say, { shown: true, asked });
       const turn = startTurn("nav");
       void createTurn({ boardId: board.id, path: "nav", totalMs: 0, firstCardMs: 0, retried }).then((id) => { turn.id = id; });
       window.setTimeout(() => router.push(nav.path), 600);
       return;
     }
+    const filtered = libraryOrderRef.current(t);
+    if (filtered) { startTurn("act"); setLastSaid({ you: t, mo: filtered }); tell(filtered, { shown: true, asked }); return; }
     // « Valide 1 à 5 », « génère 8 visuels », « repropose » over the copies table of a fabrique: the server runs it, no model.
     // A verdict word (« valide la 3 ») goes to the copies table only when it is fresher than the creatives card at hand.
     const fx = parseFactoryIntent(t);
@@ -411,7 +514,7 @@ export function MoPage() {
     const followUp = factory ? null : parseFollowUpIntent(t);
     if (followUp?.kind === "sheet") {
       const target = targetSheetCard();
-      if (!target) { setLastSaid({ you: t, mo: "Je ne vois pas de tableau à exporter." }); if (!muted) speakRef.current("Je ne vois pas de tableau à exporter."); return; }
+      if (!target) { setLastSaid({ you: t, mo: "Je ne vois pas de tableau à exporter." }); tell("Je ne vois pas de tableau à exporter.", { failed: true }); return; }
       setLastSaid({ you: t, mo: followUp.say });
       const turn = startTurn("act");
       void act({ action: "sheet", cardId: target.id, said: t }, { cardId: target.id, key: "sheet" }).then(withTurn(turn));
@@ -423,21 +526,25 @@ export function MoPage() {
       if (target) {
         setLastSaid({ you: t, mo: followUp.say });
         const turn = startTurn("act");
-        const hot = hotItem.current?.cardId === target.id ? hotItem.current.index : null;
+        // « La deuxième » is the second one on screen: a library card hides what its filters leave out.
+        const shown = shownItems(target);
+        const at = shown.indexOf(hotItem.current?.cardId === target.id ? hotItem.current.index : -1);
+        const pointed = (aim: Parameters<typeof targetIndexes>[0]) => targetIndexes(aim, shown.length, at < 0 ? null : at).map((k) => shown[k]);
+        const visuals = shown.slice(0, 8).map((i, k) => { const name = target.items[i].name; return { i, label: `${k + 1}. ${name.length > 28 ? `${name.slice(0, 27)}…` : name}` }; });
         if (followUp.kind === "creative_metrics") { void act({ action: "creative_metrics", cardId: target.id, ...(followUp.period ? { period: followUp.period } : {}), said: t }, { cardId: target.id, key: null }).then(withTurn(turn)); return; }
         if (followUp.kind === "publish") {
-          const idx = targetIndexes(followUp.target, target.items.length, hot)[0];
+          const idx = pointed(followUp.target)[0];
           if (idx !== undefined) { void act({ action: "publish_prepare", cardId: target.id, item: idx, said: t }, { cardId: target.id, key: `item:${idx}:publish` }).then(withTurn(turn)); return; }
-          setChoice({ question: "Laquelle je publie ?", chips: target.items.slice(0, 8).map((it, i) => ({ label: `${i + 1}. ${it.name.length > 28 ? it.name.slice(0, 27) + "…" : it.name}`, onPick: () => { setChoice(null); void act({ action: "publish_prepare", cardId: target.id, item: i, said: t }, { cardId: target.id, key: `item:${i}:publish` }).then(withTurn(turn)); } })) });
-          if (!muted) speakRef.current("Laquelle je publie ?");
+          setChoice({ question: "Laquelle je publie ?", chips: visuals.map(({ i, label }) => ({ label, onPick: () => { setChoice(null); void act({ action: "publish_prepare", cardId: target.id, item: i, said: t }, { cardId: target.id, key: `item:${i}:publish` }).then(withTurn(turn)); } })) });
+          tell("Laquelle je publie ?", { question: true });
           return;
         }
         const verdict = followUp.verdict;
         const runVerdict = (i: number) => act({ action: "verdict", cardId: target.id, item: i, verdict, said: t }, { cardId: target.id, key: `item:${i}:${verdict === "keep" ? "keep" : "cut"}` }).then(withTurn(turn));
-        const idxs = targetIndexes(followUp.target, target.items.length, hot);
+        const idxs = pointed(followUp.target);
         if (idxs.length) { (async () => { for (const i of idxs) await runVerdict(i); })(); return; }
-        setChoice({ question: verdict === "keep" ? "Laquelle je garde ?" : "Laquelle je coupe ?", chips: target.items.slice(0, 8).map((it, i) => ({ label: `${i + 1}. ${it.name.length > 28 ? it.name.slice(0, 27) + "…" : it.name}`, onPick: () => { setChoice(null); void runVerdict(i); } })) });
-        if (!muted) speakRef.current(verdict === "keep" ? "Laquelle je garde ?" : "Laquelle je coupe ?");
+        setChoice({ question: verdict === "keep" ? "Laquelle je garde ?" : "Laquelle je coupe ?", chips: visuals.map(({ i, label }) => ({ label, onPick: () => { setChoice(null); void runVerdict(i); } })) });
+        tell(verdict === "keep" ? "Laquelle je garde ?" : "Laquelle je coupe ?", { question: true });
         return;
       }
     }
@@ -446,49 +553,49 @@ export function MoPage() {
     if (quick?.kind === "ask") {
       setAsk(quick);
       setLastSaid({ you: t, mo: quick.question });
-      if (!muted) speakRef.current(quick.question);
+      tell(quick.question, { question: true });
       const turn = startTurn("ask");
       void createTurn({ boardId: board.id, path: "ask", kind: quick.draft.what, retried }).then((id) => { turn.id = id; });
       return;
     }
     setAsk(null);
     // « Deux autres comme ça », « compare avec la semaine d'avant », « montre les pubs de La Fourche » : the server resolves them against the card at hand, without the model.
-    const fu: QuickFollowUp | null = quick || factory ? null : parseFollowUpQuick(t, clientsRef.current);
+    const hqCard = quick || factory ? null : hqConfirmTarget(t, boardStateRef.current?.cards ?? [], via);
+    const fu: QuickFollowUp | null = quick || factory ? null : hqCard ? { kind: "hq_confirm", say: "Je l'enregistre dans HQ." } : parseFollowUpQuick(t, clientsRef.current, { factory: !!targetCreativesCard()?.runId });
     const plan: QuickResult | QuickFollowUp | null = quick ?? fu;
     const hint = factory ? factory.card : fu?.kind === "more_like_this" ? targetCreativesCard() : fu?.kind === "compare" ? targetKpiCard() : null;
     const hintClient = hint ? cardClientOf(hint, clientsRef.current) : null;
     setBoard((b) => (b ? { ...b, messages: [...b.messages, { role: "user", content: t, at: new Date().toISOString() }] } : b));
     // The copies table is rewritten in place: no ghost for a fabrique step.
-    if (!factory) placeGhost(t, plan, hintClient);
+    // The Variations card lands beside its visual, within a second or two: no ghost either.
+    if (!factory && !hqCard && plan?.kind !== "more_like_this") placeGhost(t, plan, hintClient);
     // « Les créas de Cours Legendre cette semaine », « le CPA de Naturalia ce mois-ci » : the app runs the tool itself, no model, 3 seconds.
     if (plan || factory) {
       const turn = startTurn("quick");
-      // A follow-up takes longer (a generation, the Ad Library): Mo announces it at once.
+      // A follow-up takes longer (a generation, the Ad Library): Mo writes it at once (a wait is never said out loud).
       const announce = factory?.fx.say ?? fu?.say;
-      if (announce) { setLastSaid({ you: t, mo: announce }); if (!muted) speakRef.current(announce); }
+      if (announce) setLastSaid({ you: t, mo: announce });
       setRun({ jobId: `quick:${(factory?.fx ?? plan)!.kind}`, startedAt: now, activity: INITIAL_ACTIVITY });
       try {
-        const res = await fetch(`/api/mo/${board.id}/quick`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, ...(hint ? { cardId: hint.id } : {}), retried }) });
+        const res = await fetch(`/api/mo/${board.id}/quick`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, ...said, ...(hint ? { cardId: hint.id, ...(hotItem.current?.cardId === hint.id ? { item: hotItem.current.index } : {}) } : {}), retried }) });
         if (res.status === 200) {
           const j = (await res.json()) as QuickResponse;
           setRun(null);
           turn.id = j.turnId ?? null; turn.cardIds = j.cardIds;
           if (j.cardIds.length) { turn.firstCardSent = true; patchTurn(turn.id, { firstCardMs: Date.now() - now }); }
           setLastSaid({ you: t, mo: j.say });
-          if (!muted) speakRef.current(j.say);
           const ids = new Set(j.cardIds);
           let cards: MoCard[];
           if (j.cards && j.messages) {
             // The answer carries the board: the cards show at once, no second round trip.
-            const next = { cards: j.cards, messages: j.messages };
+            const next = withMine({ cards: j.cards, messages: j.messages });
             setBoard((b) => (b ? { ...b, ...next } : b));
             cards = next.cards;
-            seenTurns.current = next.messages.filter((m) => m.role === "assistant").length;
           } else {
             const loaded = await loadBoard(board.id);
-            seenTurns.current = loaded.board.messages.filter((m) => m.role === "assistant").length;
             cards = loaded.board.cards;
           }
+          tell(j.say, { ...boardChange(cardsAtStart.current, cards), failed: j.failed, asked });
           knownIds.current = new Set(cards.map((c) => c.id));
           setFresh(ids);
           // No card came back: the ghost says why, with a retry.
@@ -505,7 +612,7 @@ export function MoPage() {
           setRun(null); setGhost(null);
           const question = j.question ?? "Il me manque une précision.";
           setLastSaid({ you: t, mo: question });
-          if (!muted) speakRef.current(question);
+          tell(question, { question: true });
           if (j.needs === "client" && j.options?.length) {
             const ordered = orderClientCandidates(clientsRef.current.filter((c) => j.options!.includes(c.name)), boardStateRef.current?.cards ?? []);
             setChoice({ question, chips: ordered.slice(0, MAX_CHIPS).map((c) => ({ label: c.name, onPick: () => { setChoice(null); void sendRef.current(`${t.replace(/[\s?.!…]+$/, "")} pour ${c.name}`, { fromChip: true }); } })) });
@@ -518,68 +625,116 @@ export function MoPage() {
     }
     try {
       // The state line says « je réfléchis » from the first instant: the turn is being posted (follow() takes over once the job exists).
+      stopWanted.current = false;
       setRun({ jobId: "pending", startedAt: Date.now(), activity: INITIAL_ACTIVITY });
-      const res = await fetch(`/api/mo/${board.id}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, retried }) });
+      const res = await fetch(`/api/mo/${board.id}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, ...said, retried, said: at, ...(opts.again || lastSentence.current.since(at) ? { newer: true } : {}), ...(myChrome.sharing() ? { tab: true } : {}) }) });
       const j = (await res.json().catch(() => ({}))) as { jobId?: string; turnId?: string; error?: string };
       if (res.status === 409 && j.jobId) { follow(j.jobId, board.id); return; }
-      if (!res.ok || !j.jobId) { setRun(null); throw new Error(j.error ?? `Erreur ${res.status}`); }
+      if (!res.ok || !j.jobId) throw new Error(j.error ?? `Erreur ${res.status}`);
+      if (stopWanted.current) void stopJob(j.jobId).catch(() => undefined);
       startTurn("model", j.turnId ?? null);
       window.dispatchEvent(new Event(AI_JOB_STARTED_EVENT));
-      seenTurns.current = board.messages.filter((m) => m.role === "assistant").length;
       follow(j.jobId, board.id);
       void listBoards();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Mo n'a pas répondu";
+      setRun(null);
       setError(msg);
+      tell(msg, { failed: true });
       setGhost((g) => (g && g.state === "pending" ? { ...g, state: "error", message: msg } : g));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- act, targetCreativesCard and targetKpiCard are defined below (stable callbacks)
-  }, [board, run, acting, follow, listBoards, loadBoard, muted, router, placeGhost, patchTurn, createTurn]);
+  }, [board, follow, listBoards, loadBoard, router, placeGhost, patchTurn, createTurn, setRun, setQueued, stopTurn, speech, tell, withMine]);
   useEffect(() => { sendRef.current = send; }, [send]);
+  // The turn is over: the next sentence leaves (not over a question on screen, which is answered first).
+  useEffect(() => {
+    if (run || acting || ask || choice || !queued.length) return;
+    const timer = window.setTimeout(() => {
+      if (runRef.current || actingRef.current) return;
+      const [next, ...rest] = queuedRef.current;
+      if (!next) return;
+      setQueued(rest);
+      void sendRef.current(next.text, { via: next.via, fromChip: next.via === "click", ...(next.at ? { saidAt: next.at, waitedMs: Math.max(0, Date.now() - next.at) } : {}) });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [run, acting, ask, choice, queued, setQueued]);
+  const dropQueued = useCallback((id: number) => setQueued(dropPhrase(queuedRef.current, id)), [setQueued]);
 
-  const voice = useVoice(send);
-  useEffect(() => { speakRef.current = voice.speak; sayRef.current = voice.say; }, [voice.speak, voice.say]);
+  const heard = useCallback((text: string) => { if (!isMumble(text)) void sendRef.current(text, { via: "voice", silencedMo: silencedByTalk.current }); }, []);
+  const voice = useVoice(heard);
+  useEffect(() => { speech.bind(voice); }, [speech, voice]);
+  // About the shared tab: Mo starts thinking on the words already said, and waits for the last one to act.
+  useEarlyStart(board?.id ?? null, voice, !run && !acting);
   // A dictation starts, the composer takes the focus: Mo's process is warmed on the relay meanwhile (fire and forget).
   const boardIdRef = useRef<string | null>(null);
   useEffect(() => { boardIdRef.current = board?.id ?? null; }, [board]);
   const warm = useCallback(() => warmMoBoard(boardIdRef.current), []);
+  const inConversation = useCallback((text: string, silencedMo: boolean) => void sendRef.current(text, { via: "conversation", silencedMo }), []);
+  const conversation = useConversation({ voice, onText: inConversation, onSpeechStart: warm });
+  useEffect(() => { clearNotice.current = conversation.clearNotice; }, [conversation.clearNotice]);
+  /** « Stop », « pause », « fin de la conversation », « répète » : for Mo itself, typed or spoken, even while a turn runs. */
+  orderRef.current = (text, silencedMo) => {
+    const answer = (mo: string) => setLastSaid({ you: text, mo });
+    if (asksToRepeat(text)) {
+      const last = lastSaidRef.current?.mo;
+      if (last) tell(last, { asked: true }); else answer("Je n'ai encore rien dit.");
+      return null;
+    }
+    const order = parseVoiceOrder(text);
+    switch (order?.kind) {
+      case "stop":
+        if (voice.isSpeaking()) { voice.hush(); return null; }
+        // The voice that said « stop » already made Mo quiet: that was the order.
+        if (silencedMo) return null;
+        if (stopTurn()) return null;
+        if (runRef.current || actingRef.current) setError("Ce qui est en cours ne peut plus être arrêté."); else answer("Je ne fais rien en ce moment.");
+        return null;
+      case "pause":
+        voice.hush();
+        if (conversation.state.micOpen) conversation.pause(); else answer("La conversation n'est pas ouverte : le micro est fermé.");
+        return null;
+      case "end":
+        voice.hush();
+        if (conversation.active) conversation.close(); else answer("Très bien.");
+        return null;
+      case "resume":
+        // Outside a pause, « reprends » is a request like another.
+        if (conversation.state.phase !== "paused" && conversation.state.phase !== "cut") return text;
+        conversation.resume();
+        return order.rest || null;
+      default: return text;
+    }
+  };
+  /** The key or the orb goes down: the open microphone of the conversation, else push-to-talk. */
+  const talkDown = useCallback(() => { warm(); silencedByTalk.current = voice.isSpeaking(); if (conversation.state.micOpen) conversation.hold(); else voice.begin(); }, [warm, voice, conversation]);
+  const talkUp = useCallback(() => { if (conversation.state.held) conversation.letGo(); else voice.end(); }, [voice, conversation]);
   /** The camera of the open page, kept for the next visit (debounced: the view changes at every frame of a pan). */
   const viewSaveTimer = useRef<number | null>(null);
   const rememberView = useCallback((v: { x: number; y: number; k: number }) => {
     const id = viewOwner.current, home = pagesRef.current?.home.id;
     if (!id || !home || id !== boardIdRef.current) return;
     if (viewSaveTimer.current) window.clearTimeout(viewSaveTimer.current);
-    viewSaveTimer.current = window.setTimeout(() => { viewSaveTimer.current = null; saveView(home, id, v); }, 400);
+    const kept = toHomeRef.current(v);
+    viewSaveTimer.current = window.setTimeout(() => { viewSaveTimer.current = null; saveView(home, id, kept); }, 400);
   }, []);
+  const toHomeRef = useRef((v: { x: number; y: number; k: number }) => v);
 
-  // SPACE held = talk (outside text fields); Escape = quiet.
+  // SPACE held = talk (outside text fields), also while Mo works: the sentence then waits its turn.
   useEffect(() => {
-    const isTyping = () => { const el = document.activeElement as HTMLElement | null; return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable); };
-    const down = (e: KeyboardEvent) => {
-      if (e.code === "Space" && !e.repeat && !isTyping() && !run) { e.preventDefault(); warm(); voice.begin(); }
-      if (e.key === "Escape") { voice.hush(); if (voice.handsFree) voice.setHandsFree(false); else voice.cancel(); setMenu(null); setChoice(null); }
-    };
-    const up = (e: KeyboardEvent) => { if (e.code === "Space" && !isTyping()) { e.preventDefault(); voice.end(); } };
+    const isTyping = () => isTypingIn(document.activeElement as HTMLElement | null);
+    const down = (e: KeyboardEvent) => { if (e.code === "Space" && !isTyping()) { e.preventDefault(); if (!e.repeat) talkDown(); } };
+    const up = (e: KeyboardEvent) => { if (e.code === "Space" && !isTyping()) { e.preventDefault(); talkUp(); } };
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
     return () => { window.removeEventListener("keydown", down); window.removeEventListener("keyup", up); };
-  }, [voice, run, warm]);
+  }, [talkDown, talkUp]);
 
   // ── Cards geometry ────────────────────────────────────────────────────
-  // Snapped drag / resize with alignment guides, z-order, selection, keyboard,
-  // « Ranger »; geometry in lib/mo/geometry.ts, persisted by PATCH (debounced).
+  // Moving, resizing, the view, the menus, the orders and « Annuler » live in
+  // components/mo/use-board-space.ts (one API for the mouse, the keys, the
+  // voice and the hands); here: the saves (PATCH, debounced) and the z-order.
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [guides, setGuides] = useState<Guide[]>([]);
   const [hoverLink, setHoverLink] = useState<string | null>(null);
-  const [undo, setUndo] = useState<{ cards: MoCard[]; timer: number } | null>(null);
-  /** Live position of the card being dragged / resized (world), before the state commit. */
-  const live = useRef<{ id: string; x: number; y: number; w: number; h: number } | null>(null);
-  const resizeStart = useRef<Rect | null>(null);
-  /** Unsnapped position of the dragged card: the pointer's truth, so the card does not stick to a guide. */
-  const rawPos = useRef({ x: 0, y: 0 });
-  /** A frame being dragged: where it and its cards started (the cards follow by the same delta). */
-  const frameDrag = useRef<{ id: string; x: number; y: number; kids: MoCard[] } | null>(null);
-  const commitRaf = useRef<number>(0);
   const getK = useCallback(() => kRef.current, []);
 
   const flush = useCallback(() => {
@@ -594,82 +749,6 @@ export function MoPage() {
     if (flushTimer.current) window.clearTimeout(flushTimer.current);
     flushTimer.current = window.setTimeout(flush, 500);
   }, [flush]);
-
-  /** Applies the live rect of the dragged card to the state, at most once a frame. */
-  const commitLive = useCallback(() => {
-    if (commitRaf.current) return;
-    commitRaf.current = requestAnimationFrame(() => {
-      commitRaf.current = 0;
-      const l = live.current; if (!l) return;
-      const fd = frameDrag.current;
-      const kids = fd && fd.id === l.id ? moveFrameChildren(fd.kids, fd.id, l.x - fd.x, l.y - fd.y) : null;
-      setBoard((b) => (b ? { ...b, cards: b.cards.map((c): MoCard => (c.id === l.id ? { ...c, x: l.x, y: l.y, w: l.w, h: l.h } as MoCard : kids?.has(c.id) ? { ...c, ...kids.get(c.id)! } as MoCard : c)) } : b));
-    });
-  }, []);
-
-  const onMove = useCallback((id: string, dx: number, dy: number, alt: boolean) => {
-    const b = boardStateRef.current;
-    const c = b?.cards.find((x) => x.id === id);
-    if (!b || !c) return { x: 0, y: 0 };
-    const cur = live.current?.id === id ? live.current : { id, x: c.x, y: c.y, w: c.w, h: c.h ?? CARD_SIZES[c.type].h };
-    if (live.current?.id !== id) frameDrag.current = isFrame(c) ? { id, x: c.x, y: c.y, kids: frameChildren(b.cards, id) } : null;
-    // Raw target from the accumulated deltas (kept apart from the snapped one so the card does not "stick").
-    const raw = { x: (live.current?.id === id ? rawPos.current.x : c.x) + dx, y: (live.current?.id === id ? rawPos.current.y : c.y) + dy };
-    rawPos.current = raw;
-    // A frame snaps to the other frames and the free cards, not to its own cards; a card does not snap to the frame it moves in.
-    const kidIds = new Set(frameDrag.current?.kids.map((k) => k.id) ?? []);
-    const others = b.cards.filter((x) => x.id !== id && !kidIds.has(x.id) && !(c.frame && x.id === c.frame)).map(rectOf);
-    const snapped = snapMove({ x: raw.x, y: raw.y, w: cur.w, h: cur.h }, others, SNAP_SCREEN_PX / (kRef.current || 1), alt ? null : GRID);
-    live.current = { ...cur, x: snapped.x, y: snapped.y };
-    setGuides((g) => (sameGuides(g, snapped.guides) ? g : snapped.guides));
-    commitLive();
-    return { x: snapped.x, y: snapped.y };
-  }, [commitLive]);
-  const onMoveEnd = useCallback((id: string, moved: boolean) => {
-    const l = live.current;
-    const fd = frameDrag.current;
-    live.current = null; frameDrag.current = null;
-    setGuides([]);
-    if (!moved || !l || l.id !== id) return;
-    cancelAnimationFrame(commitRaf.current); commitRaf.current = 0;
-    const b = boardStateRef.current;
-    if (fd && fd.id === id) {
-      // The frame moved: its cards by the same delta.
-      const kids = moveFrameChildren(fd.kids, id, l.x - fd.x, l.y - fd.y);
-      setBoard((bb) => (bb ? { ...bb, cards: bb.cards.map((c): MoCard => (c.id === id ? { ...c, x: l.x, y: l.y } as MoCard : kids.has(c.id) ? { ...c, ...kids.get(c.id)! } as MoCard : c)) } : bb));
-      queue(id, { x: l.x, y: l.y });
-      for (const [kid, p] of kids) queue(kid, p);
-      return;
-    }
-    // A card dropped in a frame joins it; dragged out, it leaves it.
-    const c = b?.cards.find((x) => x.id === id);
-    const nextFrame = b && c ? frameForMovedCard(b.cards, { ...c, x: l.x, y: l.y, w: l.w, h: l.h }) : null;
-    const frameChange = c && (nextFrame ?? undefined) !== c.frame ? { frame: nextFrame } : {};
-    setBoard((bb) => (bb ? { ...bb, cards: bb.cards.map((cc): MoCard => (cc.id === id ? ({ ...cc, x: l.x, y: l.y, ...("frame" in frameChange ? (nextFrame ? { frame: nextFrame } : { frame: undefined }) : {}) } as MoCard) : cc)) } : bb));
-    queue(id, { x: l.x, y: l.y, ...frameChange });
-  }, [queue]);
-
-  const onResizeStart = useCallback((id: string) => {
-    const c = boardStateRef.current?.cards.find((x) => x.id === id);
-    if (c) { resizeStart.current = { x: c.x, y: c.y, w: c.w, h: c.h ?? CARD_SIZES[c.type].h }; live.current = { id, ...resizeStart.current }; }
-  }, []);
-  const onResize = useCallback((id: string, dir: HandleDir, dx: number, dy: number, alt: boolean) => {
-    const c = boardStateRef.current?.cards.find((x) => x.id === id);
-    const start = resizeStart.current;
-    if (!c || !start) return { x: c?.x ?? 0, y: c?.y ?? 0, w: c?.w ?? 300, h: c?.h ?? 200 };
-    const r = resizeRect(start, dir, dx, dy, c.type, alt ? null : GRID);
-    live.current = { id, ...r };
-    commitLive();
-    return r;
-  }, [commitLive]);
-  const onResizeEnd = useCallback((id: string) => {
-    const l = live.current;
-    live.current = null; resizeStart.current = null;
-    if (!l || l.id !== id) return;
-    cancelAnimationFrame(commitRaf.current); commitRaf.current = 0;
-    setBoard((b) => (b ? { ...b, cards: b.cards.map((c): MoCard => (c.id === id ? { ...c, x: l.x, y: l.y, w: l.w, h: l.h } as MoCard : c)) } : b));
-    queue(id, { x: l.x, y: l.y, w: l.w, h: l.h });
-  }, [queue]);
 
   const onFront = useCallback((id: string) => {
     const b = boardStateRef.current; if (!b) return;
@@ -690,32 +769,60 @@ export function MoPage() {
     queue(id, { minimized: !c.minimized });
     setBoard((b) => (b ? { ...b, cards: b.cards.map((x): MoCard => (x.id === id ? { ...x, minimized: !x.minimized } as MoCard : x)) } : b));
   }, [queue]);
-  /** Removes cards with a 5 s « Annuler »; the PATCH leaves when the toast expires. */
-  const removeCards = useCallback((ids: string[]) => {
+  /** The removal is final: the PATCH leaves. */
+  const endUndo = useCallback(() => { const u = undoRef.current; if (!u) return; window.clearTimeout(u.timer); u.cards.forEach((c) => queue(c.id, { removed: true })); setUndo(null); }, [queue, setUndo]);
+  /** Takes cards off with a 5 s « Annuler »; the PATCH leaves when it expires. */
+  const takeOff = useCallback((ids: string[]) => {
     // Measures (spec §6): the card Mo just produced, removed within 30 s, was not what was wanted.
     const lt = lastTurn.current;
     if (lt && ids.some((id) => cardRemovedTooSoon(lt, id, Date.now()))) patchTurn(lt.id, { misunderstood: true });
-    const b = boardStateRef.current; if (!b || !ids.length) return;
+    const b = boardStateRef.current; if (!b) return;
     const removed = b.cards.filter((c) => ids.includes(c.id));
     if (!removed.length) return;
+    endUndo();
+    // Closed by the person while Mo works: it is not something the answer shows.
+    cardsAtStart.current = cardsAtStart.current.filter((c) => !ids.includes(c.id));
     const gone = new Set(removed.filter(isFrame).map((f) => f.id));
-    setBoard((bb) => (bb ? { ...bb, cards: bb.cards.filter((c) => !ids.includes(c.id)).map((c) => (c.frame && gone.has(c.frame) ? ({ ...c, frame: undefined } as MoCard) : c)) } : bb));
+    const freed = b.cards.flatMap((c) => (c.frame && gone.has(c.frame) && !ids.includes(c.id) ? [{ id: c.id, frame: c.frame }] : []));
+    const without = (bb: MoBoardData | null) => (bb ? { ...bb, cards: bb.cards.filter((c) => !ids.includes(c.id)).map((c) => (c.frame && gone.has(c.frame) ? ({ ...c, frame: undefined } as MoCard) : c)) } : bb);
+    boardStateRef.current = without(boardStateRef.current);
+    setBoard(without);
     setSelected((s) => { const n = new Set(s); ids.forEach((i) => n.delete(i)); return n; });
-    setUndo((u) => {
-      if (u) { window.clearTimeout(u.timer); u.cards.forEach((c) => queue(c.id, { removed: true })); }
-      const timer = window.setTimeout(() => { removed.forEach((c) => queue(c.id, { removed: true })); setUndo(null); }, 5000);
-      return { cards: removed, timer };
-    });
-  }, [queue, patchTurn]);
-  const undoRemove = useCallback(() => {
-    setUndo((u) => {
-      if (!u) return null;
-      window.clearTimeout(u.timer);
-      setBoard((b) => (b ? { ...b, cards: [...b.cards, ...u.cards.filter((c) => !b.cards.some((x) => x.id === c.id))] } : b));
-      return null;
-    });
-  }, []);
-  const onClose = useCallback((id: string) => removeCards([id]), [removeCards]);
+    setUndo({ cards: removed, freed, timer: window.setTimeout(endUndo, 5000) });
+  }, [patchTurn, endUndo, setUndo]);
+  const putBack = useCallback((ids: string[]): boolean => {
+    const u = undoRef.current;
+    if (!u || !u.cards.some((c) => ids.includes(c.id))) return false;
+    window.clearTimeout(u.timer);
+    const inFrame = new Map(u.freed.map((f) => [f.id, f.frame]));
+    const back = (b: MoBoardData | null) => (b ? { ...b, cards: [...b.cards.map((c) => (inFrame.has(c.id) ? ({ ...c, frame: inFrame.get(c.id) } as MoCard) : c)), ...u.cards.filter((c) => !b.cards.some((x) => x.id === c.id))] } : b);
+    boardStateRef.current = back(boardStateRef.current);
+    setBoard(back);
+    setUndo(null);
+    return true;
+  }, [setUndo]);
+  const space = useBoardSpace({ boardRef, stageRef, boardStateRef, setBoard, save: queue, selected, setSelected, remove: takeOff, restore: putBack, clientsRef });
+  const { api, guides, onMove, onMoveEnd, onResizeStart, onResize, onResizeEnd } = space;
+  useEffect(() => { toHomeRef.current = space.toHome; fromHomeRef.current = space.fromHome; }, [space.toHome, space.fromHome]);
+  leavePage.current = () => { endUndo(); if (flushTimer.current) window.clearTimeout(flushTimer.current); flush(); api.reset(); };
+  useEffect(() => () => leavePage.current(), []);
+  boardOrderRef.current = (text) => {
+    const done = space.command(text, lastTurn.current?.at ?? null);
+    if (!done) return false;
+    setError(null);
+    // « Laquelle je ferme ? » is answered, or no longer the question. Any other question stays.
+    setChoice((c) => (c?.question === WHICH_TO_CLOSE ? null : c));
+    if (done === true) return true;
+    // Closing without knowing which card: nothing is closed, the person says.
+    if (runRef.current || actingRef.current) { space.say("Laquelle ? Clique sur la carte, puis dis « ferme-la »."); return true; }
+    setChoice({ question: WHICH_TO_CLOSE, chips: done.ask.slice(0, MAX_CHIPS).map((c) => ({ label: c.title.length > 32 ? `${c.title.slice(0, 31)}…` : c.title, onPick: () => { setChoice(null); api.close([c.id]); } })) });
+    tell(WHICH_TO_CLOSE, { question: true });
+    return true;
+  };
+  const onClose = useCallback((id: string) => api.close([id]), [api]);
+  /** The hands over the board, read by the camera (components/mo/hands): off until asked for. */
+  const hands = useHands({ api, stageRef, onFront, say: space.say, blocked: !!menu || palette.open || conversation.intro });
+  handsOrderRef.current = hands.order;
   const onFocusRef = useCallback((id: string) => {
     const c = boardStateRef.current?.cards.find((x) => x.id === id);
     if (c) { boardRef.current?.focus(rectOf(c)); onFront(id); }
@@ -741,7 +848,9 @@ export function MoPage() {
     const sel = creatives.filter((c) => selectedRef.current.has(c.id));
     if (sel.length === 1) return sel[0];
     const latest = (list: typeof creatives) => [...list].sort((a, c) => (c.at > a.at ? 1 : c.at < a.at ? -1 : 0))[0] ?? null;
-    return latest(creatives.filter((c) => freshRef.current.has(c.id))) ?? latest(creatives);
+    // A Variations form with nothing made yet has no visual to point at.
+    const filled = creatives.filter((c) => c.items.length > 0 || !isVariationsCard(c));
+    return latest(filled.filter((c) => freshRef.current.has(c.id))) ?? latest(filled);
   }, []);
 
   /** The card an export to Google Sheets is about (table, KPI, creatives): the one selected, else the freshest, else the latest on the board. */
@@ -786,19 +895,22 @@ export function MoPage() {
         const base = { ...body };
         setChoice({ question: "Dans quel ensemble ?", chips: j.needs.adset.map((t) => ({ label: `${t.adset}${t.spend_30d ? ` · ${t.spend_30d} € / 30 j` : ""}`, onPick: () => { setChoice(null); void act({ ...base, adsetId: t.adsetId }, opts); } })) });
       }
-      if (j.say) { setLastSaid((s) => ({ you: s?.you ?? "", mo: j.say! })); if (!muted) speakRef.current(j.say); }
+      if (j.say) { setLastSaid((s) => ({ you: s?.you ?? "", mo: j.say! })); tell(j.say, { shown: !!(j.card || j.cardIds?.length || j.open) || body.action === "verdict", question: !!j.needs }); }
       if (j.open) window.setTimeout(() => router.push(j.open!), 500);
       return j;
     } catch (e) {
-      setError(e instanceof Error ? e.message : "L'action a échoué.");
+      const msg = e instanceof Error ? e.message : "L'action a échoué.";
+      setError(msg);
+      tell(msg, { failed: true });
       return null;
     } finally {
       setActing(null);
     }
-  }, [loadBoard, muted, router]);
+  }, [loadBoard, router, setActing, tell]);
 
   const onItemAction = useCallback((cardId: string, index: number, action: CreativeAction) => {
-    const body: Record<string, unknown> = action === "keep" || action === "cut" ? { action: "verdict", verdict: action } : action === "metrics" ? { action: "creative_metrics" } : action === "figcraft" || action === "photocraft" ? { action: "open_editor", editor: action } : action === "drive" ? { action: "drive" } : { action: "publish_prepare" };
+    const item = boardStateRef.current?.cards.find((c): c is Extract<MoCard, { type: "creatives" }> => c.id === cardId && c.type === "creatives")?.items[index];
+    const body: Record<string, unknown> = action === "variations" ? { action: "variations_open", ...(item?.adId ? { adId: item.adId } : {}), ...(item?.assetId ? { assetId: item.assetId } : {}) } : action === "keep" || action === "cut" ? { action: "verdict", verdict: action } : action === "metrics" ? { action: "creative_metrics" } : action === "figcraft" || action === "photocraft" ? { action: "open_editor", editor: action } : action === "drive" ? { action: "drive" } : { action: "publish_prepare" };
     void act({ ...body, cardId, item: index }, { cardId, key: `item:${index}:${action}` });
   }, [act]);
   /** A table worked like a spreadsheet: shown at once (same pure function as the server), then saved — edits of one board go up in order. */
@@ -811,17 +923,16 @@ export function MoPage() {
       .catch(() => setError("Le tableau n'a pas pu être enregistré."));
   }, []);
 
-  /** The monthly workshop: a text or a verdict is shown at once then saved in order; a dropped creative and the publication go through `act` (the server reads the creative, builds the deck). */
-  const onMonthly = useCallback((cardId: string, op: MonthlyOp) => {
-    const b = boardStateRef.current; if (!b) return;
-    if ("publish" in op) { void act({ action: "monthly_publish", cardId }, { cardId, key: "monthly_publish" }); return; }
-    if ("from" in op) { void act({ action: "monthly", cardId, from: op.from }, { cardId, key: "monthly_drop" }); return; }
-    setBoard((bb) => (bb ? { ...bb, cards: bb.cards.map((c): MoCard => (c.id === cardId && c.type === "monthly" ? { ...c, doc: applyMonthlyEdit(c.doc, op.edit) } : c)) } : bb));
-    tableSaves.current = tableSaves.current.then(() => fetch(`/api/mo/${b.id}/act`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "monthly", cardId, edit: op.edit }) }))
-      .then((res) => { if (res instanceof Response && !res.ok) setError("Le monthly n'a pas pu être enregistré."); })
-      .catch(() => setError("Le monthly n'a pas pu être enregistré."));
-  }, [act]);
+  /** The monthly workshop: its texts, its writing, its deck and its sharing (components/mo/use-monthly.ts). */
+  const onMonthly = useMonthly({ boardRef: boardStateRef, setBoard, setError, act });
 
+  /** Meta's library and the Variations card: filters, readings, the form and its button (components/mo/use-creatives.ts). */
+  const sayCreatives = useCallback((text: string, failed?: boolean) => { if (!failed) setLastSaid((s) => ({ you: s?.you ?? "", mo: text })); tell(text, failed ? { failed: true } : { shown: true }); }, [tell]);
+  const creatives = useCreatives({ board, boardRef: boardStateRef, selectedRef, setBoard, setError, say: sayCreatives });
+  libraryOrderRef.current = creatives.order;
+
+  /** A write prepared for HQ: the click is the agreement to what the card shows. */
+  const onHqDraft = useCallback((cardId: string, digest: string | null) => { void act(digest ? { action: "hq_confirm", cardId, digest } : { action: "hq_cancel", cardId }, { cardId, key: "hq" }); }, [act]);
   const onConfirmPublish = useCallback((cardId: string, edits: PublishEdits) => { void act({ action: "publish_confirm", cardId, ...edits }, { cardId, key: "confirm" }); }, [act]);
   /** « Google Sheet » in a card's header (or S on the selected card): its rows exported, the link lands on the card. */
   const onCardAction = useCallback((cardId: string, action: WholeCardAction) => { if (action === "sheet") void act({ action: "sheet", cardId }, { cardId, key: "sheet" }); }, [act]);
@@ -837,7 +948,7 @@ export function MoPage() {
       if (res.status === 428) {
         const ordered = orderClientCandidates(clientsRef.current, boardStateRef.current?.cards ?? []);
         setChoice({ question: `${file.name} : pour quel client ?`, chips: ordered.slice(0, MAX_CHIPS + 2).map((c) => ({ label: c.name, onPick: () => { setChoice(null); void uploadOne(file, up, c.id); } })) });
-        if (!muted) speakRef.current("Pour quel client ?");
+        tell("Pour quel client ?", { question: true });
         return;
       }
       if (!res.ok || !j.card) throw new Error(j.error ?? `Erreur ${res.status}`);
@@ -847,11 +958,11 @@ export function MoPage() {
       setUploads((u) => u.filter((x) => x.id !== up.id));
       if (up.preview) URL.revokeObjectURL(up.preview);
       setFresh((f) => new Set([...f, card.id]));
-      if (j.say) { setLastSaid((s) => ({ you: s?.you ?? "", mo: j.say! })); if (!muted) speakRef.current(j.say); }
+      if (j.say) { setLastSaid((s) => ({ you: s?.you ?? "", mo: j.say! })); tell(j.say, { shown: true }); }
     } catch (e) {
       setUploads((u) => u.map((x) => (x.id === up.id ? { ...x, state: "error", message: e instanceof Error ? e.message : "Le fichier n'a pas pu être rangé." } : x)));
     }
-  }, [muted]);
+  }, [tell]);
 
   /** Files dropped or pasted: a local preview at once where they land, then each one is sent. */
   const dropFiles = useCallback((files: File[], world: { x: number; y: number }) => {
@@ -870,49 +981,58 @@ export function MoPage() {
     if (files.length > MAX_DROP_FILES) setError(`${MAX_DROP_FILES} fichiers à la fois au plus : les suivants n'ont pas été pris.`);
   }, [uploadOne]);
 
-  /** « Ranger » : frame by frame (each sized to its cards), then the free cards by turn — masonry, one line (`row`) or one column (`column`); every card moved and saved, then fit. */
-  const arrange = useCallback((layout: ArrangeLayout = "grid") => {
-    const b = boardStateRef.current; if (!b || !b.cards.length) return;
-    const pos = arrangeCards(b.cards, undefined, layout);
-    const cards = b.cards.map((c): MoCard => { const p = pos.get(c.id); if (!p) return c; const w = p.w ?? c.w, h = p.h ?? c.h; return p.x !== c.x || p.y !== c.y || w !== c.w || h !== c.h ? ({ ...c, x: p.x, y: p.y, w, ...(h !== undefined ? { h } : {}) } as MoCard) : c; });
-    cards.forEach((c, i) => { if (c !== b.cards[i]) queue(c.id, { x: c.x, y: c.y, ...(isFrame(c) ? { w: c.w, h: c.h } : {}) }); });
-    setBoard({ ...b, cards });
-    window.setTimeout(() => boardRef.current?.fit(cards.map(rectOf), 90), 30);
-  }, [queue]);
-  const fitAll = useCallback(() => { const b = boardStateRef.current; if (b?.cards.length) boardRef.current?.fit(b.cards.map(rectOf), 90); }, []);
+  /** « Ranger » : frame by frame (each sized to its cards), then the free cards by turn — masonry, one line (`row`) or one column (`column`). */
+  const arrange = useCallback((layout: ArrangeLayout = "grid") => api.arrange(layout), [api]);
+  const fitAll = api.fitAll;
   const fitFresh = useCallback(() => { const b = boardStateRef.current; const rects = (b?.cards ?? []).filter((c) => fresh.has(c.id)).map(rectOf); if (rects.length) boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }); else fitAll(); }, [fresh, fitAll]);
 
-  // Keyboard: Esc deselect · Delete/Backspace remove · arrows nudge (Shift = 20) · ⌘/Ctrl+0 fit all · F fit new cards · R ranger · H in a line · V in a column · ⌘/Ctrl +/− zoom.
+  /** Escape: one press, one level (lib/mo/escape.ts). The one that just left the browser's full screen has done its work. */
+  const escape = useCallback(() => {
+    if (space.big.justLeft()) return;
+    switch (nextEscape({ panel: !!menu || !!choice || !!ask || conversation.intro || palette.open || !!hands.panel, speaking: voice.isSpeaking(), hands: hands.camera.phase !== "off", bigBoard: space.big.big, mic: conversation.active || voice.listening, selection: selectedRef.current.size > 0 })) {
+      // The panel of the hands is over everything else: it goes first, alone.
+      case "panel": if (hands.panel) { hands.closePanel(); return; } setMenu(null); setChoice(null); setAsk(null); conversation.dismissIntro(); setPalette((p) => (p.open ? { ...p, open: false } : p)); return;
+      case "voice": voice.hush(); return;
+      case "hands": hands.stop(); return;
+      case "board": api.setFullscreen(false); return;
+      case "mic": if (voice.listening) voice.cancel(); else conversation.close(); return;
+      case "selection": clearSelection(); return;
+      default: return;
+    }
+  }, [menu, choice, ask, palette.open, conversation, voice, clearSelection, space.big, api, hands]);
+
+  // Keyboard (lib/mo/shortcuts.ts): Esc one level back · M menus · ⇧M hands · ⇧F full screen · C conversation · Delete/Backspace remove · arrows nudge (Shift = 20) · ⌘/Ctrl+0 fit all · F fit new cards · R ranger · H in a line · V in a column · ⌘/Ctrl +/− zoom.
   useEffect(() => {
-    const isTyping = () => { const el = document.activeElement as HTMLElement | null; return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable); };
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping()) return;
-      const meta = e.metaKey || e.ctrlKey;
-      if (e.key === "Escape") { clearSelection(); setMenu(null); return; }
-      if (meta && e.key === "0") { e.preventDefault(); fitAll(); return; }
-      if (meta && (e.key === "=" || e.key === "+")) { e.preventDefault(); boardRef.current?.zoomBy(1.25); return; }
-      if (meta && e.key === "-") { e.preventDefault(); boardRef.current?.zoomBy(1 / 1.25); return; }
-      if (meta) return;
-      if (e.key === "f" || e.key === "F") { fitFresh(); return; }
-      if (e.key === "r" || e.key === "R") { arrange(); return; }
-      if (e.key === "h" || e.key === "H") { arrange("row"); return; }
-      if (e.key === "v" || e.key === "V") { arrange("column"); return; }
-      if (!selected.size) return;
-      if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); removeCards([...selected]); return; }
-      const step = e.shiftKey ? 20 : 1;
-      const d = e.key === "ArrowLeft" ? [-step, 0] : e.key === "ArrowRight" ? [step, 0] : e.key === "ArrowUp" ? [0, -step] : e.key === "ArrowDown" ? [0, step] : null;
-      if (!d) return;
-      e.preventDefault();
-      setBoard((b) => (b ? { ...b, cards: b.cards.map((c): MoCard => (selected.has(c.id) ? { ...c, x: c.x + d[0], y: c.y + d[1] } as MoCard : c)) } : b));
-      for (const id of selected) { const c = boardStateRef.current?.cards.find((x) => x.id === id); if (c) queue(id, { x: c.x + d[0], y: c.y + d[1] }); }
+      const key = boardKey({ key: e.key, shift: e.shiftKey, meta: e.metaKey || e.ctrlKey, alt: e.altKey, repeat: e.repeat, typing: isTypingIn(document.activeElement as HTMLElement | null) });
+      const nudge = (dx: number, dy: number) => { if (!selected.size) return; const step = e.shiftKey ? 20 : 1; e.preventDefault(); api.move([...selected], dx * step, dy * step); };
+      switch (key) {
+        case "escape": escape(); return;
+        case "fit_all": e.preventDefault(); fitAll(); return;
+        case "zoom_in": e.preventDefault(); api.zoomBy(1.25); return;
+        case "zoom_out": e.preventDefault(); api.zoomBy(1 / 1.25); return;
+        case "conversation": if (!palette.open) conversation.toggle(); return;
+        case "hands": if (!palette.open) hands.toggle(); return;
+        case "rails": if (!palette.open) space.toggleRails(); return;
+        case "fullscreen": if (!palette.open) { e.preventDefault(); api.setFullscreen(!api.isFullscreen()); } return;
+        case "fit_fresh": fitFresh(); return;
+        case "arrange": arrange(); return;
+        case "arrange_row": arrange("row"); return;
+        case "arrange_column": arrange("column"); return;
+        case "remove": if (selected.size) { e.preventDefault(); api.close([...selected]); } return;
+        case "left": nudge(-1, 0); return;
+        case "right": nudge(1, 0); return;
+        case "up": nudge(0, -1); return;
+        case "down": nudge(0, 1); return;
+        default: return;
+      }
     };
     window.addEventListener("keydown", onKey);
     // ⌘K is Mo's palette here (the app's own ⌘K listens on the window too: captured first, stopped).
-    const onPalette = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); setPalette((p) => ({ open: !p.open, mode: "all" })); } };
+    const onPalette = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); if (!hands.panel) setPalette((p) => ({ open: !p.open, mode: "all" })); } };
     window.addEventListener("keydown", onPalette, true);
     return () => { window.removeEventListener("keydown", onKey); window.removeEventListener("keydown", onPalette, true); };
-  }, [selected, clearSelection, fitAll, fitFresh, arrange, removeCards, queue]);
-  useEffect(() => () => { cancelAnimationFrame(commitRaf.current); if (undo) window.clearTimeout(undo.timer); }, [undo]);
+  }, [selected, escape, conversation, palette.open, fitAll, fitFresh, arrange, api, space, hands]);
 
   const frameList = useMemo(() => framesOf(board?.cards ?? []), [board]);
   const foldedFrames = useMemo(() => new Set(frameList.filter((f) => f.minimized).map((f) => f.id)), [frameList]);
@@ -928,9 +1048,9 @@ export function MoPage() {
     return [{ id: c.id, d: linkPath(anchors), mid: { x: (anchors.a.x + anchors.b.x) / 2, y: (anchors.a.y + anchors.b.y) / 2 } }];
   }), [board]);
 
-  const mood: WaveMood = intro ? "intro" : voice.listening ? "listening" : run || acting ? "thinking" : voice.speaking ? "speaking" : "idle";
-  const running = useMemo(() => (run ? { label: moStatusLabel(run.activity, run.jobId.startsWith("quick") ? (run.jobId as `quick:${string}`) : "model"), startedAt: run.startedAt, onStop: () => { if (!run.jobId.startsWith("quick") && run.jobId !== "pending") void stopJob(run.jobId).catch(() => undefined); } }
-    : acting ? { label: actStatusLabel(acting.action), startedAt: acting.startedAt, onStop: () => undefined } : null), [run, acting]);
+  const mood: WaveMood = intro ? "intro" : voice.listening || conversation.state.held || conversation.state.phase === "hearing" ? "listening" : run || acting ? "thinking" : voice.speaking ? "speaking" : "idle";
+  const running = useMemo(() => (run ? { label: moStatusLabel(run.activity, run.jobId.startsWith("quick") ? (run.jobId as `quick:${string}`) : "model"), startedAt: run.startedAt, onStop: () => { if (!stopTurn()) setError("Ce qui est en cours ne peut plus être arrêté."); } }
+    : acting ? { label: actStatusLabel(acting.action), startedAt: acting.startedAt, onStop: () => setError("Ce qui est en cours ne peut plus être arrêté.") } : null), [run, acting, stopTurn]);
 
   /** An « ask » card answered: the option is the next message, the card leaves quietly. */
   const onAnswer = useCallback((id: string, option: string) => {
@@ -953,6 +1073,8 @@ export function MoPage() {
     }
     return { question: ask.question, chips: PERIOD_OPTIONS.map((p) => ({ label: p.label, onPick: () => pick(completeQuickAsk(ask, p)) })) };
   }, [ask, board, send, typeOther]);
+
+  useEffect(() => { chipsRef.current = composerAsk ?? choice; }, [composerAsk, choice]);
 
   // ── Workspace: pages, frames menu, palette, journal ───────────────────
   const openPageSafe = useCallback((id: string, focusIds?: string[]) => { void openPage(id, focusIds).catch((e) => setError(e instanceof Error ? e.message : "Page introuvable")); }, [openPage]);
@@ -1009,10 +1131,11 @@ export function MoPage() {
   const menuFrameHasPage = !!menuFrame && board?.kind === "client" && board.clientId === menuFrame.clientId;
   const currentTitle = board ? pageTitle({ kind: board.kind, title: board.title, clientName: pages?.client.find((p) => p.id === board.id)?.clientName }) : "";
   const railTop = "top-14", railBottom = "bottom-28";
+  const big = space.big.big;
 
   return (
     <div className="fixed inset-0 z-[70] bg-ui-bg text-ui-fg overflow-hidden" data-mo-ready={board ? "1" : undefined} data-mo-page-kind={board?.kind}>
-      <WaveCanvas mood={mood} level={voice.level} levelRef={voice.levelRef} className="absolute inset-0 w-full h-full pointer-events-none" />
+      <WaveCanvas mood={mood} level={conversation.state.micOpen ? conversation.level : voice.level} levelRef={conversation.state.micOpen ? conversation.levelRef : voice.levelRef} className="absolute inset-0 w-full h-full pointer-events-none" />
 
 
       {/* Intro wordmark */}
@@ -1022,8 +1145,8 @@ export function MoPage() {
       </div>
 
       {/* Board — inset by the open rails, so « tout voir » and the focus on a card fit between them */}
-      <div className="absolute inset-y-0" style={{ left: railLeft ? 272 : 0, right: railRight ? 320 : 0 }}>
-      <Board ref={boardRef} className="absolute inset-0" onViewChange={(v) => { kRef.current = v.k; rememberView(v); }} onBackgroundClick={clearSelection} onDropFiles={dropFiles} onPasteFiles={dropFiles}
+      <div ref={stageRef} className="absolute inset-y-0" style={space.insets} onPointerMove={(e) => { const id = (e.target as HTMLElement).closest<HTMLElement>("[data-card]")?.dataset.cardId; if (id) api.aim(id); }}>
+      <Board ref={boardRef} className="absolute inset-0" onViewChange={(v) => { kRef.current = v.k; rememberView(v); }} onZoom={api.zoomBy} onBackgroundClick={() => { clearSelection(); if (space.overlay && (space.rails.left || space.rails.right)) space.closeOverlay(); }} onDropFiles={dropFiles} onPasteFiles={dropFiles}
         underlay={links.length ? (
           <svg className="absolute left-0 top-0 overflow-visible pointer-events-none" width={1} height={1}>
             <defs>
@@ -1042,13 +1165,17 @@ export function MoPage() {
             })}
           </svg>
         ) : null}
-        overlay={guides.length ? (
+        overlay={<>{space.lit?.rects.map((rect, i) => (
+          <div key={i} data-mo-lit className="absolute left-0 top-0 rounded-xl ring-4 ring-ui-accent pointer-events-none" style={{ transform: `translate(${rect.x}px, ${rect.y}px)`, width: rect.w, height: rect.h, zIndex: 1_000_000_001 }}>
+            {i === 0 && space.lit!.text && <span className="absolute left-0 bottom-full origin-bottom-left whitespace-nowrap rounded-full bg-ui-accent px-2.5 py-1 text-[12px] font-medium text-ui-on-accent" style={{ transform: `scale(${1 / space.lit!.k})`, marginBottom: 8 }}>{space.lit!.text}</span>}
+          </div>
+        ))}{guides.length ? (
           <svg className="absolute left-0 top-0 overflow-visible pointer-events-none" width={1} height={1}>
             {guides.map((g, i) => g.axis === "x"
               ? <line key={i} x1={g.pos} x2={g.pos} y1={g.from} y2={g.to} stroke="rgba(167,139,250,0.6)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
               : <line key={i} y1={g.pos} y2={g.pos} x1={g.from} x2={g.to} stroke="rgba(167,139,250,0.6)" strokeWidth={1} vectorEffect="non-scaling-stroke" />)}
           </svg>
-        ) : null}
+        ) : null}</>}
       >
         {frameList.map((f) => (
           <MoFrameView key={f.id} frame={f as MoFrame} count={frameCounts.get(f.id) ?? 0} selected={selected.has(f.id)} getK={getK}
@@ -1056,51 +1183,66 @@ export function MoPage() {
             onSelect={onSelect} onToggle={onToggle} onMenu={onFrameMenu} onOpenPage={onFrameOpenPage} />
         ))}
         {ghostFrame && <MoGhostFrame rect={ghostFrame.rect} name={ghostFrame.name} color={ghostFrame.color} />}
+        <MoClients value={clientNames}>
         {sortedCards.map((c) => (
           <MoCardView key={c.id} card={c} fresh={fresh.has(c.id)} delayMs={(freshOrder.get(c.id) ?? 0) * 60} selected={selected.has(c.id)} refTitle={c.ref ? titles.get(c.ref) ?? null : null} getK={getK}
             onMove={onMove} onMoveEnd={onMoveEnd} onResizeStart={onResizeStart} onResize={onResize} onResizeEnd={onResizeEnd}
             onFront={onFront} onSelect={onSelect} onToggle={onToggle} onClose={onClose} onFocusRef={onFocusRef} onHoverRef={onHoverRef} onAnswer={onAnswer}
-            onItemAction={onItemAction} onItemHover={onItemHover} onConfirmPublish={onConfirmPublish} onTableEdit={onTableEdit} onMonthly={onMonthly} onCardAction={onCardAction} busy={acting?.cardId === c.id ? acting.key : null} />
+            onItemAction={onItemAction} onItemHover={onItemHover} onConfirmPublish={onConfirmPublish} onTableEdit={onTableEdit} onMonthly={onMonthly} onCreative={creatives.onOp} onHqDraft={onHqDraft} onCardAction={onCardAction} busy={acting?.cardId === c.id ? acting.key : creatives.busyOf(c.id)} />
         ))}
-        {ghost && <MoGhostCard ghost={ghost} onRetry={() => { setGhost(null); void send(ghost.text); }} onClose={() => setGhost(null)} />}
+        </MoClients>
+        {ghost && <MoGhostCard ghost={ghost} onRetry={() => { setGhost(null); void send(ghost.text, { via: lastVia.current, again: true }); }} onClose={() => setGhost(null)} />}
         {uploads.map((up) => <MoUploadCard key={up.id} up={up} onClose={() => { if (up.preview) URL.revokeObjectURL(up.preview); setUploads((u) => u.filter((x) => x.id !== up.id)); }} />)}
       </Board>
+      <HandsLayer hands={hands} stageRef={stageRef} covered={space.overlay && space.rails.right ? 340 : 0} />
       </div>
 
       {/* Board toolbar: ranger · fit · shortcuts — and the undo toast after a removal */}
-      <div className="absolute bottom-5 left-5 flex items-center gap-1.5 pointer-events-auto">
+      {!big && <div className="absolute bottom-5 left-5 flex items-center gap-1.5 pointer-events-auto">
         <button type="button" onClick={() => arrange()} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Ranger les cartes (R)"><LayoutGrid className="w-3.5 h-3.5" /> Ranger</button>
         <button type="button" onClick={() => arrange("row")} className="inline-flex items-center justify-center rounded-full border border-ui-line bg-black/50 backdrop-blur w-7 h-7 text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Ranger en ligne, de gauche à droite (H)" aria-label="Ranger en ligne"><Columns3 className="w-3.5 h-3.5" /></button>
         <button type="button" onClick={() => arrange("column")} className="inline-flex items-center justify-center rounded-full border border-ui-line bg-black/50 backdrop-blur w-7 h-7 text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Ranger en colonne, de haut en bas (V)" aria-label="Ranger en colonne"><Rows3 className="w-3.5 h-3.5" /></button>
-        <span className="hidden md:inline text-[10px] text-ui-muted ml-1">⌘K clients, actions, pages · ⌘0 tout voir · F nouvelles cartes · R ranger · H en ligne · V en colonne · Suppr retirer · G garder · X couper · P publier · glisse un fichier</span>
+        <span className="hidden md:inline text-[11px] text-ui-muted ml-1 cursor-help" title="⌘K clients, actions, pages · M menus · Maj+M mains · Maj+F plein écran · ⌘0 tout voir · F nouvelles cartes · R ranger · H en ligne · V en colonne · Suppr retirer · C conversation · G garder · X couper · P publier · glisse un fichier">Raccourcis</span>
+      </div>}
+
+      {/* What an order just did, what can be undone, the browser's full screen when it asks for a click */}
+      <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2 pointer-events-none" role="status">
+        {undo && (
+          <Toast text={undo.cards.length > 1 ? `${undo.cards.length} cartes retirées` : undo.cards[0].type === "frame" ? "Cadre retiré, ses cartes restent" : "Carte retirée"} action="Annuler" onAction={() => putBack(undo.cards.map((c) => c.id))} />
+        )}
+        {space.note && <Toast text={space.note.text} action={space.note.undoable ? "Annuler" : undefined} onAction={space.undo} />}
+        {space.big.offer && <Toast text="Le tableau remplit la fenêtre" action="Tout l'écran" onAction={space.big.fill} />}
       </div>
-      {undo && (
-        <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-3 rounded-full border border-ui-line bg-ui-bg/95 backdrop-blur px-4 py-2 text-xs text-ui-fg shadow-xl pointer-events-auto">
-          {undo.cards.length > 1 ? `${undo.cards.length} cartes retirées` : "Carte retirée"}
-          <button type="button" onClick={undoRemove} className="font-medium text-ui-accent-ink hover:text-ui-fg">Annuler</button>
-        </div>
+      {big && (
+        <button type="button" data-mo-fullscreen="off" onClick={() => api.setFullscreen(false)} className="absolute top-3 right-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-ui-bg/85 backdrop-blur px-3 py-1.5 text-xs text-ui-fg hover:bg-ui-raised" title="Quitter le plein écran (Maj+F ou Échap)"><Minimize className="w-3.5 h-3.5" /> Quitter</button>
       )}
 
       {/* Top bar */}
-      <div className="absolute top-0 left-0 right-0 flex items-center justify-between px-4 py-3 pointer-events-none">
+      {!big && <div className="absolute top-0 left-0 right-0 flex items-center justify-between px-4 py-3 pointer-events-none">
         <div className="flex items-center gap-2 pointer-events-auto">
           <Link href="/cockpit" className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised"><ArrowLeft className="w-3.5 h-3.5" /> Quitter</Link>
-          <button type="button" data-rail-toggle="left" onClick={() => toggleRail("left")} className={`inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-2.5 py-1.5 text-xs hover:bg-ui-raised ${railLeft ? "text-ui-accent-ink" : "text-ui-fg2"}`} title="Pages (rail de gauche)"><PanelLeft className="w-3.5 h-3.5" /></button>
           <div data-mo-page-title className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg max-w-[320px]">
             {board?.kind === "client" ? <Briefcase className="w-3.5 h-3.5 text-ui-accent-ink shrink-0" /> : <span className="w-2 h-2 rounded-full bg-ui-accent shrink-0" />}<span className="truncate">{currentTitle || "…"}</span>
           </div>
         </div>
         <div className="flex items-center gap-2 pointer-events-auto">
           <button type="button" data-mo-palette-button onClick={() => setPalette({ open: true, mode: "all" })} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Clients, actions, pages (⌘K)"><Search className="w-3.5 h-3.5" /> <span className="hidden md:inline">Rechercher</span> <kbd className="hidden md:inline text-[10px] text-ui-muted border border-ui-line rounded px-1">⌘K</kbd></button>
-          <button type="button" onClick={fitAll} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Tout voir"><Maximize2 className="w-3.5 h-3.5" /> Tout voir</button>
-          <button type="button" onClick={() => { setMuted((m) => { if (!m) voice.hush(); return !m; }); }} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-2.5 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title={muted ? "Réactiver la voix de Mo" : "Couper la voix de Mo"}>{muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}</button>
-          <button type="button" data-rail-toggle="right" onClick={() => toggleRail("right")} className={`inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-2.5 py-1.5 text-xs hover:bg-ui-raised ${railRight ? "text-ui-accent-ink" : "text-ui-fg2"}`} title="Journal du jour (rail de droite)"><PanelRight className="w-3.5 h-3.5" /></button>
+          <button type="button" onClick={fitAll} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Tout voir (⌘0)"><Scan className="w-3.5 h-3.5" /> Tout voir</button>
+          <label className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur pl-2.5 pr-1.5 py-1 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title={`Voix de Mo : ${VOICE_MODES.find((m) => m.mode === speech.mode)?.hint}`}>
+            {speech.mode === "muted" ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            <select data-mo-voice-mode aria-label="Voix de Mo" value={speech.mode} onChange={(e) => { speech.setMode(e.target.value as VoiceMode); e.target.blur(); }} className="bg-transparent py-0.5 text-xs text-inherit focus:outline-none cursor-pointer">
+              {VOICE_MODES.map((m) => <option key={m.mode} value={m.mode} className="bg-ui-card text-ui-fg">{m.label}</option>)}
+            </select>
+          </label>
+          <button type="button" data-mo-fullscreen="on" onClick={() => api.setFullscreen(true)} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Le tableau sur tout l'écran, sans les menus (Maj+F)"><Expand className="w-3.5 h-3.5" /> Plein écran</button>
         </div>
-      </div>
+      </div>}
 
-      {/* Rails: pages on the left, the journal of the day on the right */}
-      {railLeft && <PagesRail pages={pages} currentId={board?.id ?? null} onOpen={openPageSafe} onNewFree={() => void createBoard().catch((e) => setError(e.message))} onNewClient={() => setPalette({ open: true, mode: "client-page" })} onRename={(id, t) => void renamePage(id, t)} onArchive={(id) => void archivePage(id)} className={`absolute left-4 ${railTop} ${railBottom} w-60 z-10 pointer-events-auto`} />}
-      {railRight && <JournalRail day={journal.day} entries={journal.entries} loading={journal.loading} onDay={(day) => setJournal((j) => ({ ...j, day }))} onOpen={onJournalOpen} className={`absolute right-4 ${railTop} ${railBottom} w-72 z-10 pointer-events-auto`} />}
+      {/* Menus: pages on the left, the journal of the day on the right, each with its handle on the edge */}
+      {space.rails.left && <div id="mo-rail-left" className={`absolute left-4 ${railTop} ${railBottom} w-60 z-10 pointer-events-auto mo-rail-in-left`}><PagesRail pages={pages} currentId={board?.id ?? null} onOpen={openPageSafe} onNewFree={() => void createBoard().catch((e) => setError(e.message))} onNewClient={() => setPalette({ open: true, mode: "client-page" })} onRename={(id, t) => void renamePage(id, t)} onArchive={(id) => void archivePage(id)} className="h-full" /></div>}
+      {space.rails.right && <div id="mo-rail-right" className={`absolute right-4 ${railTop} ${railBottom} w-72 z-10 pointer-events-auto mo-rail-in-right`}><JournalRail day={journal.day} entries={journal.entries} loading={journal.loading} onDay={(day) => setJournal((j) => ({ ...j, day }))} onOpen={onJournalOpen} className="h-full" /></div>}
+      <EdgeHandle side="left" open={space.rails.left} offset={space.rails.left ? 256 : 0} quiet={big} onToggle={() => space.toggleRail("left")} />
+      <EdgeHandle side="right" open={space.rails.right} offset={space.rails.right ? 304 : 0} quiet={big} onToggle={() => space.toggleRail("right")} />
 
       {/* Menu of a frame */}
       {menu && menuFrame && (
@@ -1111,14 +1253,17 @@ export function MoPage() {
             {!menuFrameHasPage && <button type="button" data-menu-detach onClick={() => void detachFrame(menuFrame.id)} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-ui-accent-ink hover:bg-ui-raised"><FileOutput className="w-3.5 h-3.5" /> Détacher en page</button>}
             <button type="button" onClick={() => { setMenu(null); focusFrame(menuFrame.clientId); }} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-ui-fg hover:bg-ui-raised"><Maximize2 className="w-3.5 h-3.5" /> Voir le cadre</button>
             <button type="button" onClick={() => { setMenu(null); onToggle(menuFrame.id); }} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-ui-fg hover:bg-ui-raised">{menuFrame.minimized ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />} {menuFrame.minimized ? "Déplier" : "Replier"}</button>
-            <button type="button" onClick={() => { setMenu(null); removeCards([menuFrame.id]); }} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-ui-fg2 hover:text-rose-300 hover:bg-ui-raised"><X className="w-3.5 h-3.5 shrink-0" /> <span className="whitespace-nowrap">Retirer le cadre <span className="text-ui-muted">(les cartes restent)</span></span></button>
+            <button type="button" onClick={() => { setMenu(null); api.close([menuFrame.id]); }} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-ui-fg2 hover:text-rose-300 hover:bg-ui-raised"><X className="w-3.5 h-3.5 shrink-0" /> <span className="whitespace-nowrap">Retirer le cadre <span className="text-ui-muted">(les cartes restent)</span></span></button>
           </div>
         </>
       )}
 
       {/* ⌘K */}
       <MoPalette open={palette.open} mode={palette.mode} onMode={(mode) => setPalette({ open: true, mode })} onClose={() => setPalette((p) => ({ ...p, open: false }))} pages={pages} currentId={board?.id ?? null} framed={framedClients} hasSelection={selected.size > 0}
-        onPickClient={pickClient} onOpenPage={openPageSafe} onNewFree={() => void createBoard().catch((e) => setError(e.message))} onSend={(t) => void send(t)} onArrange={arrange} onFitAll={fitAll} onPublishSelection={publishSelection} />
+        onPickClient={pickClient} onOpenPage={openPageSafe} onNewFree={() => void createBoard().catch((e) => setError(e.message))} onSend={(t) => void send(t)} onArrange={arrange} onFitAll={fitAll} onPublishSelection={publishSelection} onHands={hands.toggle} onHandsTutorial={hands.openTutorial} handsOn={hands.on} />
+
+      {/* The welcome and the tutorial of the hands */}
+      {hands.panel && <HandsPanel hands={hands} />}
 
       {/* Empty state */}
       {board && !board.cards.length && !run && !intro && !ghost && (
@@ -1131,7 +1276,17 @@ export function MoPage() {
       )}
 
       {/* Bottom: the composer (always there) */}
-      <Composer ref={composerRef} voice={voice} running={running} lastSaid={lastSaid} error={error} ask={composerAsk ?? choice} onSend={(t) => void send(t)} onEscape={() => { clearSelection(); setChoice(null); }} onFocus={warm} onBegin={warm} onThumbsDown={() => patchTurn(lastTurn.current?.id ?? null, { misunderstood: true })} className="absolute inset-x-0 bottom-0 pb-5" />
+      <Composer ref={composerRef} compact={big} voice={voice} conversation={conversation} hands={hands} queue={queued} onDropQueued={dropQueued} onListen={speech.listen} running={running} lastSaid={lastSaid} error={error ?? conversation.state.error} ask={composerAsk ?? choice} onSend={(t) => void send(t)} onEscape={escape} onFocus={warm} onBegin={() => { warm(); silencedByTalk.current = voice.isSpeaking(); }} onThumbsDown={() => patchTurn(lastTurn.current?.id ?? null, { misunderstood: true })} className="absolute inset-x-0 bottom-0 pb-5" />
+    </div>
+  );
+}
+
+/** One line at the top of the board, with at most one thing to do about it. */
+function Toast({ text, action, onAction }: { text: string; action?: string; onAction: () => void }) {
+  return (
+    <div data-mo-note className="inline-flex items-center gap-3 rounded-full border border-ui-line bg-ui-bg/95 backdrop-blur px-4 py-2 text-xs text-ui-fg shadow-xl pointer-events-auto">
+      {text}
+      {action && <button type="button" onClick={onAction} className="font-medium text-ui-accent-ink hover:text-ui-fg">{action}</button>}
     </div>
   );
 }

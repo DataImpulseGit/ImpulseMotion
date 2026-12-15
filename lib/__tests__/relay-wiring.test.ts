@@ -121,6 +121,8 @@ async function startRelay(extraEnv: Record<string, string> = {}) {
       MAX_ACCOUNTS_FILE: path.join(root, "accounts.json"),
       QUOTA_STATE_FILE: path.join(root, "quota-notified.json"),
       HQ_OAUTH_FILE: path.join(root, "hq-oauth.json"),
+      // Never the real HQ, not even with a token that opens nothing.
+      HQ_MCP_URL: "http://127.0.0.1:9/mcp",
       STUB_DIR: stubDir(),
     },
     stdio: ["ignore", "pipe", "pipe"],

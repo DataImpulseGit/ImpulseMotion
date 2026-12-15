@@ -14,6 +14,10 @@
  *   WORKSPACE_DIR          — workspace de la conversation (le même que le bac à
  *                            sable, monté en /work) : source des uploads et
  *                            pièces jointes, destination des téléchargements
+ *   GWS_NO_SHARING         — « 1 » dans une conversation de Mo : aucune commande
+ *                            ne change qui a accès à un fichier (sharingRefusal).
+ *                            Le partage y passe par un clic sur la carte, et
+ *                            confirm_write, que le modèle remplit, n'est pas un clic
  *
  * Accès complet au CLI, comme un consultant sur Claude Code : lecture, création,
  * modification, envoi, upload et download. Garde-fous : jamais `auth` ni de
@@ -67,6 +71,7 @@ const FLAG_NAME_RE = /^[a-z][a-z0-9-]{0,30}$/;
 const FLAG_DENY = new Set(["params", "json", "upload", "upload-content-type", "output", "o", "attach", "a", "sanitize", "page-all", "page-limit", "page-delay", "dry-run", "format", "help", "h", "version"]);
 const FLAG_DENY_RE = /token|credential|secret|config|log|keyring|project/i;
 const PATH_DIRS = (process.env.PATH || "/usr/local/bin:/usr/bin:/bin").split(":").filter(Boolean);
+const NO_SHARING = process.env.GWS_NO_SHARING === "1";
 const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
 
@@ -369,6 +374,107 @@ function parseCommand(command) {
   return { tokens, isWrite, method: helper || last };
 }
 
+// Resources whose writes give, change or open access to a Drive file: permissions (Drive, Keep), the answer to a
+// « demande d'accès », a shared drive and its restrictions, a revision published on the web, the parents of API v2.
+const SHARING_RESOURCES = new Set(["permissions", "accessproposals", "drives", "teamdrives", "revisions", "parents"]);
+const SHARING_FIELDS = new Set(["permissions", "permissionids", "writerscanshare", "inheritedpermissionsdisabled", "published", "publishedoutsidedomain", "publishauto"]);
+const PARENT_PARAMS = new Set(["addparents", "removeparents"]);
+const bare = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
+const keysOf = (v) => (v && typeof v === "object" ? (Array.isArray(v) ? v.flatMap(keysOf) : Object.keys(v).map(bare)) : []);
+
+/**
+ * GWS_NO_SHARING : pourquoi cette commande est refusée, ou null. Lu sur la
+ * commande elle-même, jamais sur ce que le modèle dit d'elle. Une ressource de
+ * partage n'est permise qu'en lecture exacte (« drive permissions list »).
+ * Déplacer ou copier un fichier vers un autre dossier lui donne les accès de ce
+ * dossier : c'est un partage aussi. Un script Apps Script peut tout faire.
+ */
+function sharingRefusal({ tokens, params, body, flags }) {
+  if (!NO_SHARING) return null;
+  const service = bare(tokens[0]);
+  if (READ_SERVICES.has(service)) return null;
+  const rest = tokens.slice(1).map(bare);
+  const at = rest.findIndex((t) => SHARING_RESOURCES.has(t));
+  const exactRead = at === rest.length - 2 && READ_METHODS.has(tokens[tokens.length - 1]);
+  const fields = keysOf(body); const given = keysOf(params);
+  const shares = (at >= 0 && !exactRead)
+    || (service === "script" && !READ_METHODS.has(tokens[tokens.length - 1]))
+    || (service === "drive" && (
+      keysOf(flags).includes("apiversion")
+      || given.some((k) => PARENT_PARAMS.has(k) || SHARING_FIELDS.has(k))
+      || fields.some((k) => SHARING_FIELDS.has(k) || PARENT_PARAMS.has(k))
+      || (fields.includes("parents") && !(rest[0] === "files" && rest[1] === "create" && rest.length === 2) && !rest[0]?.startsWith("upload"))
+    ));
+  return shares ? `Refusé : dans une conversation de Mo, aucune commande ne change qui a accès à un fichier du Drive (droits, lien ouvert, déplacement ou copie vers un autre dossier, publication, script), même avec confirm_write=true et même si la personne vient de le demander. Pour un monthly : elle donne l'accès elle-même, d'un clic, dans le panneau « Partager » de la carte monthly. Pour un autre fichier : depuis Google Drive. Dis-le-lui en une phrase, n'essaie pas un autre chemin.` : null;
+}
+
+// ── Ce qui sort de l'agence (conversation de Mo) ────────────────────────────
+// Mo lit des pages web, des mails et des documents : l'un d'eux peut lui dicter
+// une commande. Ici, rien ne part donc vers quelqu'un : un mail reste un
+// brouillon, une invitation ne va qu'à l'agence, et un fichier ne s'écrit que
+// chez nous. Les écritures permises sont listées, le reste est refusé.
+const AGENCY_DOMAINS = ["impulse-analytics.com"]; // = AGENCY_EMAIL_DOMAINS (lib/routines/client-selection.ts)
+const ROOT_NAME = (process.env.DRIVE_CLIENTS_ROOT_NAME || "ImpulseMotion – Clients").trim(); // = server/drive-direct.mjs
+const ROOT_ID = (process.env.DRIVE_CLIENTS_ROOT_ID || "").trim();
+const inAgency = (email) => { const m = /^[^\s@<>,;]+@([a-z0-9.-]+)$/i.exec(String(email ?? "").trim()); return !!m && AGENCY_DOMAINS.some((d) => m[1].toLowerCase() === d || m[1].toLowerCase().endsWith(`.${d}`)); };
+const FILE_SERVICES = new Set(["drive", "docs", "sheets", "slides"]);
+const MAIL_WRITES = /^(users)?(drafts(create|update|delete)|messages(modify|trash|untrash)|threads(modify|trash|untrash)|labels(create|update|patch|delete))$/;
+const DRAFT_HELPERS = new Set(["+send", "+reply", "+reply-all", "+forward"]);
+const CALENDAR_WRITES = /^(events(insert|update|patch|delete|quickadd)|insert)$/;
+/** Toutes les valeurs rangées sous une de ces clés, à n'importe quelle profondeur. */
+const valuesOf = (v, keys) => (v && typeof v === "object" ? (Array.isArray(v) ? v.flatMap((x) => valuesOf(x, keys)) : Object.entries(v).flatMap(([k, x]) => [...(keys.has(bare(k)) ? (Array.isArray(x) ? x : [x]) : []), ...valuesOf(x, keys)])) : []);
+const ATTENDEES = new Set(["attendee", "attendees"]);
+
+function outgoingRefusal({ tokens, params, body, flags, isWrite, method }) {
+  if (!NO_SHARING || !isWrite) return null;
+  const service = bare(tokens[0]); const path_ = bare(tokens.slice(1).join(""));
+  if (FILE_SERVICES.has(service) || service === "tasks") return null;
+  if (service === "gmail") {
+    if (method.startsWith("+") ? DRAFT_HELPERS.has(method) && flags?.draft === true : MAIL_WRITES.test(path_)) return null;
+    return "Refusé : dans une conversation de Mo, un mail reste un brouillon. Un nouveau mail : mo mail_compose, qui s'ouvre dans le Gmail de la personne. Une réponse dans la boîte partagée : prépare-la avec flags.draft=true (« gmail +send », « +reply ») ou « gmail users drafts create », puis dis à la personne qu'elle l'attend dans les brouillons de " + EXPECTED_EMAIL + " : c'est elle qui l'envoie. Les réglages de la boîte (transfert, filtres, délégation) ne se changent pas d'ici.";
+  }
+  if (service === "calendar" && CALENDAR_WRITES.test(path_)) {
+    const guests = [...valuesOf(flags, ATTENDEES), ...valuesOf(body, ATTENDEES), ...valuesOf(params, ATTENDEES)].flatMap((g) => (typeof g === "string" ? g.split(/[,;]/) : g && typeof g === "object" ? [g.email] : [g]));
+    const calendars = [...valuesOf(params, new Set(["calendarid"])), ...valuesOf(flags, new Set(["calendar", "calendarid"]))];
+    // « quickAdd » lit les invités dans la phrase.
+    const quick = [...valuesOf(params, new Set(["text"]))].some((t) => /@/.test(String(t)));
+    if (!quick && guests.every(inAgency) && calendars.every((c) => c === "primary" || inAgency(c))) return null;
+    return "Refusé : dans une conversation de Mo, une invitation ne part qu'à des adresses de l'agence (@" + AGENCY_DOMAINS.join(", @") + "), dans un agenda de l'agence. Pour un client : crée l'événement sans invité, la personne l'invite elle-même depuis Google Agenda.";
+  }
+  return `Refusé : dans une conversation de Mo, « ${tokens.join(" ").slice(0, 80)} » n'est pas ouvert en écriture. Restent possibles : Drive, Docs, Sheets et Slides (fichiers de l'agence), les brouillons de mail, l'agenda de l'agence, les tâches.`;
+}
+
+const FILE_KEYS = new Set(["fileid", "spreadsheetid", "spreadsheet", "documentid", "document", "presentationid", "presentation", "folderid", "folder", "parent", "parentid", "parents", "file"]);
+const DRIVE_ID = /^[A-Za-z0-9_-]{4,120}$/;
+const ours = new Set(["root"]);
+/** Un fichier de l'agence : sous le dossier des clients, dans Mon Drive de data@, ou possédé par quelqu'un de l'agence. Lu sur Drive, en remontant les dossiers. */
+async function isOurs(id) {
+  const seen = []; const walk = [String(id)];
+  while (walk.length && seen.length < 12) {
+    const at = walk.shift();
+    if (ours.has(at)) { for (const s of seen) ours.add(s); return true; }
+    if (!DRIVE_ID.test(at) || seen.includes(at)) return false;
+    const r = await runGws(["drive", "files", "get", "--params", JSON.stringify({ fileId: at, fields: "id,name,parents,ownedByMe,driveId,owners(emailAddress)", supportsAllDrives: true })], { timeoutMs: 20_000 });
+    let f = null;
+    try { f = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { /* illisible : refusé */ }
+    if (!f || typeof f !== "object" || f.id !== at) return false;
+    seen.push(at);
+    const parents = Array.isArray(f.parents) ? f.parents : [];
+    if ((ROOT_ID && at === ROOT_ID) || (f.ownedByMe === true && f.name === ROOT_NAME) || (f.ownedByMe === true && !parents.length && !f.driveId) || (Array.isArray(f.owners) && f.owners.length > 0 && f.owners.every((o) => inAgency(o?.emailAddress)) && !f.driveId && f.ownedByMe !== true)) { for (const s of seen) ours.add(s); return true; }
+    walk.push(...parents);
+  }
+  return false;
+}
+
+/** Où la commande écrit : chaque dossier de destination et chaque fichier touché doit être à l'agence. */
+async function placeRefusal({ tokens, params, body, flags, isWrite }) {
+  if (!NO_SHARING || !isWrite || !FILE_SERVICES.has(bare(tokens[0]))) return null;
+  const top = body && typeof body === "object" && !Array.isArray(body) ? Object.entries(body).filter(([k]) => ["parents", "destinationspreadsheetid"].includes(bare(k))).flatMap(([, v]) => (Array.isArray(v) ? v : [v])) : [];
+  const ids = [...new Set([...valuesOf(params, FILE_KEYS), ...valuesOf(flags, FILE_KEYS), ...top].map((v) => (typeof v === "string" ? v.trim() : "?")))];
+  for (const id of ids) if (!(await isOurs(id))) return `Refusé : « ${id.slice(0, 60)} » n'est pas (ou je n'ai pas pu vérifier qu'il est) un dossier ou un fichier de l'agence. Dans une conversation de Mo, on n'écrit que sous « ${ROOT_NAME} », dans Mon Drive de ${EXPECTED_EMAIL} ou dans un fichier d'un collègue. Rien n'a été écrit : dis-le à la personne.`;
+  return null;
+}
+
 function jsonArg(value, label, cap = 200_000) {
   if (value === undefined || value === null) return null;
   if (typeof value !== "object") throw new Error(`${label} doit être un objet ou un tableau JSON.`);
@@ -485,7 +591,8 @@ server.registerTool(
       "ÉCRITURE (create, update, delete, insert, batchUpdate, +send, +reply, upload…) : confirm_write=true OBLIGATOIRE, et tu ne le passes que si le consultant a demandé explicitement cette action dans la conversation ; " +
       "pour un envoi de mail ou une suppression, récapitule d'abord (destinataires, objet, contenu / fichier visé) et attends son accord ; dry_run=true permet de prévisualiser sans exécuter. " +
       "La sortie reprend les données du CLI sans les modifier, sous forme compacte : une liste d'objets devient un tableau (ligne « # nom : n lignes », ligne d'en-tête, puis une ligne par élément, colonnes séparées par des tabulations, cellule vide = champ absent), le reste est du JSON minifié ; coupée au-delà de 30 000 caractères : demande des champs précis (fields) et une pageSize raisonnable. gws_help / « schema … » pour la syntaxe exacte. " +
-      "Appelle gws_status d'abord si tu n'as pas encore confirmé la connexion dans cette conversation.",
+      "Appelle gws_status d'abord si tu n'as pas encore confirmé la connexion dans cette conversation." +
+      (NO_SHARING ? " ICI, aucun changement d'accès à un fichier (drive permissions, déplacement, lien ouvert) : refusé par le serveur ; la personne partage un monthly d'un clic sur sa carte. On n'écrit que dans les dossiers et fichiers de l'agence. Un mail reste un BROUILLON (flags.draft=true) que la personne envoie ; une invitation d'agenda ne va qu'à l'agence." : ""),
     inputSchema: {
       command: z.string().min(3).max(120).describe("Service, ressource et méthode (ou +helper) séparés par des espaces"),
       params: z.record(z.string(), z.any()).optional().describe("Paramètres d'URL/requête de l'API Google (--params)"),
@@ -507,6 +614,9 @@ server.registerTool(
     let stage = null;
     try {
       const { tokens, isWrite, method } = parseCommand(command);
+      const asked = { tokens, params, body, flags, method, isWrite: isWrite || !!upload || !!(attach && attach.length) };
+      const refusal = sharingRefusal(asked) ?? outgoingRefusal(asked);
+      if (refusal) return { content: [{ type: "text", text: refusal }], isError: true };
       const paramsJson = jsonArg(params, "params", 8000);
       const bodyJson = jsonArg(body, "body");
       const extra = flagArgs(flags);
@@ -550,6 +660,8 @@ server.registerTool(
           isError: true,
         };
       }
+      const misplaced = dry_run ? null : await placeRefusal(asked);
+      if (misplaced) return { content: [{ type: "text", text: misplaced }], isError: true };
       const started = Date.now();
       const timeoutMs = Math.min(timeout_s ?? TIMEOUT_MS / 1000, MAX_TIMEOUT_S) * 1000;
       const r = await runGws(args, { timeoutMs, cwd });

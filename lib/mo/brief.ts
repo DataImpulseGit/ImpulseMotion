@@ -71,20 +71,3 @@ export function competitorsFromBrief(brief: string | null | undefined, max = 4):
   }
   return found;
 }
-
-/**
- * The prompt of « deux autres comme ça » written without the model: the
- * reference visuals (sent as images) carry the style; the words say what to
- * keep and what to change (the style asked: « en jaune », « plus sobre »).
- */
-export function moreLikeThisPrompt(input: { clientName: string; names: string[]; notes?: string[]; style: string; n: number }): string {
-  const refs = input.names.slice(0, 3).map((n) => `« ${n} »`).join(", ");
-  const notes = (input.notes ?? []).filter(Boolean).slice(0, 2).join(" ; ");
-  return [
-    `Nouveau visuel publicitaire pour ${input.clientName}, dans l'esprit des créas de référence jointes${refs ? ` (${refs})` : ""} : même univers graphique, même cadrage, même palette, même niveau de finition.`,
-    notes ? `Ce qui marche dans les références : ${notes}.` : "",
-    input.style ? `Variante demandée : ${input.style}.` : `Propose une variante nouvelle (autre scène, autre angle ou autre accroche visuelle), fidèle au style.`,
-    input.n > 1 ? `Chaque proposition doit être distincte des autres.` : "",
-    "Rendu net et professionnel, format publicitaire. Aucun texte illisible ni inventé, pas de logo inventé, pas de filigrane.",
-  ].filter(Boolean).join(" ");
-}

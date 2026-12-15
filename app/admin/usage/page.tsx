@@ -40,6 +40,7 @@ const FEATURE_LABEL: Record<string, string> = {
   analyse_copilot: "Copilote Analyse Ads",
   mo: "Mo (assistant vocal)",
   creas_template: "Lecture de templates (Créas)",
+  monthly_write: "Monthly (textes proposés)",
   creas_copy: "Fabrique de statics (copys)",
   competitors_suggest: "Concurrents suggérés (IA)",
   ai_tagging: "Tags IA des créas",

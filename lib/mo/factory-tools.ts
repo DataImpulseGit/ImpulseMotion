@@ -18,6 +18,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { generateConsent, publishConsent, type ConsentContext } from "@/lib/mo/consent-gate";
 import { postMoCards, rewriteMoCard, parseMoCards } from "@/lib/mo/thread";
 import type { MoCard, MoCardSpec } from "@/lib/mo/model";
 import { CONTEXT_SOURCE_LABEL, FACTORY_KINDS, FACTORY_KIND_LABEL, MAX_RUN_IMAGES, type FactoryKind } from "@/lib/creas/model";
@@ -35,7 +36,7 @@ type Args = Record<string, unknown>;
 type ToolResult = Record<string, unknown>;
 
 export interface FactoryToolDeps {
-  ctx: { userId: string; boardId: string; role: string; email: string | null; name: string | null; origin?: string };
+  ctx: { userId: string; boardId: string; role: string; email: string | null; name: string | null; origin?: string } & Pick<ConsentContext, "clicked" | "said">;
   /** The client named, resolved under the consultant's ACL (lib/mo/tools.ts resolveClient). */
   resolve: (raw: unknown) => Promise<{ id: string; clientId: string; name: string; hqSlug: string | null }>;
   error: (message: string, status?: number) => Error;
@@ -199,9 +200,14 @@ export async function factoryGenerate(d: FactoryToolDeps, a: Args): Promise<Tool
   const { run: initial } = await runOf(d, a.run);
   const user = await userOf(d);
   const client: FactoryClient = { id: initial.alertClientId, name: initial.clientName, hqSlug: (await prisma.alertClient.findUnique({ where: { id: initial.alertClientId }, select: { hqSlug: true } }))?.hqSlug ?? null };
-  const approved = (await runCopies(initial.id)).filter((c) => c.status === "approved").length;
+  const approvedCopies = (await runCopies(initial.id)).filter((c) => c.status === "approved");
+  const approved = approvedCopies.length;
   if (!approved) throw d.error("Aucun copy validé : dis d'abord lesquels (« valide 1 à 5 »).", 400);
   const n = Math.min(MAX_RUN_IMAGES, Math.max(1, Math.round(num(a.n) ?? MO_DEFAULT_IMAGES)));
+  // Money leaves here: the person's agreement is read on the board, whatever the model says.
+  const approvedAt = new Date(Math.max(...approvedCopies.map((c) => c.updatedAt.getTime()))).toISOString();
+  const gate = await generateConsent(d.ctx, { status: initial.status, approvedAt, n, fallback: MO_DEFAULT_IMAGES, clientName: initial.clientName });
+  if (!gate.ok) throw d.error(gate.say, 403);
   // A long generation: the first pass here (it checks the quota on the whole run), the rest chained on the server; the grid lands on this board at the end.
   if (n > 12 && d.ctx.origin && (initial.status === "copy_review" || initial.status === "approved")) {
     let pass;
@@ -293,6 +299,8 @@ export async function factoryPublish(d: FactoryToolDeps, a: Args): Promise<ToolR
     if (a.confirm === true) {
       const actionId = str(a.actionId, 40);
       if (!actionId) throw d.error("Il manque l'identifiant de l'aperçu (actionId).");
+      const gate = await publishConsent(d.ctx, "factory_publish", actionId);
+      if (!gate.ok) throw d.error(gate.say, 403);
       const done = await confirmPublish(run, client, session, actionId, str(a.why, 2000));
       const ok = done.operations.filter((o) => o.status === "done").length;
       return { created_paused: ok, failed: done.operations.filter((o) => o.status === "failed").map((o) => `${o.line} : ${o.error}`), hq: done.hqProject ? `consigné dans HQ projects/${done.hqProject}` : "non consigné", pilotage: `/pilotage?dashboardId=${client.id}` };
@@ -308,10 +316,21 @@ export async function factoryPublish(d: FactoryToolDeps, a: Args): Promise<ToolR
     const action = await preparePublish(run, client, session, {
       accountId, adsetId, pageId, primaryText: str(a.primaryText, 2000) || targets.defaults.primaryText, linkUrl: str(a.linkUrl, 2000) || targets.defaults.linkUrl, callToAction: str(a.callToAction, 40) || undefined, why: str(a.why, 2000) || undefined,
     });
+    // What leaves, in full and from the draft: the person agrees to this, not to the model's summary.
+    const adset = targets.adsets.find((x) => x.adsetId === adsetId); const page = targets.pages.find((p) => p.id === pageId);
+    const count = `${action.operations.length} publicité${action.operations.length > 1 ? "s" : ""}`;
+    const text = str(a.primaryText, 2000) || targets.defaults.primaryText; const link = str(a.linkUrl, 2000) || targets.defaults.linkUrl;
+    const ref = await clientRefOfCard(d, "", { id: run.alertClientId, name: run.clientName });
+    const base = { clientId: ref.id, clientName: ref.name, runId: run.id };
+    const posted = await postMoCards(d.ctx.boardId, [
+      { type: "note", title: `À publier — ${count}`, subtitle: `Meta · ${ref.name} · en pause à la création`, ...base, markdown: [`**Ensemble** : ${adset ? `${adset.adset ?? adsetId} (${adsetId})` : adsetId}`, `**Page** : ${page ? `${page.name} (${pageId})` : pageId}`, `**Lien** : ${link}`, `**Texte** :\n\n${text}`, `**Publicités** :\n\n${action.operations.map((o) => `- ${o.line}`).join("\n")}`].join("\n\n") },
+      { type: "ask", title: "À confirmer", ...base, question: `Je publie ces ${count} pour ${ref.name}, en pause ?`, options: ["Confirme la publication", "Annule"] },
+    ]);
+    if (!posted.length) throw d.error("Le résumé n'a pas pu être posé sur le tableau : rien n'est prêt à publier. Recommence.", 500);
     return {
-      prepared: true, actionId: action.id, needs_confirmation: true, writes_open: targets.writesOpen, ads: action.operations.map((o) => o.line),
+      prepared: true, actionId: action.id, posted_cards: posted, needs_confirmation: true, writes_open: targets.writesOpen, ads: action.operations.map((o) => o.line),
       ...(targets.defaults.from && !str(a.primaryText, 2000) ? { texts_note: `Texte et lien repris de la pub « ${targets.defaults.from} » (la plus dépensée sur 30 jours) : dis-le.` } : {}),
-      next: "Lis le résumé (combien de pubs, quel ensemble, en pause) et attends un « oui » explicite ; alors rappelle factory_publish avec confirm=true et cet actionId. L'aperçu expire dans 30 minutes.",
+      next: "Le résumé complet et la question sont DÉJÀ sur le tableau : ne les recopie pas, pas de « ask ». Dis en une phrase combien de pubs et dans quel ensemble, et attends l'accord au message suivant (un « oui » entendu au micro ne suffit pas) ; alors rappelle factory_publish avec confirm=true et cet actionId. L'aperçu expire dans 30 minutes.",
     };
   } catch (e) { if (e instanceof FactoryError) throw d.error(e.message, e.status); throw e; }
 }

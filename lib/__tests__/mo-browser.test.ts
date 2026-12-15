@@ -40,6 +40,29 @@ describe("Mo — navigateur piloté : choix de la ceinture", () => {
     expect(moBeltFor("c'est bon je suis connecté, continue", false).name).toBe("mo");
     expect(moBeltFor("montre les créas de Naturalia", false, { browserCard: true }).name).toBe("mo");
   });
+
+  const IN_TAB = ["Change le texte principal", "Je te rends la main", "Mo, continue", "modifie l'audience", "mets 50 € par jour", "choisis l'objectif ventes", "mets le titre en anglais", "descends un peu", "qu'est-ce que tu vois dans l'onglet ?",
+    "mets le ROAS cible à 4", "sélectionne trafic", "ajoute une audience Grand Est", "duplique la campagne Noël", "passe à l'étape suivante", "c'est bon", "l'autre bouton", "écris Noël 2026 dans le nom", "mets l’objectif conversions"];
+  const FAST: Array<[string, "mo" | "wide"]> = [["montre les créas de Naturalia", "mo"], ["les ventes de Naturalia cette semaine", "mo"], ["quel est le ROAS de Cours Legendre ce mois", "mo"], ["compare avec la semaine dernière", "mo"], ["combien on a dépensé hier", "mo"], ["mets les chiffres de Naturalia", "mo"], ["cherche la stratégie de LPEV dans HQ", "mo"],
+    ["génère trois visuels pour Naturalia", "mo"], ["ouvre la bibliothèque publicitaire de La Fourche", "mo"], ["le budget Google Ads de TSE", "wide"], ["la fréquence des campagnes en direct", "wide"], ["mets ça dans un Google Sheet", "wide"], ["cherche le brief dans le Drive", "wide"]];
+  it.each(IN_TAB)("onglet partagé : « %s » va dans l'onglet", (said) => {
+    process.env.MO_BROWSER = "1";
+    expect(moBeltFor(said, false, { browserCard: true, tabShared: true })).toEqual({ name: "browser", servers: ["mo", "browser"] });
+    expect(moBeltFor(said, false, { tabShared: true }).name).toBe("browser"); // from another page of the app
+  });
+  it.each(FAST)("onglet partagé ou non : « %s » garde sa ceinture", (said, name) => {
+    process.env.MO_BROWSER = "1";
+    expect(moBeltFor(said, false).name).toBe(name);
+    expect(moBeltFor(said, false, { browserCard: true, tabShared: true })).toEqual(moBeltFor(said, false));
+  });
+  it("sans onglet partagé, rien ne change : la carte seule ne prend que les suites connues", () => {
+    process.env.MO_BROWSER = "1";
+    const without = (s: string) => moBeltFor(s, false, { browserCard: true }).name;
+    expect(IN_TAB.map((s) => [s, without(s)]).filter(([, b]) => b === "browser").map(([s]) => s)).toEqual(["Mo, continue", "duplique la campagne Noël", "c'est bon"]);
+    for (const s of IN_TAB) expect(moBeltFor(s, false).name, s).not.toBe("browser");
+    delete process.env.MO_BROWSER;
+    expect(moBeltFor("change le texte principal", false, { browserCard: true, tabShared: true }).name).toBe("mo");
+  });
 });
 
 describe("Mo — navigateur piloté : garde-fous du relay", () => {

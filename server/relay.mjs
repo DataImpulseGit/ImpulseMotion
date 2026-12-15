@@ -19,12 +19,17 @@ import { looksLikeUsageLimit, makeWebhookNotifier } from "./quota.mjs";
 import * as hqOauth from "./hq-oauth.mjs";
 import { createConnections, ConnectionError, redact } from "./connections.mjs";
 import { HOST_CREDENTIALS, readClaudeLogin, startAuthWatch } from "./auth-watch.mjs";
-import { hqToolCall } from "./hq-client.mjs";
+import { hqListTools, hqToolCall } from "./hq-client.mjs";
+import { createHqMo } from "./hq-mo.mjs";
+import { createTurnTimer, moBeltOf } from "./turn-timer.mjs";
 import * as maxAccounts from "./max-accounts.mjs";
 import { createMcpPool, PoolTimeout } from "./mcp-pool.mjs";
 import * as voice from "./voice.mjs";
 import * as adlib from "./adlib.mjs";
 import * as pilotBrowser from "./browser.mjs";
+import * as tabBridge from "./bridge.mjs";
+import { answerTurn, createPilot, creationTurn, newerSentence, readPilot } from "./pilot.mjs";
+import { createPilotModel } from "./pilot-model.mjs";
 import * as gwsAuth from "./gws-auth.mjs";
 import { handleSheetsRequest } from "./sheets-direct.mjs";
 import { buildSystemPrompt, buildTurnPrompt, cliTokenEnv, createTurnMeter, promptLogExcerpt } from "./relay-prompt.mjs";
@@ -221,6 +226,7 @@ const MO_MCP_SCRIPT = "/root/ImpulseMotion/server/mcp-mo.mjs";
 // Mo's piloted browser (server/browser.mjs, server/mcp-browser.mjs): a Chromium on this host the consultant
 // watches in a card of their board; the AI drives it for the consultant the app pinned (same context as "mo").
 const BROWSER_SERVER = "browser";
+const BROWSER_TOOL_PREFIX = `mcp__${BROWSER_SERVER}__`;
 // The owner's assistant on /admin/connexions (server/mcp-ops.mjs): reads the relay's connections, nothing else.
 const OPS_SERVER = "ops";
 const OPS_MCP_SCRIPT = "/root/ImpulseMotion/server/mcp-ops.mjs";
@@ -434,7 +440,7 @@ const CLIENT_KEY_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
 // fields, announced by /health. The application reads it before relying on a
 // field an older relay would silently ignore (lib/dashboard-copilot.ts), so
 // the relay and the application can be deployed in any order.
-const CAPABILITIES = ["turnContext", "hqGuidance", "sheetsDirect", "toolAllowlist", "jobs", "figcraft", "photocraft", "voice", "adlib", "chatWarm", ...(pilotBrowser.browserConfigured() ? ["browser"] : [])];
+const CAPABILITIES = ["turnContext", "hqGuidance", "sheetsDirect", "toolAllowlist", "jobs", "figcraft", "photocraft", "voice", "adlib", "chatWarm", "moHq", ...(pilotBrowser.pilotConfigured() ? ["browser"] : []), ...(pilotBrowser.bridgeConfigured() ? ["myChrome"] : []), ...(fastLoopOn() ? ["pilot"] : [])];
 // Detached turns (jobs) hold no HTTP response open: they may run longer than
 // a streamed one, up to this cap.
 const DETACHED_MAX_BUDGET_MS = Number(process.env.RELAY_DETACHED_MAX_BUDGET_MS || 15 * 60 * 1000);
@@ -481,6 +487,34 @@ const HQ_READ_TOOLS = [
   // optimiste (expectedContentHash), proposition d'amélioration en commentaire.
   "hq_skill_create", "hq_skill_update", "hq_skill_improvement_post",
 ];
+
+// HQ pour Mo : jamais le serveur « hq » ci-dessus (ses écritures partiraient
+// sur la seule décision du modèle), mais quatre outils du serveur « mo » que le
+// relay exécute lui-même derrière une liste fermée (server/hq-mo.mjs,
+// server/hq-policy.mjs). Les écritures attendent l'accord de la personne, lu
+// par l'application (lib/mo/hq-write.ts).
+const hqMo = createHqMo({
+  call: hqToolCall, listTools: hqListTools, company: process.env.HQ_COMPANY || "impulse-analytics",
+  needsSignIn: hqOauth.needsSignIn, log: (line) => console.log(`[hq-mo] ${line}`),
+});
+// The index of the skills is ready before the first person speaks.
+if (hqOauth.configured()) setTimeout(() => void hqMo.refreshIndex(), 5_000).unref();
+// A conversation keeps the index it started with while its process lives: a
+// skill renamed in HQ must not restart (cold) every conversation under way.
+const MO_INDEX_PIN_MS = 50 * 60 * 1000;
+const moIndexPins = new Map();
+function moHqBlock(sessionKey) {
+  const block = hqMo.promptBlock();
+  if (!sessionKey) return block;
+  const pin = moIndexPins.get(sessionKey);
+  if (pin && Date.now() - pin.at < MO_INDEX_PIN_MS && !(pin.empty && hqMo.state().skills)) return pin.block;
+  moIndexPins.delete(sessionKey);
+  moIndexPins.set(sessionKey, { at: Date.now(), block, empty: !hqMo.state().skills });
+  if (moIndexPins.size > 200) moIndexPins.delete(moIndexPins.keys().next().value);
+  return block;
+}
+const HQ_MO_OPS = { search: hqMo.search, skill: hqMo.skill, read: hqMo.read, check: hqMo.check, write: hqMo.write, skills: hqMo.skills };
+const MO_ID_RE = /^[A-Za-z0-9_-]{6,60}$/;
 
 // Notion de l'agence : serveur MCP n8n (workflow « Notion_MCP_Server »,
 // déclaré dans config/mcp-claude.json). n8n tient l'accès à Notion, donc il
@@ -799,7 +833,7 @@ function hqLocalEntry(token) {
   return { type: "http", url: HQ_MCP_URL, headers: { Authorization: `Bearer ${token}` } };
 }
 
-function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountScope, ga4PropertyId, hqToken = null, n8nToken = null, workspaceDir = null, gwsAuthState = null, clientBot = false, dataTools = null, figcraftLink = null, photocraft = false, mo = null, ops = false }) {
+function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountScope, ga4PropertyId, hqToken = null, n8nToken = null, workspaceDir = null, gwsAuthState = null, clientBot = false, dataTools = null, figcraftLink = null, photocraft = false, mo = null, moConversation = false, ops = false }) {
   let base;
   try { base = JSON.parse(fs.readFileSync(MCP_CONFIG, "utf8")); }
   catch (err) { console.error("[chat] mcp-config illisible:", err.message); return null; }
@@ -848,18 +882,22 @@ function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountSc
       mcpServers[name] = {
         command: "node",
         args: [MO_MCP_SCRIPT],
-        env: { MO_TOOLS_URL: `${mo.appUrl}/api/mo/tools`, MO_TOKEN: RELAY_SHARED_SECRET, MO_USER: mo.userId, MO_BOARD: mo.boardId },
+        env: { MO_TOOLS_URL: `${mo.appUrl}/api/mo/tools`, MO_TOKEN: RELAY_SHARED_SECRET, MO_USER: mo.userId, MO_BOARD: mo.boardId, MO_HQ_URL: `http://127.0.0.1:${PORT}/api/hq/mo` },
+        // In the prompt from the start: otherwise the CLI hides them behind ToolSearch, one more call of the model before each new tool.
+        alwaysLoad: true,
       };
       kept.push(name);
       continue;
     }
     if (name === BROWSER_SERVER) {
       // The piloted browser of the consultant the app named — needs the Mo context and the feature switched on.
-      if (!mo || !pilotBrowser.browserConfigured()) continue;
+      if (!mo || !pilotBrowser.pilotConfigured()) continue;
       mcpServers[name] = {
         command: "node",
         args: [BROWSER_MCP_SCRIPT],
-        env: { BROWSER_ACT_URL: `http://127.0.0.1:${PORT}/api/browser/act`, BROWSER_TOKEN: RELAY_SHARED_SECRET, BROWSER_USER: mo.userId, BROWSER_NAME: mo.name || "" },
+        env: { BROWSER_ACT_URL: `http://127.0.0.1:${PORT}/api/browser/act`, BROWSER_TOKEN: RELAY_SHARED_SECRET, BROWSER_USER: mo.userId, BROWSER_BOARD: mo.boardId || "", BROWSER_NAME: mo.name || "" },
+        // In the prompt from the start, like Mo's own tools: no ToolSearch before the first step in the page.
+        alwaysLoad: true,
       };
       kept.push(name);
       continue;
@@ -889,6 +927,8 @@ function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountSc
         env: {
           ...(gwsAuthState.token ? { GWS_ACCESS_TOKEN: gwsAuthState.token, GWS_TOKEN_EXPIRES_AT: String(gwsAuthState.expiresAt) } : {}),
           ...(gwsAuthState.error ? { GWS_AUTH_ERROR: gwsAuthState.error } : {}),
+          // In Mo, access to a file is given by a click on the card only: the CLI refuses it whatever the model confirms.
+          ...(mo || moConversation ? { GWS_NO_SHARING: "1", ...(process.env.DRIVE_CLIENTS_ROOT_NAME ? { DRIVE_CLIENTS_ROOT_NAME: process.env.DRIVE_CLIENTS_ROOT_NAME } : {}), ...(process.env.DRIVE_CLIENTS_ROOT_ID ? { DRIVE_CLIENTS_ROOT_ID: process.env.DRIVE_CLIENTS_ROOT_ID } : {}) } : {}),
           // Same workspace as the sandbox: uploads/attachments come from it,
           // downloads land in out/ and are served by /api/files.
           ...(workspaceDir ? { WORKSPACE_DIR: workspaceDir } : {}),
@@ -1053,6 +1093,7 @@ async function handleChat(messages, allowedServers, accountScope, res, systemPro
     return;
   }
   const lock = options.lock ?? (sessionKey ? await acquireSessionLock(sessionKey) : null);
+  if (jobs.endedByStop(res, { text: options.stoppedText, carried: options.carried })) { lock?.release(); return; }
   if (sessionKey && !lock) {
     console.error(`[chat] ${sessionKey} : tour refusé — un tour est déjà en cours sur cette conversation`);
     failChat(res, SESSION_BUSY_MESSAGE);
@@ -1064,6 +1105,38 @@ async function handleChat(messages, allowedServers, accountScope, res, systemPro
     lock?.release();
     throw err;
   }
+}
+
+// ── Fast loop of « Mon Chrome » (server/pilot.mjs) ──────────────────────────
+// A request about the tab a person shares goes through it first; whatever it
+// cannot start or finish comes back to handleChat. MO_PILOT=0 switches it off.
+function fastLoopOn() { return pilotBrowser.bridgeConfigured() && !["0", "false", "off"].includes((process.env.MO_PILOT || "").trim().toLowerCase()); }
+const pilot = fastLoopOn() ? createPilot({
+  bridge: { act: tabBridge.bridgeAct, block: tabBridge.bridgeBlock, watch: tabBridge.watchBridge, onLinked: tabBridge.onLinked, linked: tabBridge.bridgeOf },
+  onBusy: () => { activeTurns += 1; let on = true; return () => { if (on) { on = false; activeTurns -= 1; } }; },
+  modelFor: (userId) => createPilotModel({
+    userId, pool: sessionPool, log: (m) => console.error(`[usage] pilot : ${m}`),
+    accounts: {
+      pick: () => maxAccounts.pickForStaff() ?? maxAccounts.HOST_ACCOUNT,
+      ok: (id) => !!maxAccounts.monitor(id) && !maxAccounts.monitor(id).exhausted(),
+      spawn: (id) => ({ cwd: RELAY_CLAUDE_CWD, env: { ...childBaseEnv(), TERM: "dumb", MAX_THINKING_TOKENS: "0", ...maxAccounts.envFor(id) }, stdio: ["pipe", "pipe", "pipe"] }),
+      refused: (id, text) => {
+        const token = id !== maxAccounts.HOST_ACCOUNT && /failed to authenticate|oauth access token|401/i.test(text);
+        if (!token && !looksLikeUsageLimit(text)) return false;
+        void maxAccounts.monitor(id)?.markExhausted(token ? `jeton refusé : ${text.slice(0, 120)}` : text);
+        return true;
+      },
+    },
+  }),
+}) : null;
+
+/** A detached turn: the fast loop when it is about the shared tab, else (or after it) the ordinary chat, on the same answer. */
+async function answerJob(body, chatOptions, sink) {
+  await answerTurn({
+    pilot, ask: pilot && activeTurns < MAX_CONCURRENT_TURNS ? readPilot(body) : null,
+    sessionKey: typeof body.sessionKey === "string" ? body.sessionKey : "", messages: body.messages, sink,
+    chat: (messages, out, more) => handleChat(messages, body.allowedServers, body.accountScope, out, body.systemPrompt, body.budgetMs, body.dataScope, body.provider, { ...chatOptions, detached: true, ...more }),
+  });
 }
 
 /** The per-turn options a /api/chat body carries (shared with /api/chat/warm). */
@@ -1137,6 +1210,7 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
   // short, deterministic lookup (HQ client context) has no business running 15 turns.
   const maxTurns = Number.isInteger(options.maxTurns) && options.maxTurns >= 1 && options.maxTurns <= MAX_TURNS_CAP ? options.maxTurns : 15;
 
+  const turnTimer = options.warmOnly !== true && moBeltOf(options.sessionKey) ? createTurnTimer({ belt: moBeltOf(options.sessionKey) }) : null;
   const send = (type, data) => {
     res.write(`data: ${JSON.stringify({ type, ...data })}\n\n`);
   };
@@ -1200,12 +1274,14 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
   const clientBot = (!!dataScope && !staffData) || provider === "bedrock" || options.clientBot === true;
   const useWeb = requestedServers.includes(WEB_SERVER) && !clientBot;
   const builtinTools = ["ToolSearch", ...(useWeb ? ["WebFetch", ...(useBedrock ? [] : ["WebSearch"])] : [])];
-  let useHq = servers.includes(HQ_SERVER) && !clientBot;
+  // Mo reads HQ through its own server (hqMo above): the direct one, whose writes run unasked, is not for it.
+  const askedByMo = servers.includes(MO_SERVER) || !!moBeltOf(sessionKey);
+  let useHq = servers.includes(HQ_SERVER) && !clientBot && !askedByMo;
   // HQ always goes through the relay's own bearer (server/hq-oauth.mjs): the
   // host's claude.ai connector would tie HQ to one Max login, and the pool
   // runs chats under other logins. Without a token the chat runs without HQ.
   const hqToolPrefix = HQ_LOCAL_TOOL_PREFIX;
-  if (servers.includes(HQ_SERVER) && !useHq) console.error("[chat] hq refusé — requête de bot client");
+  if (servers.includes(HQ_SERVER) && !useHq && !askedByMo) console.error("[chat] hq refusé — requête de bot client");
   servers = servers.filter((s) => s !== HQ_SERVER);
   let hqToken = null;
   if (useHq) {
@@ -1291,6 +1367,13 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
       catch (err) { gwsAuthState = { error: err.message }; }
     }
   }
+  // Last wait of the preparation: from here to the « close » listener of the CLI nothing is awaited, so a
+  // stop asked until now is read here (the listener was not there to hear it) and one asked later is heard.
+  if (jobs.endedByStop(res, { text: options.stoppedText, carried })) {
+    console.log("[chat] arrêt demandé pendant la préparation — tour non lancé");
+    lock?.release();
+    return;
+  }
   // PhotoCraft: staff only, named conversation (its workspace holds the files).
   let photocraftOn = false;
   if (servers.includes(PHOTOCRAFT_SERVER)) {
@@ -1315,17 +1398,21 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
     if (clientBot || !m || !idOk(m.userId) || !idOk(m.boardId) || !/^https?:\/\//.test(appUrl) || RELAY_SHARED_SECRET.length < 16) {
       servers = servers.filter((s) => s !== MO_SERVER);
       console.error(`[chat] mo retiré — ${clientBot ? "requête de bot client" : !m ? "contexte mo absent" : !appUrl ? "RELAY_APP_URL absent" : "contexte mo invalide"}`);
+    } else if (moBeltOf(sessionKey) === null) {
+      // Mo's tools act on a board: only a Mo conversation carries them, whatever the request says.
+      servers = servers.filter((s) => s !== MO_SERVER);
+      console.error("[chat] mo retiré — la conversation n'est pas une conversation Mo");
     } else moCtx = { userId: m.userId, boardId: m.boardId, appUrl, name: typeof m.name === "string" ? m.name.slice(0, 60) : "" };
   }
   // The piloted browser rides on the Mo context (staff, consultant pinned by the app): never without it.
-  if (servers.includes(BROWSER_SERVER) && (!moCtx || !pilotBrowser.browserConfigured())) {
+  if (servers.includes(BROWSER_SERVER) && (!moCtx || !pilotBrowser.pilotConfigured())) {
     servers = servers.filter((s) => s !== BROWSER_SERVER);
     console.error(`[chat] browser retiré — ${!moCtx ? "contexte mo absent" : "navigateur piloté non activé (MO_BROWSER=1)"}`);
   }
   // Connections assistant: only when the owner's route said so, alone in its chat, never for a client bot.
   const opsOn = options.ops === true && !clientBot && servers.includes(OPS_SERVER) && RELAY_SHARED_SECRET.length >= 16;
   servers = opsOn ? [OPS_SERVER] : servers.filter((s) => s !== OPS_SERVER);
-  const scopedMcp = buildScopedMcpConfig({ servers, clientKey, clientKeys, accountScope, ga4PropertyId, hqToken, n8nToken, workspaceDir, gwsAuthState, clientBot, dataTools, figcraftLink, photocraft: photocraftOn, mo: moCtx, ops: opsOn });
+  const scopedMcp = buildScopedMcpConfig({ servers, clientKey, clientKeys, accountScope, ga4PropertyId, hqToken, n8nToken, workspaceDir, gwsAuthState, clientBot, dataTools, figcraftLink, photocraft: photocraftOn, mo: moCtx, moConversation: !!options.mo || moBeltOf(sessionKey) !== null, ops: opsOn });
   if (scopedMcp) servers = scopedMcp.servers;
   const mcpConfigPath = scopedMcp ? scopedMcp.path : MCP_CONFIG;
   // A persistent process takes the file over for its whole life (below).
@@ -1350,6 +1437,7 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
   // Static text first, per-caller text after the cache boundary, and nothing
   // that changes with the day (see server/relay-prompt.mjs).
   const scopedSystemPrompt = buildSystemPrompt({
+    agencyBlock: moCtx ? moHqBlock(sessionKey) : "",
     base: typeof systemPromptOverride === "string" && systemPromptOverride.trim() ? systemPromptOverride : SYSTEM_PROMPT,
     accountScope,
     ga4PropertyId,
@@ -1479,6 +1567,7 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
     ? sessionPool.acquire({ key: sessionKey, sessionId, signature: poolSignature, account, accountOk, args, spawnOptions, transcriptPath: transcriptPath(sessionId), mcpCleanup: () => scopedMcp?.cleanup() })
     : null;
   if (pooled) cleanupScopedMcp = () => {};
+  turnTimer?.spawned(!!pooled?.warm);
   const child = pooled ? pooled.child : spawn("claude", [...args, ...sessionArgs], spawnOptions);
   console.log(`[chat] Prompt: "${RELAY_LOG_PROMPTS ? promptLogExcerpt(lastUser?.content ?? prompt) : `${String(lastUser?.content ?? prompt).length} car.`}"${turn.contextSent ? ` | contexte=${turn.contextChars}c${turn.contextTruncated ? " (tronqué)" : ""}` : ""} | model=${model}${effort ? `/${effort}` : ""}${sessionKey ? ` | session=${canResume ? "resume" : "new"}${pooled ? (pooled.warm ? " (warm)" : " (persistant, démarrage)") : ""}` : ""}${useHq ? " | hq" : ""}${servers.includes(NOTION_SERVER) ? " | notion" : ""}${servers.includes(MERCHANT_SERVER) ? " | merchant" : ""}${servers.includes(MAGENTO_SERVER) ? " | magento" : ""}${n8nToken ? " | n8n" : ""}${useWeb ? " | web" : ""}${gwsAuthState ? ` | gws${gwsAuthState.token ? "" : " (sans jeton)"}` : ""}${scopedMcp && (clientKeys?.length || clientKey) ? ` | client-data=${clientKeys?.length ? clientKeys.join(",") : clientKey}` : ""}${useBedrock ? ` | bedrock@${BEDROCK_REGION}${fallback ? " (fallback quota)" : ""}` : ` | compte=${account}`}`);
   if (promptImages.length) {
@@ -1544,6 +1633,7 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
   // be relaunched on another account without leaking the error to the client.
   let head = "";
   let sawDelta = false; // deltas streamed → the assistant message's text is a duplicate
+  const browserCalls = new Set(); // ids of the calls made in the person's browser: their content stays out of the events
   const HEAD_LIMIT = 160;
   const isAccountError = (t) => looksLikeUsageLimit(t) || /failed to authenticate|oauth access token/i.test(t);
   const flushHead = () => {
@@ -1560,6 +1650,8 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
     clearTimeout(sessionBudget);
     clearTimeout(resultGrace);
     clearInterval(heartbeat);
+    const took = turnTimer?.line(payload?.error ? "erreur" : "ok");
+    if (took) console.log(took);
     if (payload?.error) send("error", { message: payload.error, ...(payload.resumable ? { resumable: true } : {}) });
     send("done", {});
     res.end();
@@ -1637,6 +1729,7 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
         const e = event.event;
         if (e?.type === "content_block_delta" && e.delta?.type === "text_delta" && e.delta.text) {
           sawDelta = true;
+          turnTimer?.text();
           if (!sentContent) {
             head += e.delta.text;
             if (!isAccountError(head) && head.length >= HEAD_LIMIT) flushHead();
@@ -1650,6 +1743,7 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
         // (a long script is streamed for a while before the call is sent).
         if (meter.onStreamEvent(e)) sendLiveUsage();
         if (e?.type === "message_start") {
+          turnTimer?.modelCall();
           send("activity", { phase: "thinking" });
         } else if (e?.type === "content_block_start") {
           const kind = e.content_block?.type;
@@ -1673,7 +1767,10 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
         for (const block of event.message.content) {
           if (block.type === "tool_use") {
             if (head && !isAccountError(head)) flushHead();
-            send("tool_call", { id: block.id, name: block.name, input: block.input });
+            turnTimer?.toolCall(block.id, block.name);
+            // What Mo types or reads in the person's tab is kept out of the job's events (and of what is stored from them).
+            if (block.name.startsWith(BROWSER_TOOL_PREFIX)) browserCalls.add(block.id);
+            send("tool_call", { id: block.id, name: block.name, input: browserCalls.has(block.id) ? {} : block.input });
           } else if (block.type === "text" && block.text && !sentContent && !sawDelta) {
             head += block.text;
             if (!isAccountError(head)) flushHead();
@@ -1689,7 +1786,9 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
         for (const block of event.message.content) {
           if (block.type !== "tool_result") continue;
           const parts = Array.isArray(block.content) ? block.content : [];
-          const text = parts.map(c => c?.text || "").join("").slice(0, 500);
+          const full = parts.map(c => c?.text || "").join("");
+          turnTimer?.toolResult(block.tool_use_id || "", full, block.is_error === true);
+          const text = browserCalls.has(block.tool_use_id) ? "" : full.slice(0, 500);
           send("tool_result", {
             id: block.tool_use_id || "",
             content: text + (text.length >= 500 ? "..." : ""),
@@ -2142,14 +2241,17 @@ const server = http.createServer(async (req, res) => {
       // (GET /api/jobs/:id); the answer here is only the job id. Closing a
       // reader never stops the turn — only POST /api/jobs/:id/stop does.
       if (body.detach === true) {
+        let creationOver = () => undefined;
         const job = jobs.createJob({
           meta: { sessionKey: typeof body.sessionKey === "string" ? body.sessionKey.slice(0, 200) : null, ...(body.jobMeta && typeof body.jobMeta === "object" ? { app: body.jobMeta } : {}) },
-          onFinished: jobFinished,
+          onFinished: (j) => { creationOver(); jobFinished?.(j); },
         });
+        // « Crée la campagne », read on the sentence of this very turn: the right is given before anything is played, and ends with the turn.
+        creationOver = creationTurn(body, { revoke: tabBridge.revokeCreation, allow: tabBridge.allowCreation }, () => job.sink.stopped);
         res.writeHead(202, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ jobId: job.id }));
         console.log(`[jobs] ${job.id} lancé (${job.meta.sessionKey ?? "sans session"})`);
-        handleChat(body.messages, body.allowedServers, body.accountScope, job.sink, body.systemPrompt, body.budgetMs, body.dataScope, body.provider, { ...chatOptions, detached: true })
+        answerJob(body, chatOptions, job.sink)
           .catch((err) => {
             console.error(`[jobs] ${job.id} échec avant lancement:`, err.message || err);
             failChat(job.sink, "La demande n'a pas pu être lancée (erreur interne du relay). Réessayez ; si l'erreur persiste, prévenez un administrateur.");
@@ -2161,6 +2263,18 @@ const server = http.createServer(async (req, res) => {
         failChat(res, "La demande n'a pas pu être lancée (erreur interne du relay). Réessayez ; si l'erreur persiste, prévenez un administrateur.");
       });
       return;
+    }
+
+    // The person is still speaking, their tab is shared: the fast loop starts thinking and holds everything (server/pilot.mjs).
+    if (url.pathname === "/api/pilot/early" && req.method === "POST") {
+      const reply = (status, json) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(json)); };
+      if (!authorized(req)) return reply(401, { error: "unauthorized" });
+      const body = await readBody(req).catch(() => null);
+      // They said something else while Mo works: « crée la campagne » is no longer their last sentence.
+      if (body?.cancel === true && typeof body.userId === "string") { newerSentence(body.userId, body.said); tabBridge.revokeCreation(body.userId); }
+      if (!pilot) return reply(200, { started: false, reason: "boucle rapide coupée" });
+      if (body?.cancel !== true && activeTurns >= MAX_CONCURRENT_TURNS) return reply(200, { started: false, reason: "relais occupé" });
+      return reply(200, pilot.early({ userId: body?.userId, boardId: String(body?.boardId ?? "").slice(0, 60), text: body?.text, recent: body?.recent, cancel: body?.cancel === true }));
     }
 
     // Detached turns: GET /api/jobs/:id?after=N replays the log past N then
@@ -2279,7 +2393,7 @@ const server = http.createServer(async (req, res) => {
       if (!authorized(req)) return reply(401, { error: "unauthorized" });
       if (!adlib.adLibraryConfigured()) return reply(503, { error: "bibliothèque Meta non configurée sur le relay" });
       try {
-        const out = await adlib.searchAdLibrary({ q: url.searchParams.get("q") || "", country: (url.searchParams.get("country") || "FR").toUpperCase().slice(0, 2), limit: Math.min(60, Math.max(1, Number(url.searchParams.get("limit")) || 24)), active: url.searchParams.get("all") !== "1", brandOnly: url.searchParams.get("brand") !== "0" });
+        const out = await adlib.searchAdLibrary({ q: url.searchParams.get("q") || "", country: (url.searchParams.get("country") || "FR").toUpperCase().slice(0, 2), limit: Math.min(60, Math.max(1, Number(url.searchParams.get("limit")) || 24)), active: url.searchParams.get("all") !== "1", brandOnly: url.searchParams.get("brand") !== "0", force: url.searchParams.get("force") === "1" });
         return reply(200, out);
       } catch (e) {
         console.error("[adlib]", e.message || e);
@@ -2295,7 +2409,8 @@ const server = http.createServer(async (req, res) => {
         if (url.pathname === "/api/voice/stt" && req.method === "POST") {
           const audio = await readRawBody(req, 8 * 1024 * 1024);
           const out = await voice.transcribe(audio);
-          console.log(`[voice] stt ${out.seconds.toFixed(1)} s d'audio en ${out.ms} ms → « ${out.text.slice(0, 80)} »`);
+          // Durées et longueur seulement : avec un micro ouvert en conversation, ce qui est dit ne s'écrit pas dans un journal.
+          console.log(`[voice] stt ${out.seconds.toFixed(1)} s d'audio en ${out.ms} ms, ${out.text.length} caractères`);
           return send(200, out);
         }
         if (url.pathname === "/api/voice/tts" && req.method === "POST") {
@@ -2393,6 +2508,20 @@ const server = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ error: e.message }));
       }
       return;
+    }
+
+    // HQ pour Mo : les outils hq_* du serveur « mo » (search, skill, read) et
+    // l'application pour les écritures (check, puis write après accord). Le
+    // consultant et le tableau sont toujours nommés : rien hors du contexte Mo.
+    if (url.pathname === "/api/hq/mo" && req.method === "POST") {
+      const send = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); };
+      if (!authorized(req)) return send(401, { error: "unauthorized" });
+      const body = await readBody(req);
+      const op = typeof body?.op === "string" && Object.hasOwn(HQ_MO_OPS, body.op) ? body.op : null;
+      if (!op) return send(400, { error: "op inconnue" });
+      if (!MO_ID_RE.test(String(body.userId ?? "")) || !MO_ID_RE.test(String(body.boardId ?? ""))) return send(403, { error: "HQ n'est ouvert ici qu'à Mo (consultant et tableau requis)" });
+      try { return send(200, { ok: true, result: await HQ_MO_OPS[op](body.input && typeof body.input === "object" ? body.input : {}) }); }
+      catch (e) { return send(422, { error: e.message }); }
     }
 
     // Lecture déterministe d'un fichier d'un dossier client HQ (projects/…),
@@ -2588,6 +2717,20 @@ const server = http.createServer(async (req, res) => {
           console.log(`[drive] partagé ${body?.fileId} avec un client${out.notified ? " (invitation envoyée)" : ""}`);
           return send(200, out);
         }
+        // Monthly de Mo : publié avec une marque, jamais par-dessus des retouches ; partagé seulement s'il porte cette marque.
+        if (url.pathname === "/api/drive/publish-deck" && req.method === "POST") {
+          const body = await readBody(req, UPLOAD_BODY_MAX_BYTES);
+          const t0 = Date.now();
+          const out = await drive.publishDeck(getToken, body?.folderId, { name: body?.name, mimeType: body?.mimeType, data: body?.data, key: body?.key });
+          console.log(`[drive] monthly publié (version ${out.version}, ${out.reason}, ${out.bytes} o) en ${Date.now() - t0} ms`);
+          return send(200, out);
+        }
+        if (url.pathname === "/api/drive/share-deck" && req.method === "POST") {
+          const body = await readBody(req);
+          const out = await drive.shareDeck(getToken, body?.fileId, { emails: body?.emails, role: body?.role });
+          console.log(`[drive] monthly partagé : ${out.results.filter((r) => r.ok).length} accès donné(s), ${out.results.filter((r) => !r.ok).length} échec(s)`);
+          return send(200, out);
+        }
         if (url.pathname === "/api/drive/upload" && req.method === "POST") {
           const body = await readBody(req, UPLOAD_BODY_MAX_BYTES);
           const out = await drive.uploadFile(getToken, body?.folderId || "", { name: body?.name, mimeType: body?.mimeType, data: body?.data, convertTo: body?.convertTo });
@@ -2660,7 +2803,16 @@ const server = http.createServer(async (req, res) => {
           const started = await pilotBrowser.ensure(body.userId, { name: body.name });
           return send(200, { ok: true, ...started, ...pilotBrowser.mintViewToken(RELAY_SHARED_SECRET, body.userId), view: "/browser/view" });
         }
-        if (url.pathname === "/api/browser/act") return send(200, { ok: true, result: await pilotBrowser.act(body.userId, body.action, body.args && typeof body.args === "object" ? body.args : {}) });
+        // « Mon Chrome » : le jeton que la page Mo remet à l'extension (60 s, un seul usage, cette personne seulement).
+        if (url.pathname === "/api/browser/bridge") {
+          if (!pilotBrowser.bridgeConfigured()) return send(503, { error: "Mon Chrome n'est pas activé sur le relay." });
+          return send(200, { ok: true, ...pilotBrowser.mintBridgeToken(RELAY_SHARED_SECRET, body.userId), path: "/browser/bridge" });
+        }
+        if (url.pathname === "/api/browser/act") {
+          // The turn was stopped, its tool server is gone: what has not been played yet in the tab is not.
+          const gone = new AbortController(); res.on("close", () => { if (!res.writableEnded) gone.abort(); });
+          return send(200, { ok: true, result: await pilotBrowser.act(body.userId, body.action, body.args && typeof body.args === "object" ? body.args : {}, { signal: gone.signal, board: typeof body.board === "string" ? body.board.slice(0, 60) : "" }) });
+        }
         if (url.pathname === "/api/browser/close") return send(200, await pilotBrowser.close(body.userId));
         return send(404, { error: "Not found" });
       } catch (e) {
@@ -2729,12 +2881,13 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// The piloted browser's live link (server/browser.mjs): the only WebSocket of the relay.
+// The two WebSockets of the relay: the view of the spare browser (server/browser.mjs) and the link with the
+// person's own Chrome (server/bridge.mjs). Each checks its origin and its own kind of token.
 server.on("upgrade", (req, socket, head) => {
   let pathname = "";
   try { pathname = new URL(req.url, `http://localhost:${PORT}`).pathname; } catch { /* malformed */ }
-  if (pathname !== "/browser/ws") { socket.destroy(); return; }
-  try { pilotBrowser.handleUpgrade(req, socket, head, ACCEPTED_SECRETS.map(String)); } catch (e) { console.error("[browser]", e instanceof Error ? e.message : e); socket.destroy(); }
+  if (pathname !== "/browser/ws" && pathname !== "/browser/bridge") { socket.destroy(); return; }
+  try { (pathname === "/browser/bridge" ? pilotBrowser.handleBridge : pilotBrowser.handleUpgrade)(req, socket, head, ACCEPTED_SECRETS.map(String)); } catch (e) { console.error("[browser]", e instanceof Error ? e.message : e); socket.destroy(); }
 });
 
 // A promise rejected without a handler, somewhere in a tool or a stream, must not take down every session:

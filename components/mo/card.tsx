@@ -14,16 +14,27 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Globe, Presentation } from "lucide-react";
 import { MoBrowserBody } from "@/components/mo/browser-body";
 import { SheetTable } from "@/components/mo/sheet-table";
-import { CREATIVE_DRAG_TYPE, MonthlyCardBody, type MonthlyOp } from "@/components/mo/monthly-card";
+import { HqDraftBody } from "@/components/mo/hq-draft";
+import { MailDraftBody } from "@/components/mo/mail-draft";
+import { MonthlyCardBody, type MonthlyOp } from "@/components/mo/monthly-card";
 import type { SheetEdit } from "@/lib/mo/sheet";
-import { ArrowDownRight, ArrowUpRight, BarChart3, Check, ChevronDown, ChevronUp, ExternalLink, FileSpreadsheet, FileText, FileUp, Frame, HardDrive, Image as ImageIcon, LayoutGrid, Link2, Loader2, MessageCircleQuestion, Minus, Rocket, RotateCcw, Send, StickyNote, Table2, TrendingUp, X } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, BarChart3, Check, ChevronDown, ChevronUp, CopyPlus, ExternalLink, FileSpreadsheet, FileText, FileUp, Frame, HardDrive, Image as ImageIcon, LayoutGrid, Link2, Loader2, MessageCircleQuestion, Minus, Rocket, RotateCcw, Send, StickyNote, Table2, TrendingUp, X } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { AiMarkdown } from "@/components/ai/ai-markdown";
 import { CARD_SIZES, type MoCard } from "@/lib/mo/model";
 import { isSheetCard } from "@/lib/mo/act";
+import { boardKeysHeld } from "@/lib/mo/board-keys";
 import { MIN_HEADER_H, type HandleDir, type Rect } from "@/lib/mo/geometry";
 import { useCardDrag } from "@/components/mo/board";
-import { CardActions, VerdictBadge, actionForKey, actionsFor, type CreativeAction } from "@/components/mo/card-actions";
+import type { CreativeAction } from "@/components/mo/card-actions";
+import { CreativeImage, Creatives, isTyping } from "@/components/mo/creatives-grid";
+import { LibraryBody } from "@/components/mo/library-body";
+import { VariationsBody } from "@/components/mo/variations-body";
+import type { CreativeOp } from "@/components/mo/use-creatives";
+import { isLibraryCard } from "@/lib/mo/library";
+import { isVariationsCard } from "@/lib/mo/variations";
+
+export { CreativeImage };
 
 const SERIES_COLORS = ["var(--ui-accent-ink)", "#f0abfc", "#67e8f9", "#fde68a", "#86efac", "#fca5a5"];
 
@@ -47,7 +58,7 @@ export interface MoCardViewProps {
   onMove: (id: string, dx: number, dy: number, alt: boolean) => { x: number; y: number };
   onMoveEnd: (id: string, moved: boolean) => void;
   onResizeStart: (id: string) => void;
-  /** Resize: cumulative world deltas from the handle's start → the page answers with the rect to show. */
+  /** Resize: incremental world deltas → the page answers with the rect to show. */
   onResize: (id: string, dir: HandleDir, dx: number, dy: number, alt: boolean) => Rect;
   onResizeEnd: (id: string) => void;
   onFront: (id: string) => void;
@@ -68,6 +79,10 @@ export interface MoCardViewProps {
   onTableEdit?: (id: string, edit: SheetEdit) => void;
   /** The monthly workshop: an edit, a creative dropped in, the publication (components/mo/monthly-card.tsx). */
   onMonthly?: (id: string, op: MonthlyOp) => void;
+  /** The library's filters and the Variations form (components/mo/use-creatives.ts). */
+  onCreative?: (id: string, op: CreativeOp) => void;
+  /** A write prepared for HQ: confirmed (digest of what is shown), or dropped (null). */
+  onHqDraft?: (id: string, digest: string | null) => void;
   /** « Google Sheet » in the header of a table / KPI / creatives card (or S on the selected card). */
   onCardAction?: (id: string, action: WholeCardAction) => void;
   busy?: CardBusy;
@@ -92,21 +107,20 @@ export function applyRect(el: HTMLDivElement | null, r: { x: number; y: number; 
 }
 
 export function Handle({ dir, cls, cursor, cardId, getK, onStart, onResize, onEnd }: { dir: HandleDir; cls: string; cursor: string; cardId: string; getK: () => number; onStart: () => void; onResize: (dir: HandleDir, dx: number, dy: number, alt: boolean) => void; onEnd: () => void }) {
-  const acc = useRef({ dx: 0, dy: 0 });
-  const drag = useCardDrag(getK, (dx, dy, e) => { acc.current.dx += dx; acc.current.dy += dy; onResize(dir, acc.current.dx, acc.current.dy, e.altKey); }, (moved) => { if (moved) onEnd(); }, () => { acc.current = { dx: 0, dy: 0 }; onStart(); });
+  const drag = useCardDrag(getK, (dx, dy, e) => onResize(dir, dx, dy, e.altKey), (moved) => { if (moved) onEnd(); }, onStart);
   return <div data-handle={dir} data-card-id={cardId} className={`absolute z-10 ${cls} ${cursor} touch-none`} {...drag} />;
 }
 
-export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, selected, refTitle, getK, onMove, onMoveEnd, onResizeStart, onResize, onResizeEnd, onFront, onSelect, onToggle, onClose, onFocusRef, onHoverRef, onAnswer, onItemAction, onItemHover, onConfirmPublish, onTableEdit, onMonthly, onCardAction, busy = null }: MoCardViewProps) {
+export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, selected, refTitle, getK, onMove, onMoveEnd, onResizeStart, onResize, onResizeEnd, onFront, onSelect, onToggle, onClose, onFocusRef, onHoverRef, onAnswer, onItemAction, onItemHover, onConfirmPublish, onTableEdit, onMonthly, onCreative, onHqDraft, onCardAction, busy = null }: MoCardViewProps) {
   const el = useRef<HTMLDivElement>(null);
   const Icon = ICONS[card.type] ?? BarChart3;
   const h = card.minimized ? MIN_HEADER_H : card.h ?? CARD_SIZES[card.type].h;
-  const sheetable = !!onCardAction && isSheetCard(card);
+  const sheetable = !!onCardAction && isSheetCard(card) && !isVariationsCard(card);
   // S on the selected card: its rows go to Google Sheets.
   useEffect(() => {
     if (!selected || !sheetable) return;
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping() || e.metaKey || e.ctrlKey || e.altKey || e.key.toLowerCase() !== "s") return;
+      if (boardKeysHeld() || isTyping() || e.metaKey || e.ctrlKey || e.altKey || e.key.toLowerCase() !== "s") return;
       e.preventDefault(); e.stopPropagation();
       onCardAction!(card.id, "sheet");
     };
@@ -168,7 +182,9 @@ export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, s
               onItemAction={onItemAction ? (i, a) => onItemAction(card.id, i, a) : undefined} onItemHover={onItemHover ? (i) => onItemHover(card.id, i) : undefined}
               onConfirmPublish={onConfirmPublish ? (edits) => onConfirmPublish(card.id, edits) : undefined}
               onTableEdit={onTableEdit ? (edit) => onTableEdit(card.id, edit) : undefined}
-              onMonthly={onMonthly ? (op) => onMonthly(card.id, op) : undefined} />
+              onMonthly={onMonthly ? (op) => onMonthly(card.id, op) : undefined}
+              onCreative={onCreative ? (op) => onCreative(card.id, op) : undefined}
+              onHqDraft={onHqDraft ? (digest) => onHqDraft(card.id, digest) : undefined} />
           </div>
           <div className="flex items-center gap-2 px-3.5 py-1.5 border-t border-ui-line text-[10px] text-ui-muted select-none">
             <span className="truncate" title={card.subtitle ?? ""}>{card.subtitle || "Source non précisée"}</span>
@@ -268,27 +284,30 @@ function relativeTime(iso: string): string {
   return new Date(t).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
 }
 
-function CardBody({ card, width, selected, busy, onAnswer, onItemAction, onItemHover, onConfirmPublish, onTableEdit, onMonthly }: { card: MoCard; width: number; selected: boolean; busy: CardBusy; onAnswer?: (option: string) => void; onItemAction?: (index: number, action: CreativeAction) => void; onItemHover?: (index: number | null) => void; onConfirmPublish?: (edits: PublishEdits) => void; onTableEdit?: (edit: SheetEdit) => void; onMonthly?: (op: MonthlyOp) => void }) {
+function CardBody({ card, width, selected, busy, onAnswer, onItemAction, onItemHover, onConfirmPublish, onTableEdit, onMonthly, onCreative, onHqDraft }: { card: MoCard; width: number; selected: boolean; busy: CardBusy; onAnswer?: (option: string) => void; onItemAction?: (index: number, action: CreativeAction) => void; onItemHover?: (index: number | null) => void; onConfirmPublish?: (edits: PublishEdits) => void; onTableEdit?: (edit: SheetEdit) => void; onMonthly?: (op: MonthlyOp) => void; onCreative?: (op: CreativeOp) => void; onHqDraft?: (digest: string | null) => void }) {
   switch (card.type) {
     case "ask": return <Ask question={card.question} options={card.options} onAnswer={onAnswer} />;
     case "kpis": return <Kpis items={card.items} width={width} />;
     case "table": return <SheetTable card={card} active={selected} onEdit={onTableEdit} />;
     case "chart": return <Chart kind={card.kind} series={card.series} unit={card.unit} labels={card.x} width={width} />;
-    case "creatives": return <Creatives cardId={card.id} items={card.items} width={width} selected={selected} busy={busy} onAction={onItemAction} onHover={onItemHover} />;
-    case "note": return <AiMarkdown content={card.markdown} filesBase={null} className="prose-xs" />;
-    case "file": return <FileBody card={card} />;
+    case "creatives":
+      if (isLibraryCard(card)) return <LibraryBody card={card} width={width} selected={selected} busy={busy} onOp={onCreative} onAction={onItemAction} onHover={onItemHover} />;
+      if (isVariationsCard(card)) return <VariationsBody card={card} width={width} selected={selected} busy={busy} onOp={onCreative} onAction={onItemAction} onHover={onItemHover} />;
+      return <Creatives cardId={card.id} items={card.items} width={width} selected={selected} busy={busy} onAction={onItemAction} onHover={onItemHover} />;
+    case "note": return card.mailDraft ? <MailDraftBody mail={card.mailDraft} /> : card.hqDraft ? <HqDraftBody draft={card.hqDraft} busy={busy === "hq"} onConfirm={onHqDraft} onCancel={onHqDraft ? () => onHqDraft(null) : undefined} /> : <AiMarkdown content={card.markdown} filesBase={null} className="prose-xs" />;
+    case "file": return <FileBody card={card} onVariations={onItemAction ? () => onItemAction(0, "variations") : undefined} />;
     case "action": return <PublishBody card={card} busy={busy === "confirm"} onConfirm={onConfirmPublish} />;
     // Frames are drawn by MoFrameView (components/mo/frame.tsx), never as a card body.
     case "frame": return null;
     case "browser": return <MoBrowserBody selected={selected} />;
-    case "monthly": return <MonthlyCardBody card={card} publishing={busy === "monthly_publish"} onOp={onMonthly} />;
+    case "monthly": return <MonthlyCardBody card={card} busy={busy} onOp={onMonthly} />;
   }
 }
 
 const fmtBytes = (n?: number) => (n === undefined ? "" : n < 1024 ? `${n} o` : n < 1024 * 1024 ? `${Math.round(n / 1024)} Ko` : `${(n / 1024 / 1024).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo`);
 
 /** A dropped file: the picture (a visual) or the document icon (a brief), its name, the Drive link. */
-function FileBody({ card }: { card: Extract<MoCard, { type: "file" }> }) {
+function FileBody({ card, onVariations }: { card: Extract<MoCard, { type: "file" }>; onVariations?: () => void }) {
   const isImage = !!card.image;
   return (
     <div className="flex flex-col gap-2 h-full">
@@ -301,6 +320,7 @@ function FileBody({ card }: { card: Extract<MoCard, { type: "file" }> }) {
       <div className="flex flex-wrap gap-1.5 mt-auto">
         {card.link && <a href={card.link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 rounded-full border border-ui-line bg-ui-raised px-2.5 py-1 text-[11px] text-ui-fg hover:bg-ui-raised hover:text-ui-fg"><HardDrive className="w-3 h-3" /> Ouvrir dans le Drive</a>}
         {card.assetId && <a href={`/api/studio/assets/${card.assetId}/file`} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 rounded-full border border-ui-line bg-ui-raised px-2.5 py-1 text-[11px] text-ui-fg hover:bg-ui-raised hover:text-ui-fg"><ExternalLink className="w-3 h-3" /> Fichier</a>}
+        {isImage && card.assetId && onVariations && <button type="button" onClick={(e) => { e.stopPropagation(); onVariations(); }} className="inline-flex items-center gap-1 rounded-full border border-ui-line bg-ui-raised px-2.5 py-1 text-[11px] text-ui-fg hover:text-ui-accent-ink"><CopyPlus className="w-3 h-3" /> Variations</button>}
       </div>
     </div>
   );
@@ -427,70 +447,6 @@ function Chart({ kind, series, unit, labels, width }: { kind: "line" | "bar"; se
           <LineChart {...common}>{axes}{series.map((s, i) => <Line key={s.name} type="monotone" dataKey={s.name} stroke={SERIES_COLORS[i % SERIES_COLORS.length]} strokeWidth={2} dot={{ r: 2.5 }} connectNulls />)}</LineChart>
         )}
       </ResponsiveContainer>
-    </div>
-  );
-}
-
-export function CreativeImage({ src, alt, ratio = "aspect-[4/5]" }: { src: string; alt: string; ratio?: string }) {
-  const [state, setState] = useState<"loading" | "ok" | "error">("loading");
-  // Our own files and local previews (blob:, data:) load as they are; a platform picture goes through the proxy.
-  const url = /^(\/|blob:|data:)/.test(src) ? src : `/api/media/proxy-image?url=${encodeURIComponent(src)}`;
-  return (
-    <div className={`${ratio} bg-black/50 flex items-center justify-center relative overflow-hidden`}>
-      {state === "loading" && <div className="absolute inset-0 animate-pulse bg-ui-raised" />}
-      {state === "error" ? <ImageIcon className="w-6 h-6 text-ui-muted" /> : (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={url} alt={alt} className={`w-full h-full object-cover transition-opacity ${state === "ok" ? "opacity-100" : "opacity-0"}`} loading="lazy" onLoad={() => setState("ok")} onError={() => setState("error")} />
-      )}
-    </div>
-  );
-}
-
-const isTyping = () => { const el = document.activeElement as HTMLElement | null; return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable); };
-
-function Creatives({ cardId, items, width, selected, busy, onAction, onHover }: { cardId: string; items: Extract<MoCard, { type: "creatives" }>["items"]; width: number; selected: boolean; busy: CardBusy; onAction?: (index: number, action: CreativeAction) => void; onHover?: (index: number | null) => void }) {
-  const cols = width < 420 ? 1 : width < 560 ? 2 : 3;
-  const [hot, setHot] = useState<number | null>(null);
-  const hotRef = useRef<number | null>(null);
-  const setHover = (i: number | null) => { hotRef.current = i; setHot(i); onHover?.(i); };
-  // G / X / P on the selected card act on the visual the pointer or the focus is on (the only one when there is one).
-  useEffect(() => {
-    if (!selected || !onAction) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (isTyping() || e.metaKey || e.ctrlKey || e.altKey) return;
-      const a = actionForKey(e.key);
-      if (!a) return;
-      const i = hotRef.current ?? (items.length === 1 ? 0 : null);
-      if (i === null || !actionsFor(items[i]).includes(a)) return;
-      e.preventDefault(); e.stopPropagation();
-      onAction(i, a);
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [selected, onAction, items]);
-  const busyOf = (i: number): CreativeAction | null => { const m = busy?.match(/^item:(\d+):(\w+)$/); return m && Number(m[1]) === i ? (m[2] as CreativeAction) : null; };
-  return (
-    <div className="grid gap-2.5" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
-      {items.map((it, i) => (
-        <div key={i} data-item={i} data-item-verdict={it.verdict ?? undefined} tabIndex={onAction ? 0 : undefined}
-          // A visual can be dragged into a monthly card (components/mo/monthly-card.tsx): it carries its card and its place, nothing else.
-          draggable onDragStart={(e) => { e.stopPropagation(); e.dataTransfer.setData(CREATIVE_DRAG_TYPE, JSON.stringify({ cardId, index: i })); e.dataTransfer.setData("text/plain", it.name); e.dataTransfer.effectAllowed = "copy"; }}
-          onMouseEnter={() => setHover(i)} onMouseLeave={() => { if (hotRef.current === i) setHover(null); }} onFocus={() => setHover(i)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null) && hotRef.current === i) setHover(null); }}
-          className={`group relative rounded-xl overflow-hidden border bg-ui-raised outline-none focus-visible:ring-2 focus-visible:ring-ui-accent/40 ${it.verdict === "keep" ? "border-emerald-400/40" : it.verdict === "cut" ? "border-ui-line opacity-60" : hot === i && selected ? "border-ui-accent" : "border-ui-line"}`}>
-          <div className="relative">
-            {it.image ? <CreativeImage src={it.image} alt={it.name} /> : <div className="aspect-[4/5] bg-black/50 flex items-center justify-center"><ImageIcon className="w-6 h-6 text-ui-muted" /></div>}
-            <VerdictBadge verdict={it.verdict} />
-            {onAction && <CardActions item={it} busy={busyOf(i)} onAction={(a) => onAction(i, a)} />}
-          </div>
-          <div className="px-2.5 py-2">
-            <div className="text-[12px] font-medium truncate" title={it.name}>{it.link ? <a href={it.link} target="_blank" rel="noreferrer" className="hover:underline" onClick={(e) => e.stopPropagation()}>{it.name}</a> : it.name}</div>
-            <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5">
-              {Object.entries(it.metrics).map(([k, v]) => <span key={k} className="text-[11px] text-ui-fg2 truncate"><span className="text-ui-muted">{k}</span> <span className="tabular-nums font-medium">{v}</span></span>)}
-            </div>
-            {it.note && <div className="text-[11px] text-ui-accent-ink mt-1 line-clamp-2">{it.note}</div>}
-          </div>
-        </div>
-      ))}
     </div>
   );
 }

@@ -109,6 +109,12 @@ function fakeDeps(cards: MoCard[], over: Partial<ActDeps> = {}) {
     creativeMetrics: vi.fn(async () => ({ updated_cards: ["abc123"], items: [{ found: true }] })),
     metaTargets: vi.fn(async () => ({ targets: [{ adsetId: "12345678", adset: "Prospection", campaign: "C", spend_30d: 900, status: "ACTIVE" }] })),
     metaPublishAd: vi.fn(async () => ({})),
+    // The draft in the database: what the last preparation was given.
+    preparedAd: vi.fn(async () => {
+      const a = (deps.metaPublishAd as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as Record<string, string>).filter((x) => !x.confirm).at(-1);
+      const s = prepared("x").summary;
+      return { clientId: "ac_cl", adsetId: "12345678", assetId: a?.assetId ?? "", pageId: s.pageId!, primaryText: a?.primaryText ?? s.primaryText, headline: a?.headline ?? s.headline ?? "", linkUrl: a?.linkUrl ?? s.link };
+    }),
     competitorAds: vi.fn(async () => ({ posted_card: "cmp1", count: 3 })),
     openEditor: vi.fn(async () => ({ ok: true as const, path: "/design/dsg1?ask=x" })),
     createAsset: vi.fn(async () => ({ ok: true as const, assetId: "ckasset0000000009" })),
@@ -118,6 +124,11 @@ function fakeDeps(cards: MoCard[], over: Partial<ActDeps> = {}) {
     sheetFolder: vi.fn(async (dashboardId: string | null) => ({ id: dashboardId ? `tables_${dashboardId}` : "root_tables" })),
     createSheet: vi.fn(async () => ({ id: "sheet1", webViewLink: "https://docs.google.com/spreadsheets/d/sheet1/edit" })),
     publishMonthly: vi.fn(async () => ({ link: "https://docs.google.com/presentation/d/deck1/edit", slides: 9, missingVisuals: 0 })),
+    writeMonthly: vi.fn(async () => ({ edits: [], refused: 0 })),
+    refreshMonthly: vi.fn(async () => ({ apply: (d: import("@/lib/mo/monthly").MonthlyDoc) => d, silent: [] })),
+    shareMonthly: vi.fn(async () => []),
+    hqConfirm: vi.fn(async (cardId: string) => ({ card: store.cards.find((c) => c.id === cardId)!, say: "C'est enregistré dans HQ." })),
+    hqCancel: vi.fn(async (cardId: string) => ({ card: store.cards.find((c) => c.id === cardId)!, say: "Annulé, rien n'a été écrit dans HQ." })),
     ...over,
   };
   return { deps, store };
@@ -248,6 +259,27 @@ describe("Mo act — publication (prepare, confirm)", () => {
     expect(card).toMatchObject({ status: "failed", actionId: "act_2", primaryText: "Nouveau texte", linkUrl: "https://cours.fr/promo" });
     expect(card.error).toMatch(/PILOT_WRITES/);
     expect(store.journal.at(-1)!.label).toContain("échec");
+  });
+});
+
+describe("Mo act — la carte « À publier » et son brouillon disent la même chose", () => {
+  const ready = async (draft: object | null) => {
+    const publish = vi.fn(async (args: Record<string, unknown>) => (args.confirm ? { status: "done", adId: "9876543210" } : prepared("act_1") as unknown as Record<string, unknown>));
+    const f = fakeDeps([creas], { metaPublishAd: publish });
+    const cardId = (await runMoAct({ action: "publish_prepare", cardId: "abc123", item: 1, adsetId: "12345678" }, f.deps, "Mel")).card!.id;
+    const same = await f.deps.preparedAd("act_1");
+    f.deps.preparedAd = async () => (draft ? { ...same!, ...draft } : null);
+    return { ...f, cardId, sent: () => publish.mock.calls.some((c) => c[0].confirm) };
+  };
+  it.each([[{ assetId: "ckasset0000000777" }, /le visuel/], [{ adsetId: "99999999" }, /l'ensemble/], [{ pageId: "11111111" }, /la Page/], [{ primaryText: "Autre" }, /le texte/], [{ headline: "Autre" }, /le titre/], [{ linkUrl: "https://ailleurs.fr" }, /le lien/], [{ clientId: "ac_autre" }, /le client/], [null, /introuvable/]])("%o : rien ne part", async (draft, why) => {
+    const f = await ready(draft);
+    await expect(runMoAct({ action: "publish_confirm", cardId: f.cardId }, f.deps, "Mel")).rejects.toMatchObject({ status: 409, message: expect.stringMatching(why) });
+    expect(f.sent()).toBe(false);
+  });
+  it("identiques : c'est envoyé", async () => {
+    const f = await ready({});
+    await runMoAct({ action: "publish_confirm", cardId: f.cardId }, f.deps, "Mel");
+    expect(f.sent()).toBe(true);
   });
 });
 

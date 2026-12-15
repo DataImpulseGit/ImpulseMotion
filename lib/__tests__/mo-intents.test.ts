@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { completeQuickAsk, ghostTitle, matchClientName, orderClientCandidates, parseNavIntent, parseQuickIntent, type QuickIntent, type QuickResult } from "@/lib/mo/intents";
 
 /** The quick intent of a sentence (fails the test when it is an ask or nothing). */
-const quick = (r: QuickResult | null): QuickIntent | null => (r && r.kind !== "ask" ? r : null);
+const quick = (r: QuickResult | null): QuickIntent | null => (r && r.kind !== "ask" && r.kind !== "monthly_start" ? r : null);
 
 const clients = [
   { id: "c1", name: "Naturalia", dashboardId: "d1" },
@@ -281,7 +281,7 @@ describe("Mo — brands and competitors", () => {
 
 describe("Mo — ghost titles of the follow-ups", () => {
   it("names what is coming", () => {
-    expect(ghostTitle("deux autres comme ça", { kind: "more_like_this", n: 2, style: "", say: "" })).toBe("2 visuels en préparation");
+    expect(ghostTitle("deux autres comme ça", { kind: "more_like_this", n: 2, style: "", say: "" })).toBe("Variations");
     expect(ghostTitle("compare", { kind: "compare", period: "last_week", periodLabel: "la semaine dernière", client: null, say: "" })).toBe("Chiffres · la semaine dernière");
     expect(ghostTitle("x", { kind: "competitor_ads", brands: ["La Fourche"], client: null, say: "" })).toBe("Pubs La Fourche");
   });

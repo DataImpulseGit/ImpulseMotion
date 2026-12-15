@@ -186,3 +186,102 @@ export async function shareFile(getToken, fileId, { email, role = "writer", mess
     return { shared: true, notified: true };
   }
 }
+
+// ── Monthly decks published by Mo (lib/mo/monthly-share.ts in the application) ──────────────────────────────
+
+const SLIDES_MIME = "application/vnd.google-apps.presentation";
+/**
+ * The mark of a deck made by Mo. An app property is private to our OAuth client: nobody can put it on a file
+ * by hand, so « is this ours? » never rests on a link written on a card.
+ */
+export const DECK_MARK = "monthly";
+/** Time the conversion and the mark itself may add to the « modified » date of a deck nobody touched. */
+const TOUCH_TOLERANCE_MS = 60_000;
+const DECK_KEY_RE = /^[A-Za-z0-9_:-]{3,100}$/;
+const DECK_FIELDS = "id,name,webViewLink,modifiedTime,appProperties,lastModifyingUser(me),permissions(type,emailAddress,domain)";
+export const MAX_SHARE = 10;
+
+const onAgencyDomain = (d) => { const x = String(d ?? "").trim().toLowerCase(); return !!SHARE_DOMAIN && (x === SHARE_DOMAIN || x.endsWith(`.${SHARE_DOMAIN}`)); };
+/** Somebody outside the agency can open it. A list of rights Drive does not give counts as yes. */
+const sharedOutside = (f) => !Array.isArray(f.permissions) || f.permissions.some((p) => (p.type === "domain" ? !onAgencyDomain(p.domain) : p.type === "anyone" || !onAgencyDomain(String(p.emailAddress ?? "").split("@").pop())));
+/** Somebody worked on it since Mo published it. In doubt, yes: a second version costs nothing, a lost hour of retouching does. */
+function touchedByHand(f) {
+  if (f.lastModifyingUser?.me !== true) return true;
+  const published = Date.parse(f.appProperties?.moPublishedAt ?? ""); const modified = Date.parse(f.modifiedTime ?? "");
+  return !(Number.isFinite(published) && Number.isFinite(modified)) || modified - published > TOUCH_TOLERANCE_MS;
+}
+
+/**
+ * Where a deck goes, given the files of the folder: over Mo's own latest version when nobody touched it, else a
+ * new version beside it. Never over a file without Mo's mark (a deck made by hand under the same name), nor over
+ * a deck the client can already open: the new text has not been read again.
+ * → { replace: file | null, version, name, reason: "new" | "update" | "touched" | "shared" | "foreign" }
+ */
+export function chooseDeckTarget(files, base, key) {
+  const versions = [];
+  for (const f of files) {
+    if (f.name === base) versions.push({ f, n: 1 });
+    else if (typeof f.name === "string" && f.name.startsWith(`${base} (version `)) { const m = /^(\d{1,3})\)$/.exec(f.name.slice(`${base} (version `.length)); if (m) versions.push({ f, n: Number(m[1]) }); }
+  }
+  if (!versions.length) return { replace: null, version: 1, name: base, reason: "new" };
+  const top = Math.max(...versions.map((v) => v.n));
+  const latest = versions.filter((v) => v.n === top);
+  const next = (reason) => ({ replace: null, version: top + 1, name: `${base} (version ${top + 1})`, reason });
+  const ours = latest.length === 1 && latest[0].f.appProperties?.moDeck === DECK_MARK && latest[0].f.appProperties?.moKey === key ? latest[0].f : null;
+  if (!ours) return next("foreign");
+  if (touchedByHand(ours)) return next("touched");
+  if (sharedOutside(ours)) return next("shared");
+  return { replace: ours, version: top, name: ours.name, reason: "update" };
+}
+
+/** Publishes a monthly as Google Slides, marked as Mo's. → { id, webViewLink, version, reason, bytes } */
+export async function publishDeck(getToken, folderId, { name, mimeType, data, key }) {
+  if (!ID_RE.test(String(folderId || ""))) throw new DriveError("dossier invalide", 400);
+  if (!DECK_KEY_RE.test(String(key || ""))) throw new DriveError("deck sans identifiant", 400);
+  const base = cleanName(name);
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data ?? ""), "base64");
+  if (!buf.length) throw new DriveError("fichier vide", 400);
+  if (buf.length > MAX_UPLOAD_BYTES) throw new DriveError("fichier > 25 Mo", 413);
+  const type = typeof mimeType === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(mimeType) ? mimeType : "application/octet-stream";
+  const q = `name contains '${esc(base)}' and '${esc(folderId)}' in parents and trashed = false and mimeType = '${SLIDES_MIME}'`;
+  const found = await call(getToken, "GET", `${API}/files?q=${encodeURIComponent(q)}&fields=${encodeURIComponent(`files(${DECK_FIELDS})`)}&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true`);
+  const target = chooseDeckTarget(found?.files ?? [], base, key);
+  const mark = { moDeck: DECK_MARK, moKey: key };
+  const boundary = `im-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const meta = { name: target.name, mimeType: SLIDES_MIME, appProperties: mark, ...(target.replace ? {} : { parents: [folderId] }) };
+  const body = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: ${type}\r\n\r\n`),
+    buf,
+    Buffer.from(`\r\n--${boundary}--`),
+  ]);
+  const url = `${UPLOAD_API}/files${target.replace ? `/${target.replace.id}` : ""}?uploadType=multipart&fields=id,name,webViewLink,modifiedTime&supportsAllDrives=true`;
+  const out = await call(getToken, target.replace ? "PATCH" : "POST", url, { body, raw: true, headers: { "Content-Type": `multipart/related; boundary=${boundary}` } });
+  // The date Drive gave this version: what tells a retouched deck later. Not written = counted as retouched, so a new version, never a loss.
+  await call(getToken, "PATCH", `${API}/files/${out.id}?fields=id&supportsAllDrives=true`, { body: { appProperties: { ...mark, moPublishedAt: out.modifiedTime ?? "" } } })
+    .catch((e) => console.error(`[drive] date du deck non notée : ${e.message}`));
+  return { id: out.id, webViewLink: out.webViewLink ?? null, version: target.version, reason: target.reason, bytes: buf.length };
+}
+
+const SHARE_EMAIL_RE = /^[a-z0-9][a-z0-9._%+-]{0,63}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
+
+/**
+ * Gives people access to a deck Mo published, and to nothing else: the mark is read on the file itself. One
+ * person at a time, by address: no link for anyone, no whole domain. One address that fails does not stop the others.
+ * → { results: [{ email, ok, notified?, error? }] }
+ */
+export async function shareDeck(getToken, fileId, { emails, role }) {
+  if (!ID_RE.test(String(fileId || ""))) throw new DriveError("fichier invalide", 400);
+  if (role !== "reader" && role !== "writer") throw new DriveError("droit inconnu (lecture ou modification)", 400);
+  const list = [...new Set((Array.isArray(emails) ? emails : []).map((e) => String(e ?? "").trim().toLowerCase()))];
+  if (!list.length) throw new DriveError("aucune adresse", 400);
+  if (list.length > MAX_SHARE) throw new DriveError(`${MAX_SHARE} adresses au plus`, 400);
+  if (list.some((e) => !SHARE_EMAIL_RE.test(e))) throw new DriveError("adresse invalide", 400);
+  const f = await call(getToken, "GET", `${API}/files/${fileId}?fields=id,mimeType,trashed,appProperties&supportsAllDrives=true`);
+  if (!f || f.trashed || f.mimeType !== SLIDES_MIME || f.appProperties?.moDeck !== DECK_MARK) throw new DriveError("ce fichier n'est pas un deck publié par Mo : je ne le partage pas", 403);
+  const results = [];
+  for (const email of list) {
+    try { const r = await shareFile(getToken, fileId, { email, role }); results.push({ email, ok: true, notified: r.notified }); }
+    catch (e) { results.push({ email, ok: false, error: e instanceof Error ? e.message.slice(0, 200) : "refusé" }); }
+  }
+  return { results };
+}

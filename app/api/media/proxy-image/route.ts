@@ -13,33 +13,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { upgradeImageUrl, sniffImageSize, LOW_RES_THRESHOLD_PX } from "@/lib/image-upgrade";
 import { requireSession } from "@/lib/auth-helpers";
-
-// Only ad-platform CDNs may be proxied — anything else is an SSRF vector.
-const ALLOWED_HOST_SUFFIXES = [
-  ".fbcdn.net",
-  ".facebook.com",
-  ".fbsbx.com",
-  ".cdninstagram.com",
-  ".googleusercontent.com",
-  ".gstatic.com",
-  ".googlesyndication.com",
-  ".googlevideo.com",
-  ".tiktokcdn.com",
-  ".tiktokcdn-us.com",
-  ".byteoversea.com",
-];
-
-function isAllowedImageUrl(raw: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== "https:") return false;
-  const host = parsed.hostname.toLowerCase();
-  return ALLOWED_HOST_SUFFIXES.some((s) => host.endsWith(s));
-}
+import { fetchAllowedImage, isAdCdnUrl } from "@/lib/outgoing-image";
 
 // Target size for the upscale pass — hero cards render at ~614px wide and
 // top-creative cards at ~352px. Giving them a ~1200px source avoids visible
@@ -47,35 +21,8 @@ function isAllowedImageUrl(raw: string): boolean {
 const UPSCALE_TARGET_PX = 1200;
 const UPSCALE_TRIGGER_PX = 800;
 
-const MAX_REDIRECTS = 5;
-
-/**
- * Follows redirects by hand, re-checking the allowlist at every hop.
- *
- * Validating only the URL the caller passed is not enough: allowlisted hosts
- * include open redirectors (l.facebook.com/l.php?u=…), so `redirect: "follow"`
- * would happily land on an internal address — and with ?format=base64 the body
- * comes straight back to the caller. The allowlist has to hold for the host we
- * actually read from.
- */
-async function fetchImage(url: string): Promise<Response> {
-  let current = url;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (!isAllowedImageUrl(current)) {
-      return new Response(null, { status: 403, statusText: "redirect host not allowed" });
-    }
-    const res = await fetch(current, {
-      headers: { "User-Agent": "ImpulseAnalytics/1.0" },
-      signal: AbortSignal.timeout(8000),
-      redirect: "manual",
-    });
-    if (res.status < 300 || res.status >= 400) return res;
-    const location = res.headers.get("location");
-    if (!location) return res;
-    current = new URL(location, current).toString();
-  }
-  return new Response(null, { status: 508, statusText: "too many redirects" });
-}
+/** Only ad-platform CDNs may be proxied, checked at every redirect (lib/outgoing-image.ts): anything else is an SSRF vector. */
+const fetchImage = (url: string) => fetchAllowedImage(url);
 
 async function upscaleIfSmall(
   buffer: ArrayBuffer,
@@ -111,7 +58,7 @@ export async function GET(req: NextRequest) {
 
   const url = req.nextUrl.searchParams.get("url");
   if (!url) return NextResponse.json({ error: "Missing url param" }, { status: 400 });
-  if (!isAllowedImageUrl(url)) {
+  if (!isAdCdnUrl(url)) {
     return NextResponse.json({ error: "URL host not allowed" }, { status: 403 });
   }
 

@@ -10,6 +10,10 @@
 
 import { sanitizeSheetView, type MoSheetView } from "@/lib/mo/sheet";
 import { describeMonthly, type MonthlyDoc } from "@/lib/mo/monthly";
+import { shownItems, type MoLibrary } from "@/lib/mo/library";
+import { describeVariations, isVariationsCard, type VariationsDoc } from "@/lib/mo/variations";
+import { parseVia, type MoVia } from "@/lib/mo/consent";
+import { isEmptyMail, type MoMailDraft } from "@/lib/mo/mail";
 
 export type MoCardType = "kpis" | "table" | "chart" | "creatives" | "note" | "ask" | "file" | "action" | "frame" | "browser" | "monthly";
 export type MoTone = "good" | "bad" | "neutral";
@@ -24,7 +28,7 @@ export interface MoKpi { label: string; value: string; delta?: string; tone?: Mo
  * (also written on the CreativeAsset, or kept as a template for a warehouse ad:
  * `templateId`).
  */
-export interface MoCreative { name: string; image?: string; metrics: Record<string, string>; note?: string; adId?: string; assetId?: string; link?: string; verdict?: MoVerdict; templateId?: string }
+export interface MoCreative { name: string; image?: string; metrics: Record<string, string>; note?: string; adId?: string; assetId?: string; link?: string; verdict?: MoVerdict; templateId?: string; /** Library ads (lib/mo/library.ts): the brand searched, the start date, a video. */ brand?: string; since?: string; video?: true }
 export interface MoSeries { name: string; values: Array<number | null> }
 
 interface MoCardBase {
@@ -56,7 +60,18 @@ interface MoCardBase {
   linkLabel?: string;
   /** The fabrique de statics this card belongs to (copies to validate, visuals generated): what « valide 1 à 5 » acts on. */
   runId?: string;
+  /** Something Mo prepared to write in HQ: written only once the person agreed to this very content (lib/mo/hq-write.ts). Never written by the model. */
+  hqDraft?: MoHqDraft;
+  /** A mail to open in the Gmail of the person connected (lib/mo/mail.ts). Laid by the mail_compose tool only. */
+  mailDraft?: MoMailDraft;
 }
+
+/** A call to HQ, frozen as it was shown. `digest` ties the agreement to its content. */
+export interface MoHqDraft { tool: string; args: Record<string, unknown>; digest: string; status: "to_confirm" | "writing" | "done" | "failed" | "cancelled"; preparedAt: string; /** When it left for HQ. */ writingAt?: string; doneAt?: string; error?: string; /** The card of the corrected version that took its place. */ replacedBy?: string; /** The preparation this one corrects. */ replaces?: string }
+
+/** A write that has not answered after this delay never will (the route stops before): nobody knows if HQ has it. */
+export const HQ_WRITE_LOST_MS = 3 * 60_000;
+export const hqOutcomeUnknown = (d: MoHqDraft, now = Date.now()): boolean => d.status === "writing" && !(now - Date.parse(d.writingAt ?? d.preparedAt) <= HQ_WRITE_LOST_MS);
 
 /** A publication prepared by Mo (Pilotage draft): confirmed by a click, never sent otherwise. */
 export interface MoPublishAction {
@@ -92,7 +107,8 @@ export type MoCardPayload =
   /** A table, worked like a spreadsheet: `sheet` = the sort, filters, colours the person (or Mo) put on it (lib/mo/sheet.ts). */
   | { type: "table"; columns: string[]; rows: string[][]; align?: Array<"left" | "right">; sheet?: MoSheetView }
   | { type: "chart"; kind: "line" | "bar"; x: string[]; series: MoSeries[]; unit?: string }
-  | { type: "creatives"; items: MoCreative[] }
+  /** Visuals; `library` = read in the Meta Ad Library (lib/mo/library.ts), with its brands, ages and filters. */
+  | { type: "creatives"; items: MoCreative[]; library?: MoLibrary; /** The Variations form (lib/mo/variations.ts): `items` are the visuals made from it. Laid by the application, never written by the model. */ variations?: VariationsDoc }
   | { type: "note"; markdown: string }
   /** Mo hesitates between readings: a question and 2-4 options to click (the click is the next message). */
   | { type: "ask"; question: string; options: string[] }
@@ -102,7 +118,7 @@ export type MoCardPayload =
   | ({ type: "action" } & MoPublishAction)
   /** A client frame: a named zone of the board (lib/mo/frames.ts) the client's cards are laid in; never written by the model. */
   | { type: "frame"; clientId: string; clientName: string; color: string }
-  /** The piloted browser (server/browser.mjs on the relay): a live view the consultant watches and can take over; laid by the application, never written by the model. */
+  /** « Mon Chrome » (components/mo/browser-body.tsx): the tab the person shares from their own Chrome, live; laid by the application, never written by the model. */
   | { type: "browser" }
   /** The monthly workshop: a client's monthly report built on the board, published as Google Slides (lib/mo/monthly.ts); posted by Mo's tool, never written by the model. */
   | { type: "monthly"; doc: MonthlyDoc };
@@ -110,7 +126,7 @@ export type MoCardPayload =
 export type MoCard = MoCardBase & MoCardPayload;
 
 /** What the model writes for one card (before it gets an id and a place). */
-export type MoCardSpec = { title: string; subtitle?: string; ref?: string; clientId?: string; clientName?: string; runId?: string } & MoCardPayload;
+export type MoCardSpec = { title: string; subtitle?: string; ref?: string; clientId?: string; clientName?: string; runId?: string; hqDraft?: MoHqDraft; mailDraft?: MoMailDraft } & MoCardPayload;
 
 /** A card already on the board rewritten by the model: same id and place, new content (and title when given). */
 export type MoCardUpdate = { id: string; title?: string; subtitle?: string } & (MoCardPayload | { type?: undefined });
@@ -119,9 +135,12 @@ export type MoCardUpdate = { id: string; title?: string; subtitle?: string } & (
 export interface MoCardPatch { x?: number; y?: number; w?: number; h?: number; z?: number; minimized?: boolean; removed?: boolean; /** Joins a frame (its id) or leaves it (null). */ frame?: string | null }
 
 /** What the consultant did on the board without the model (journal, lib/mo/act.ts). */
-export type MoActionKind = "verdict" | "creative_metrics" | "open_editor" | "drive" | "competitor_ads" | "publish_prepare" | "publish_confirm" | "upload" | "sheet" | "monthly";
-export const MO_ACTION_KINDS: readonly MoActionKind[] = ["verdict", "creative_metrics", "open_editor", "drive", "competitor_ads", "publish_prepare", "publish_confirm", "upload", "sheet", "monthly"];
+export type MoActionKind = "verdict" | "creative_metrics" | "open_editor" | "drive" | "competitor_ads" | "publish_prepare" | "publish_confirm" | "upload" | "sheet" | "monthly" | "hq" | "variations";
+export const MO_ACTION_KINDS: readonly MoActionKind[] = ["verdict", "creative_metrics", "open_editor", "drive", "competitor_ads", "publish_prepare", "publish_confirm", "upload", "sheet", "monthly", "hq", "variations"];
 export interface MoActionMeta { kind: MoActionKind; clientId?: string; cardIds: string[]; label: string; at: string }
+
+/** The tool belt of a model turn (lib/mo/turn.ts), hence its conversation on the relay. */
+export type MoBelt = "mo" | "wide" | "browser";
 
 export interface MoMessage {
   /** « action » = a line of the journal (a verdict, a publication, a file): never sent to the model (see `modelHistory`). */
@@ -129,6 +148,10 @@ export interface MoMessage {
   /** What was said (user), Mo's raw answer (assistant, the ```mo block included) or the action's label (action). */
   content: string;
   at: string;
+  /** User: how it was said (lib/mo/consent.ts: a « oui » heard by the microphone is not an agreement). Absent = typed. */
+  via?: MoVia;
+  /** User: the belt that answered (lib/mo/belt-choice.ts). Absent = no model turn (quick path), or an older message. */
+  belt?: MoBelt;
   /** Assistant: the spoken sentence and the cards the turn produced. */
   say?: string;
   cardIds?: string[];
@@ -154,11 +177,15 @@ export function parseMoEntries(json: string | null | undefined): MoMessage[] {
     const r = m as Record<string, unknown>;
     if ((r.role !== "user" && r.role !== "assistant" && r.role !== "action") || typeof r.content !== "string") continue;
     const action = r.role === "action" ? sanitizeActionMeta(r.action) : null;
+    const via = r.role === "user" ? parseVia(r.via) : undefined;
+    const belt = r.role === "user" && (r.belt === "mo" || r.belt === "wide" || r.belt === "browser") ? r.belt : undefined;
     if (r.role === "action" && !action) continue;
     out.push({
       role: r.role,
       content: r.content,
       at: typeof r.at === "string" ? r.at : new Date(0).toISOString(),
+      ...(via ? { via } : {}),
+      ...(belt ? { belt } : {}),
       ...(typeof r.say === "string" ? { say: r.say } : {}),
       ...(Array.isArray(r.cardIds) ? { cardIds: r.cardIds.filter((x): x is string => typeof x === "string") } : {}),
       ...(typeof r.open === "string" ? { open: r.open } : {}),
@@ -223,10 +250,22 @@ export function creativesHeight(items: MoCreative[], w: number): number {
   return Math.ceil(70 + 24 + rows * itemH + (rows - 1) * 10 + 16);
 }
 
+function libraryHeight(lib: MoLibrary, w: number): number {
+  const cols = w < 420 ? 1 : w < 560 ? 2 : 3;
+  const itemH = ((w - 30 - (cols - 1) * 10) / cols) * 1.25 + 16 + 18 + 38 + 34 + 2;
+  const perBrand = lib.brands.length <= 1 ? 6 : 3;
+  // Two rows of visuals on screen at most: the rest scrolls in the card.
+  const sections = lib.brands.map((b) => 34 + (b.count ? Math.ceil(Math.min(perBrand, b.count) / cols) * (itemH + 10) : 40));
+  return Math.ceil(Math.min(1180, 70 + 24 + 40 + sections.reduce((a, h) => a + h, 0) + 16));
+}
+
 /** Size of a new card: the default of its type, a creatives card as tall as its visuals need. */
-export function cardSizeOf(spec: { type: MoCardType; items?: unknown }, w?: number): { w: number; h: number } {
+export function cardSizeOf(spec: { type: MoCardType; items?: unknown; library?: MoLibrary; variations?: VariationsDoc }, w?: number): { w: number; h: number } {
   const def = CARD_SIZES[spec.type];
   const width = w ?? def.w;
+  // A library card: whole rows of its first visuals, under one heading per brand (and the filters).
+  if (spec.type === "creatives" && spec.variations) return { w: width, h: 700 };
+  if (spec.type === "creatives" && spec.library) return { w: width, h: libraryHeight(spec.library, width) };
   if (spec.type === "creatives" && Array.isArray(spec.items)) return { w: width, h: creativesHeight(spec.items as MoCreative[], width) };
   return { w: width, h: def.h };
 }
@@ -365,32 +404,11 @@ function sanitizeCard(raw: unknown): MoCardSpec | null {
       const folder = r.folder === "creas" || r.folder === "briefs" ? r.folder : undefined;
       return { ...base, type: "file", name, mime, ...(bytes !== undefined ? { bytes } : {}), ...(cardImageOk(image) ? { image } : {}), ...(/^https:\/\//.test(link) ? { link } : {}), ...(/^[\w-]+$/.test(assetId) ? { assetId } : {}), ...(folder ? { folder } : {}) };
     }
-    case "action": {
-      const a = sanitizePublishAction(r);
-      return a ? { ...base, type: "action", ...a } : null;
-    }
-    // A frame is laid by the application (lib/mo/frames.ts), never by the model.
+    // « À publier » is laid by the server alone, from a prepared draft (lib/mo/act.ts publishCardSpec): its button publishes, so the model never writes one.
+    // Nor a frame, laid by the application (lib/mo/frames.ts).
     default:
       return null;
   }
-}
-
-/** « action » of kind publish: the prepared Pilotage draft and its editable texts; null when the essentials are missing. */
-export function sanitizePublishAction(raw: unknown): MoPublishAction | null {
-  if (!raw || typeof raw !== "object") return null;
-  const r = raw as Record<string, unknown>;
-  if (r.kind !== "publish") return null;
-  const actionId = str(r.actionId, 40); const assetId = str(r.assetId, 40); const adsetId = str(r.adsetId, 30);
-  if (!/^[\w-]+$/.test(actionId) || !/^[\w-]+$/.test(assetId) || !/^\d{5,25}$/.test(adsetId)) return null;
-  const status = r.status === "sent" || r.status === "failed" ? r.status : "to_confirm" as const;
-  const image = str(r.image, 1500); const pageId = str(r.pageId, 30); const headline = str(r.headline, 255); const cta = str(r.cta, 40); const textsFrom = str(r.textsFrom, 160); const adId = str(r.adId, 40); const error = str(r.error, 400);
-  const pilotage = sanitizeOpen(r.pilotage) ?? "/pilotage";
-  return {
-    kind: "publish", actionId, status, assetId, ...(cardImageOk(image) ? { image } : {}),
-    account: str(r.account, 120), adset: str(r.adset, 160), adsetId, page: str(r.page, 120), ...(/^\d{5,25}$/.test(pageId) ? { pageId } : {}),
-    name: str(r.name, 255), primaryText: str(r.primaryText, 2000), ...(headline ? { headline } : {}), linkUrl: str(r.linkUrl, 2000), ...(cta ? { cta } : {}), ...(textsFrom ? { textsFrom } : {}),
-    writesOpen: r.writesOpen === true, hq: str(r.hq, 300), ...(/^\d+$/.test(adId) ? { adId } : {}), ...(error ? { error } : {}), pilotage,
-  };
 }
 
 /** « ask »: a question (≤ 200 chars) and 1-4 distinct options of ≤ 60 chars; null when unusable. */
@@ -466,11 +484,13 @@ export function applyCardUpdates(cards: MoCard[], answer: Pick<MoAnswer, "update
   for (const c of cards) {
     if (removed.has(c.id)) { touched.push(c.id); continue; }
     const u = byId.get(c.id);
-    if (!u) { out.push(c); continue; }
+    // What the person reads before publishing is the server's, title included: the model may only take the card away.
+    if (!u || c.type === "action") { out.push(c); continue; }
     touched.push(c.id);
     const { id: _id, title, subtitle, ...rest } = u; void _id;
     const base = { id: c.id, x: c.x, y: c.y, w: c.w, ...(c.h ? { h: c.h } : {}), ...(c.z !== undefined ? { z: c.z } : {}), ...(c.ref ? { ref: c.ref } : {}), ...(c.clientId ? { clientId: c.clientId } : {}), ...(c.clientName ? { clientName: c.clientName } : {}), ...(c.frame ? { frame: c.frame } : {}), ...(c.link ? { link: c.link, ...(c.linkLabel ? { linkLabel: c.linkLabel } : {}) } : {}), minimized: false, turn, at, title: title ?? c.title, ...(subtitle ? { subtitle } : c.subtitle ? { subtitle: c.subtitle } : {}) };
-    if ("type" in rest && rest.type) {
+    // The Variations form and its visuals are the person's and the application's: the model may only rename the card.
+    if ("type" in rest && rest.type && !isVariationsCard(c)) {
       // New content: same size unless the type changed (then the default size of the new type).
       // A creatives card grows to show all its visuals (no scrolling).
       const size = rest.type === "creatives" ? cardSizeOf(rest as MoCardSpec, rest.type === c.type ? c.w : undefined) : rest.type === c.type ? { w: c.w, h: c.h } : CARD_SIZES[rest.type];
@@ -526,21 +546,26 @@ export function describeCards(cards: MoCard[]): string {
   if (!visible.length) return "Aucune carte à l'écran pour l'instant.";
   const detail = (c: MoCard): string => {
     switch (c.type) {
-      case "creatives": return ` — visuels : ${c.items.slice(0, 12).map((it) => `${it.name}${it.adId ? ` [ad ${it.adId}]` : it.assetId ? ` [asset ${it.assetId}]` : ""}`).join(" ; ")}${c.items.length > 12 ? ` ; +${c.items.length - 12}` : ""}`;
+      case "creatives": return isVariationsCard(c) ? describeVariations(c) : c.library ? describeLibrary(c) : ` — visuels : ${c.items.slice(0, 12).map((it) => `${it.name}${it.adId ? ` [ad ${it.adId}]` : it.assetId ? ` [asset ${it.assetId}]` : ""}`).join(" ; ")}${c.items.length > 12 ? ` ; +${c.items.length - 12}` : ""}`;
       case "table": return ` — colonnes : ${c.columns.join(", ")} (${c.rows.length} lignes)`;
       case "kpis": return ` — ${c.items.map((k) => `${k.label} ${k.value}`).join(", ")}`;
       case "chart": return ` — ${c.series.map((s) => s.name).join(", ")} sur ${c.x.length} points`;
-      case "note": return "";
+      case "note": return c.mailDraft ? (isEmptyMail(c.mailDraft) ? " — bouton vers sa boîte Gmail" : ` — mail préparé, PAS envoyé (pour le corriger : mail_compose, card=cet id) : à ${c.mailDraft.to.join(", ") || "?"}${c.mailDraft.cc.length ? `, cc ${c.mailDraft.cc.join(", ")}` : ""}, objet « ${c.mailDraft.subject} », texte : ${c.mailDraft.body.slice(0, 1500)}`) : c.hqDraft ? ` — écriture HQ ${c.hqDraft.status === "to_confirm" ? "préparée, PAS ENCORE écrite : attend l'accord (hq_write confirm=true card=cet id)" : c.hqDraft.status === "done" ? "enregistrée" : c.hqDraft.status === "writing" ? (hqOutcomeUnknown(c.hqDraft) ? "au RÉSULTAT INCONNU : à vérifier dans HQ avant toute nouvelle préparation" : "en cours") : c.hqDraft.replacedBy ? `remplacée par la carte ${c.hqDraft.replacedBy}` : "non enregistrée"}` : "";
       case "ask": return ` — question : ${c.question} (${c.options.join(" / ")})`;
       case "file": return ` — fichier ${c.name}${c.assetId ? ` [asset ${c.assetId}]` : ""}${c.link ? " (dans le Drive)" : ""}`;
       case "action": return ` — publication ${c.status === "sent" ? "envoyée (PAUSED)" : c.status === "failed" ? "en échec" : "à confirmer par la personne"} : ${c.adset} [asset ${c.assetId}]`;
       case "frame": return " — cadre client";
-      case "browser": return " — navigateur piloté (outils browser) que la personne regarde en direct";
+      case "browser": return " — « Mon Chrome » (outils browser) : l'onglet que la personne partage, en direct";
       case "monthly": return ` — ATELIER MONTHLY (écris-y avec mo monthly_write, card = cet id) : ${describeMonthly(c.doc).slice(0, 2600)}`;
     }
   };
   const verdicts = (c: MoCard) => (c.type === "creatives" ? c.items.filter((it) => it.verdict).map((it) => `${it.name} ${it.verdict === "keep" ? "gardée" : "coupée"}`) : []);
   return visible.map((c) => `- ${c.id} · ${c.type} · « ${c.title} »${c.subtitle ? ` (${c.subtitle})` : ""}${c.clientName ? ` [client ${c.clientName}]` : ""}${detail(c)}${verdicts(c).length ? ` — verdicts : ${verdicts(c).join(" ; ")}` : ""}${c.type !== "file" && c.link ? ` — exportée (${c.linkLabel ?? "lien"})` : ""}`).join("\n");
+}
+
+/** A library card as the model sees it: what is on screen, numbered as the person counts it. */
+function describeLibrary(c: Extract<MoCard, { type: "creatives" }>): string {
+  return ` — pubs de la bibliothèque Meta, à l'écran : ${shownItems(c).slice(0, 12).map((i, n) => `${n + 1}. ${c.items[i].name}${c.items[i].video ? " (vidéo)" : ""} [ad ${c.items[i].adId}]`).join(" ; ")}`;
 }
 
 export function boardTitleFrom(messages: MoMessage[]): string {

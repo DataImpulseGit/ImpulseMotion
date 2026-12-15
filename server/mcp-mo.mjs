@@ -9,7 +9,8 @@
  *   MO_TOKEN      — RELAY_SHARED_SECRET
  *   MO_USER       — the consultant's user id (from the app's request, never from the model)
  *   MO_BOARD      — the Mo board of the conversation
- * Refuses to start when one is missing.
+ *   MO_HQ_URL     — the relay's own /api/hq/mo (reading the agency's memory, server/hq-mo.mjs)
+ * Refuses to start when one is missing (without MO_HQ_URL, the hq_* tools are not offered).
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -20,6 +21,7 @@ const URL_ = process.env.MO_TOOLS_URL || "";
 const TOKEN = process.env.MO_TOKEN || "";
 const USER = process.env.MO_USER || "";
 const BOARD = process.env.MO_BOARD || "";
+const HQ_URL = process.env.MO_HQ_URL || "";
 if (!/^https?:\/\//.test(URL_) || TOKEN.length < 16 || !USER || !BOARD) {
   console.error("[mcp-mo] MO_TOOLS_URL / MO_TOKEN / MO_USER / MO_BOARD manquants — refus de démarrer");
   process.exit(1);
@@ -40,6 +42,23 @@ async function call(tool, args, timeoutMs) {
     return { content: [{ type: "text", text: `ERREUR ${tool} : ${error}` }], isError: true };
   }
   return { content: [{ type: "text", text: JSON.stringify(json.result) }] };
+}
+
+/** HQ is read on this very machine (no detour by the application); plain text, not JSON: fewer tokens, quicker to read. */
+async function hq(op, input, timeoutMs) {
+  try {
+    const res = await fetch(HQ_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ op, userId: USER, boardId: BOARD, input }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) return { content: [{ type: "text", text: `ERREUR HQ : ${json?.error || `HTTP ${res.status}`}` }], isError: true };
+    return { content: [{ type: "text", text: String(json.result) }] };
+  } catch (e) {
+    return { content: [{ type: "text", text: `ERREUR HQ : ${e?.name === "TimeoutError" ? "pas de réponse à temps" : "relay injoignable"}` }], isError: true };
+  }
 }
 
 const server = new McpServer({ name: "mo", version: "1.0.0" });
@@ -67,9 +86,19 @@ server.registerTool("creatives", {
   },
 }, async (args) => call("creatives", args, 60_000));
 
+server.registerTool("mail_compose", {
+  title: "Écrire un mail",
+  description: "Pose une carte « Mail » que la personne connectée ouvre, déjà remplie, dans SON Gmail : elle relit et envoie. RIEN n'est envoyé d'ici. Écris le texte complet, prêt à partir, signé de son prénom. Adresses : seulement celles qu'elle a dites ou que tu as lues pour elle ; inconnue, laisse « to » vide et dis-le, n'en invente jamais. Pas de pièce jointe : mets le lien Drive dans le texte. Corriger un mail déjà posé : card = son id et les seuls champs qui changent. Sans aucun champ : un bouton vers sa boîte (« ouvre ma boîte mail »).",
+  inputSchema: {
+    to: z.array(z.string().max(200)).max(20).optional(), cc: z.array(z.string().max(200)).max(20).optional(),
+    subject: z.string().max(200).optional(), body: z.string().max(6000).optional().describe("Texte brut, sans markdown."),
+    client: client.optional().describe("Le client concerné, s'il y en a un."), card: z.string().max(24).optional(),
+  },
+}, async (args) => call("mail_compose", args, 30_000));
+
 server.registerTool("monthly_start", {
   title: "Préparer le monthly d'un client",
-  description: "Ouvre l'ATELIER MONTHLY d'un client pour un mois : pose sur le tableau une carte « monthly » avec les sections du deck (remise en contexte, vue globale, depuis le début de l'année, détail et créas par canal, budget & next steps), pré-remplies avec les chiffres du mois et les créas qui ont porté la dépense. La carte se pose toute seule : ne recopie rien. Ensuite demande le contexte du mois à la personne et rédige avec monthly_write. Lent (10 à 40 s) : préviens d'une phrase.",
+  description: "Ouvre l'ATELIER MONTHLY d'un client pour un mois : pose sur le tableau une carte « monthly » avec les sections du deck (remise en contexte, vue globale, depuis le début de l'année, détail et créas par canal, budget & next steps), pré-remplies avec les chiffres du mois et les créas qui ont porté la dépense. La carte se pose toute seule : ne recopie rien. Les titres, learnings et next steps s'écrivent ensuite TOUT SEULS sur la carte : ne les rédige pas, demande seulement ce qui a changé ce mois-ci. Un monthly du même client et du même mois déjà là est rouvert. Lent (10 à 40 s) : préviens d'une phrase.",
   inputSchema: {
     client,
     month: z.string().max(40).optional().describe("Le mois, comme dit (« octobre », « 2026-10 », « le mois dernier »). Défaut : le dernier mois complet."),
@@ -80,11 +109,13 @@ server.registerTool("monthly_start", {
 const monthlyLines = z.array(z.string().max(280)).max(6).optional();
 server.registerTool("monthly_write", {
   title: "Écrire dans un monthly",
-  description: "Écrit dans une carte « monthly » du tableau ce que la personne demande : contexte, titres, learnings, next steps, budget, verdict des créas. Seul ce que tu donnes change. RÈGLES DE L'AGENCE : un titre = un MESSAGE avec un chiffre (« En octobre, un CPL 13 % sous l'objectif »), jamais un thème (« Performances Meta ») ; 3 learnings au plus par section, 2 lignes chacun, qui EXPLIQUENT (pourquoi, grâce à quelle action) sans recopier les chiffres du tableau ; 3 next steps au plus, chacun avec un verbe d'action, un chiffre, la campagne nommée et une date ; conséquences concrètes pour le client, pas de jargon ; jamais de tiret cadratin ; espace avant % et € ; virgule décimale. N'invente AUCUN chiffre : seulement ceux de la carte (liste des cartes à l'écran) et ce que dit la personne. Ne fixe jamais un budget toi-même : propose-le seulement si la personne l'a donné. Une créa ne se juge pas sur un ratio seul (CTR, hook) : la dépense et le KPI business d'abord. Sans contexte du mois, demande-le avant de rédiger les learnings.",
+  description: "Écrit dans une carte « monthly » du tableau ce que la personne demande : contexte, titres, learnings, next steps, budget, verdict des créas. Seul ce que tu donnes change, et un texte écrit par la personne n'est JAMAIS remplacé (la réponse dit lesquels). Quand la personne raconte ce qui a changé dans le mois, note-le dans context et dis-lui de cliquer « Réécrire avec ce contexte ». share_with REMPLIT SEULEMENT le panneau de partage du Slides : rien n'est partagé avant le clic de la personne, ne dis jamais que c'est fait. RÈGLES DE L'AGENCE : un titre = un MESSAGE avec un chiffre (« En octobre, un CPL 13 % sous l'objectif »), jamais un thème (« Performances Meta ») ; 3 learnings au plus par section, 2 lignes chacun, qui EXPLIQUENT (pourquoi, grâce à quelle action) sans recopier les chiffres du tableau ; 3 next steps au plus, chacun avec un verbe d'action, un chiffre, la campagne nommée et une date ; conséquences concrètes pour le client, pas de jargon ; jamais de tiret cadratin ; espace avant % et € ; virgule décimale. N'invente AUCUN chiffre : seulement ceux de la carte (liste des cartes à l'écran) et ce que dit la personne. Ne fixe jamais un budget toi-même : propose-le seulement si la personne l'a donné. Une créa ne se juge pas sur un ratio seul (CTR, hook) : la dépense et le KPI business d'abord. Sans contexte du mois, demande-le avant de rédiger les learnings.",
   inputSchema: {
     card: z.string().max(24).optional().describe("Id de la carte monthly (défaut : le dernier monthly du tableau)."),
     context: z.string().max(2000).optional().describe("Contexte du mois, tel que la personne l'a dit."),
     next_date: z.string().max(60).optional().describe("Date du prochain monthly."),
+    share_with: z.array(z.string().max(200)).max(10).optional().describe("Adresses dites par la personne pour le partage du Slides : remplit le panneau, ne partage rien."),
+    share_role: z.enum(["reader", "writer"]).optional().describe("Lecture (défaut) ou modification."),
     sections: z.array(z.object({
       section: z.string().max(24).describe("Id de la section (contexte, global, annee, meta, creas-meta, google, suite…), donné dans la description de la carte."),
       title: z.string().max(140).optional(),
@@ -125,11 +156,11 @@ server.registerTool("creative_metrics", {
 
 server.registerTool("generate_creatives", {
   title: "Générer des créas (fal.ai)",
-  description: "Crée 1 à 4 nouveaux visuels publicitaires avec fal.ai (Agnes en secours), les enregistre dans les Créas du client (origine Mo) et les dépose dans son dossier Drive « Créas ». Prend 15 à 90 s. Donne un prompt précis en anglais ou en français (sujet, style, cadrage, ambiance, texte à éviter) ; `references` = adId d'annonces du client ou assetId de visuels déjà générés pour s'en inspirer (3 max). Respecte les quotas du jour (refus 429 sinon). `card_hint` est la carte prête à poser (garde les assetId pour publier ensuite).",
+  description: "Crée 1 à 4 nouveaux visuels publicitaires à partir d'une DESCRIPTION, avec fal.ai (Agnes en secours), les enregistre dans les Créas du client (origine Mo) et les dépose dans son dossier Drive « Créas ». Payant : seulement si la dernière phrase de la personne le demande, une fois par demande. Prend 15 à 90 s. Donne un prompt précis en anglais ou en français (sujet, style, cadrage, ambiance, texte à éviter) ; `references` = assetId d'éléments de marque du client (logo, produit), 3 max. Partir d'une pub ou d'un visuel existant (« variations », « deux autres comme ça », « décline ») = variations_open, jamais cet outil (refusé). Respecte les quotas du jour (refus 429 sinon). `card_hint` est la carte prête à poser (garde les assetId pour publier ensuite).",
   inputSchema: {
     client,
     prompt: z.string().min(3).max(4000),
-    n: z.number().int().min(1).max(4).optional().describe("Nombre de visuels (défaut 1)."),
+    n: z.number().int().min(1).max(4).optional().describe("Nombre de visuels : celui que la personne a dit (défaut 1) ; le serveur ramène à ce nombre."),
     ratio: z.enum(["1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2"]).optional().describe("Défaut 1:1 ; 3:4 pour le feed vertical, 9:16 pour les stories."),
     references: z.array(z.string().max(500)).max(3).optional(),
     engine: z.string().max(60).optional().describe("Modèle fal (fal-ai/flux/schnell, fal-ai/nano-banana, fal-ai/nano-banana/edit, fal-ai/flux-pro/v1.1-ultra, fal-ai/ideogram/v3). Défaut : celui de l'application."),
@@ -147,7 +178,7 @@ server.registerTool("meta_targets", {
 
 server.registerTool("meta_publish_ad", {
   title: "Publier un visuel en publicité Meta (en pause)",
-  description: "Ajoute un visuel généré (assetId) comme nouvelle publicité IMAGE dans un ensemble Meta du client, créée EN PAUSE. Deux temps obligatoires : 1) sans confirm → tout est vérifié et préparé, rien n'est envoyé : lis le résumé à la personne (ensemble, page, texte, lien) et attends un « oui » explicite ; 2) avec confirm=true et l'actionId reçu → la publicité est créée (en pause) et consignée dans HQ et dans le Pilotage. Ne mets jamais confirm=true sans que la personne ait dit oui à CE résumé.",
+  description: "Ajoute un visuel généré (assetId) comme nouvelle publicité IMAGE dans un ensemble Meta du client, créée EN PAUSE. Deux temps obligatoires : 1) sans confirm → tout est vérifié et préparé, rien n'est envoyé : lis le résumé à la personne (ensemble, page, texte, lien) et attends son accord au message suivant, relu par le serveur (un « oui » entendu au micro ne suffit pas) ; 2) avec confirm=true et l'actionId reçu → la publicité est créée (en pause) et consignée dans HQ et dans le Pilotage. Ne mets jamais confirm=true sans que la personne ait dit oui à CE résumé.",
   inputSchema: {
     client,
     assetId: z.string().max(40).optional().describe("Visuel généré par Mo ou le Studio (phase 1)."),
@@ -162,20 +193,31 @@ server.registerTool("meta_publish_ad", {
     pageId: z.string().max(30).optional().describe("Page Facebook ; devinée quand le compte n'en a qu'une."),
     instagramUserId: z.string().max(30).optional(),
     why: z.string().max(2000).optional().describe("Pourquoi (écrit dans HQ)."),
-    confirm: z.boolean().optional().describe("true = la personne a dit oui au résumé : envoi."),
+    confirm: z.boolean().optional().describe("true = la personne a donné son accord au résumé, au message suivant : envoi."),
     actionId: z.string().max(40).optional().describe("Identifiant reçu en phase 1 (requis avec confirm)."),
   },
 }, async (args) => call("meta_publish_ad", args, 180_000));
 
 server.registerTool("competitor_ads", {
-  title: "Pubs d'une marque (bibliothèque Meta)",
-  description: "Les publicités qu'une marque (un concurrent) diffuse EN CE MOMENT, lues dans la bibliothèque publicitaire Meta (page publique, 15 à 20 s) : visuel, texte, date de début, plateformes. POSE LUI-MÊME la carte (posted_card). La réponse à « montre-moi les pubs de La Fourche », « qu'est-ce que font les concurrents de Naturalia » (cherche alors chaque marque). Les libraryId servent ensuite à keep_template.",
-  inputSchema: { query: z.string().min(2).max(100).describe("Marque ou mot-clé."), country: z.string().length(2).optional().describe("Pays (défaut FR)."), limit: z.number().int().min(1).max(24).optional().describe("Défaut 12."), all: z.boolean().optional().describe("true = aussi les pubs inactives."), title: z.string().max(90).optional(), post: z.boolean().optional() },
-}, async (args) => call("competitor_ads", args, 120_000));
+  title: "Pubs d'une à quatre marques (bibliothèque Meta)",
+  description: "Les publicités que des marques diffusent EN CE MOMENT, lues dans la bibliothèque publicitaire Meta (15 à 20 s par marque la première fois, immédiat ensuite) : visuel, texte, date de début. UN SEUL appel pour plusieurs marques (brands, 4 max) : une carte, une section par marque, les plus anciennes d'abord ; une marque qui échoue est nommée, les autres restent. client seul = ses concurrents enregistrés ; client + own=true = les pubs du client lui-même dans la bibliothèque (sinon, « les créas de <client> » c'est l'outil creatives, avec ses chiffres). POSE LUI-MÊME la carte (posted_card). Meta ne donne aucun résultat chiffré. Ensuite variations_open pour s'en inspirer, keep_template pour garder.",
+  inputSchema: { query: z.string().min(2).max(100).optional().describe("Une marque ou un mot-clé."), brands: z.array(z.string().min(2).max(100)).max(4).optional().describe("Plusieurs marques d'un coup."), client: z.string().max(120).optional().describe("Le client pour qui on regarde ; seul, sans marque = ses concurrents enregistrés."), own: z.boolean().optional().describe("true = les pubs du client lui-même, dans la bibliothèque."), media: z.enum(["all", "image", "video"]).optional(), min_days: z.number().int().min(0).max(3650).optional().describe("En ligne depuis au moins N jours."), country: z.string().length(2).optional().describe("Pays (défaut FR)."), all: z.boolean().optional().describe("true = aussi les pubs inactives."), title: z.string().max(90).optional(), post: z.boolean().optional() },
+}, async (args) => call("competitor_ads", args, 200_000));
+
+server.registerTool("variations_open", {
+  title: "Ouvrir la carte Variations d'un visuel",
+  description: "« Fais-en des variations », « décline la 2 pour Naturalia », « deux autres comme ça », « inspire-toi de cette pub » : ouvre, à côté du visuel, une carte préremplie (marque du client, 2 à 4 axes modifiables, format, prix). NE GÉNÈRE RIEN et ne coûte rien : seul le clic de la personne sur « Générer » lance les visuels, aucun « oui » ne le remplace. Vaut pour une pub de la bibliothèque, une créa du client ou un visuel généré, déjà sur le tableau. D'une autre marque on reprend la structure, jamais le nom, le logo, les personnes ni les phrases : n'en mets pas dans axes.",
+  inputSchema: {
+    card: z.string().max(24).optional().describe("La carte qui montre le visuel (défaut : la dernière carte créas)."), n: z.number().int().min(1).max(64).optional().describe("Le numéro du visuel tel qu'affiché (1 = le premier)."),
+    adId: z.string().max(60).optional(), assetId: z.string().max(40).optional(), client: z.string().max(120).optional().describe("Le client pour qui on décline, s'il est connu."),
+    count: z.number().int().min(2).max(4).optional().describe("Nombre de variations (défaut 2)."), style: z.string().max(160).optional().describe("Ce que veut la personne : « en bleu nuit », « plus sobre »."),
+    axes: z.object({ hook: z.string().max(160).optional().describe("Accroche, écrite pour le client."), mood: z.string().max(160).optional().describe("Ambiance."), setting: z.string().max(160).optional().describe("Décor."), framing: z.string().max(160).optional().describe("Cadrage.") }).optional().describe("Une variation par axe rempli ; la personne peut tout changer."),
+  },
+}, async (args) => call("variations_open", args, 60_000));
 
 server.registerTool("keep_template", {
   title: "Garder une pub comme template",
-  description: "Garde une pub de la bibliothèque (donne son imageUrl reçu de competitor_ads — le plus rapide — ou libraryId + la query de la recherche) ou n'importe quelle image https comme TEMPLATE du client (Créas › Templates & concurrents) : l'image est copiée, l'IA l'analyse (accroche, structure, zones de texte, style, brief). Ensuite generate_creatives avec references=[templateId] en fait une version à la marque du client.",
+  description: "Garde une pub de la bibliothèque (donne son imageUrl reçu de competitor_ads — le plus rapide — ou libraryId + la query de la recherche), ou une image dont la personne a collé le lien, comme TEMPLATE du client (Créas › Templates & concurrents) : l'image est copiée, l'IA l'analyse (accroche, structure, zones de texte, style, brief). Pour en faire une version à la marque du client : variations_open sur le visuel.",
   inputSchema: { libraryId: z.string().max(40).optional(), query: z.string().max(100).optional().describe("La marque cherchée dans competitor_ads (pour retrouver la pub)."), imageUrl: z.string().max(2000).optional(), client: z.string().max(120).optional().describe("Le client pour qui on garde ce template (sinon template d'agence)."), brand: z.string().max(120).optional(), name: z.string().max(120).optional(), title: z.string().max(500).optional(), body: z.string().max(4000).optional(), tags: z.string().max(300).optional(), country: z.string().length(2).optional() },
 }, async (args) => call("keep_template", args, 120_000));
 
@@ -218,13 +260,44 @@ server.registerTool("factory_variations", {
 
 server.registerTool("factory_publish", {
   title: "Fabrique de statics : publier les gardées (Meta, en pause)",
-  description: "Publie les visuels GARDÉS d'une fabrique en publicités Meta image, une par visuel (titre = son copy), toutes EN PAUSE, via le Pilotage. DEUX TEMPS obligatoires : 1) sans confirm → tout est vérifié sur Meta, rien n'est envoyé (si needs revient, demande l'ensemble / la Page) ; lis le résumé (combien, quel ensemble, en pause) ; 2) seulement après un « oui » explicite à CE résumé → confirm=true + actionId. Texte et lien : ceux donnés, sinon ceux de la pub la plus dépensée du client (dis-le).",
+  description: "Publie les visuels GARDÉS d'une fabrique en publicités Meta image, une par visuel (titre = son copy), toutes EN PAUSE, via le Pilotage. DEUX TEMPS obligatoires : 1) sans confirm → tout est vérifié sur Meta, rien n'est envoyé (si needs revient, demande l'ensemble / la Page) ; lis le résumé (combien, quel ensemble, en pause) ; 2) seulement après l'accord de la personne au message suivant, relu par le serveur (un « oui » entendu au micro ne suffit pas) à CE résumé → confirm=true + actionId. Texte et lien : ceux donnés, sinon ceux de la pub la plus dépensée du client (dis-le).",
   inputSchema: {
     run: z.string().max(40).optional(), adsetId: z.string().regex(/^\d{5,25}$/).optional(), accountId: z.string().max(40).optional(), pageId: z.string().max(30).optional(),
     primaryText: z.string().max(2000).optional(), linkUrl: z.string().max(2000).optional(), callToAction: z.string().max(40).optional(), why: z.string().max(2000).optional(),
     confirm: z.boolean().optional(), actionId: z.string().max(40).optional(),
   },
 }, async (args) => call("factory_publish", args, 280_000));
+
+if (/^http:\/\/127\.0\.0\.1:\d+\//.test(HQ_URL)) {
+  server.registerTool("hq_skill", {
+    title: "HQ : lire un skill de l'agence",
+    description: "Rend un skill de l'agence EN ENTIER, avec ses fichiers de référence (les scripts sont nommés, lis-les avec file). Applique ensuite sa méthode à la demande. Ce qui est tronqué est annoncé avec l'appel qui donne la suite. Nom vague : les skills possibles te sont proposés.",
+    inputSchema: { name: z.string().min(1).max(120).describe("Nom du skill, pris dans la liste de ta consigne."), file: z.string().max(200).optional().describe("Un seul de ses fichiers."), from: z.number().int().min(0).optional().describe("Reprendre à ce caractère.") },
+  }, async (args) => hq("skill", args, 60_000));
+
+  server.registerTool("hq_search", {
+    title: "HQ : chercher dans la mémoire de l'agence",
+    description: "Cherche dans toute la mémoire de l'agence (projets clients, fichiers, connaissances, règles, skills) : contexte d'un client, objectif, décision, méthode. Rend les skills qui correspondent et les documents avec leur id, à ouvrir avec hq_read.",
+    inputSchema: { query: z.string().min(2).max(300) },
+  }, async (args) => hq("search", args, 45_000));
+
+  server.registerTool("hq_read", {
+    title: "HQ : lire",
+    description: "Une lecture dans HQ. Les plus utiles : fetch {id} (un résultat de hq_search) ; hq_project_get {project} et hq_project_status {project} (un client : « naturalia ») ; hq_projects_list {} ; hq_files_list {prefix} (« projects/naturalia ») ; hq_files_read {path} ; hq_files_stat {path} (etag) ; hq_knowledge_find / hq_knowledge_list / hq_knowledge_get ; hq_policies_list {} et hq_policy_get ; hq_skill_improvements_list ; hq_library_search ; hq_work_mesh_list. Un argument faux : la réponse dit ce qui est attendu. Pas de « company » à donner.",
+    inputSchema: { tool: z.string().min(2).max(60), args: z.record(z.string(), z.unknown()).optional(), from: z.number().int().min(0).optional().describe("Reprendre à ce caractère quand la réponse était tronquée.") },
+  }, async (args) => hq("read", args, 45_000));
+
+  server.registerTool("hq_write", {
+    title: "HQ : écrire, en deux temps",
+    description: "Écrit dans HQ, seulement si la personne l'a demandé. 1) tool + args (le texte complet) : RIEN n'est écrit, le texte est posé en carte « À enregistrer dans HQ » avec un bouton Confirmer ; dis qu'il est prêt. 2) au message suivant, si elle est d'accord : confirm=true + card. Le serveur relit lui-même ce qu'elle a dit : un « oui » entendu au micro ne suffit pas, et un texte modifié se représente : rappelle hq_write avec le texte corrigé, la nouvelle carte remplace l'ancienne (même dossier, fichier ou skill ; sinon donne replaces). Deux points pour le même journal = un seul texte. tool : hq_project_journal_append {project, slug, content} (journal d'un client), hq_knowledge_capture, hq_skill_create, hq_skill_update (avec expectedContentHash lu par hq_skill), hq_skill_improvement_post, hq_files_create {path, content}, hq_files_update {path, content, expectedEtag}. Un argument faux : la réponse dit ce qui est attendu.",
+    inputSchema: {
+      tool: z.enum(["hq_project_journal_append", "hq_knowledge_capture", "hq_skill_create", "hq_skill_update", "hq_skill_improvement_post", "hq_files_create", "hq_files_update"]).optional(),
+      args: z.record(z.string(), z.unknown()).optional(), client: client.optional().describe("Le client concerné, s'il y en a un."),
+      confirm: z.boolean().optional(), card: z.string().max(24).optional().describe("Avec confirm : l'id de la carte préparée."),
+      replaces: z.string().max(24).optional().describe("Sans confirm : l'id de la carte préparée que ce texte corrige."),
+    },
+  }, async (args) => call("hq_write", args, 90_000));
+}
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

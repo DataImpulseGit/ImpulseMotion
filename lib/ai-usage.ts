@@ -39,6 +39,7 @@ export type AiFeature =
   | "persona"
   | "design_copilot"
   | "mo"
+  | "monthly_write"
   | "creas_template"
   | "creas_copy"
   | "competitors_suggest";

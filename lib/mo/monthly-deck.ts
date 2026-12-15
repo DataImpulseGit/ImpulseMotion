@@ -35,7 +35,7 @@ export interface DeckImage { buf: Buffer; mimeType: string }
 export type DeckImageLoader = (creative: MonthlyCreative) => Promise<DeckImage | null>;
 
 const fmtDay = (iso: string) => new Intl.DateTimeFormat("fr-FR", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" }).format(new Date(`${iso}T12:00:00Z`));
-const toneColor = (k: MonthlyKpi) => (k.tone === "good" ? C.green : k.tone === "bad" ? C.red : C.muted);
+const toneColor = (k: Pick<MonthlyKpi, "tone">) => (k.tone === "good" ? C.green : k.tone === "bad" ? C.red : C.muted);
 
 /** A visual as the deck embeds it: JPEG, 1200 px at most, with its size (cards keep the ratio). */
 async function prepare(img: DeckImage | null): Promise<{ data: string; w: number; h: number } | null> {
@@ -81,7 +81,9 @@ function kpiRow(slide: Slide, kpis: MonthlyKpi[], y: number, h = 1.15) {
     slide.addShape("roundRect", { x, y, w, h, fill: { color: C.soft }, line: { color: C.soft, width: 0 }, rectRadius: 0.08 });
     slide.addText(k.label.toUpperCase(), { x: x + 0.14, y: y + 0.1, w: w - 0.28, h: 0.26, fontFace: BODY_FONT, bold: true, fontSize: 9, color: C.muted, margin: 0, fit: "shrink" });
     slide.addText(k.value, { x: x + 0.14, y: y + 0.36, w: w - 0.28, h: 0.44, fontFace: TITLE_FONT, bold: true, fontSize: 20, color: C.ink, margin: 0, fit: "shrink" });
-    if (k.delta) slide.addText(k.delta, { x: x + 0.14, y: y + 0.82, w: w - 0.28, h: 0.24, fontFace: BODY_FONT, bold: true, fontSize: 10, color: toneColor(k), margin: 0 });
+    // Last month, then last year under it when there was one.
+    if (k.delta) slide.addText(k.delta, { x: x + 0.14, y: y + (k.year ? 0.76 : 0.82), w: w - 0.28, h: k.year ? 0.18 : 0.24, fontFace: BODY_FONT, bold: true, fontSize: 10, color: toneColor(k), margin: 0 });
+    if (k.year) slide.addText(k.year, { x: x + 0.14, y: y + 0.93, w: w - 0.28, h: 0.17, fontFace: BODY_FONT, fontSize: 8, color: toneColor({ tone: k.yearTone }), margin: 0, fit: "shrink" });
   });
 }
 

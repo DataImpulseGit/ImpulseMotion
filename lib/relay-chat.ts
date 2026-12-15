@@ -82,7 +82,20 @@ export interface RelayChatBody {
    * the server is dropped without this.
    */
   mo?: { userId: string; boardId: string; /** Shown to a colleague who finds the piloted browser busy. */ name?: string };
+  /**
+   * « Mon Chrome »: the turn is about the tab the person shares right now. The
+   * relay tries its fast loop first (server/pilot.mjs) with these few lines,
+   * and falls back on the ordinary turn described by the rest of this body.
+   */
+  pilot?: RelayPilot;
 }
+
+/**
+ * What the fast loop reads besides the page: the sentence, the last exchanges. `real` = the person said or typed it
+ * (not a suggestion they clicked) and has said nothing since: only such a sentence can open « Créer la campagne »
+ * (server/pilot.mjs creationTurn). `said` = when, by their browser's clock; `ageMs` = how long ago.
+ */
+export interface RelayPilot { message: string; recent: Array<{ role: "user" | "assistant"; content: string }>; real?: boolean; said?: number; ageMs?: number }
 
 export type RelayModel = "sonnet" | "opus" | "fable";
 export type RelayEffort = "low" | "medium" | "high";
@@ -325,6 +338,22 @@ export async function relayWarm(body: Omit<RelayChatBody, "messages">): Promise<
   const r = await relayJson<{ warm?: boolean; reason?: string }>("/api/chat/warm", { method: "POST", body: JSON.stringify(body), timeoutMs: 12_000 });
   if (!r.ok) return { warm: false, reason: r.error };
   return { warm: r.json.warm === true, ...(r.json.reason ? { reason: r.json.reason } : {}) };
+}
+
+/** The person is still speaking about their shared tab: the relay thinks ahead and holds everything (POST /api/pilot/early). Never throws; false on an older relay. */
+export async function relayEarly(body: { userId: string; boardId: string; text: string; recent: RelayPilot["recent"]; /** Nothing is started, what was is dropped, and the right to create a campaign is taken back. */ cancel?: boolean; /** When that newer sentence was said, by their browser's clock. */ said?: number }): Promise<boolean> {
+  const r = await relayJson<{ started?: boolean }>("/api/pilot/early", { method: "POST", body: JSON.stringify(body), timeoutMs: 6_000 });
+  return r.ok && r.json.started === true;
+}
+
+/**
+ * The person said something else: « crée la campagne » said before no longer opens that click (server/pilot.mjs
+ * newerSentence). Called for every sentence that does not start a turn of its own (refused because Mo is busy, for
+ * instance): whatever becomes of it, it is their last one. Waited for, never an error for the caller.
+ */
+export async function relayNewerSentence(userId: string, boardId: string, said?: unknown): Promise<void> {
+  if (process.env.MO_BROWSER !== "1") return;
+  await relayEarly({ userId, boardId, text: "", recent: [], cancel: true, ...(typeof said === "number" ? { said } : {}) }).catch(() => undefined);
 }
 
 export async function relayDetach(body: RelayChatBody, jobMeta?: Record<string, unknown>): Promise<{ jobId: string } | { error: string }> {

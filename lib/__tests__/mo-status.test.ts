@@ -14,6 +14,9 @@ describe("Mo — what it says it is doing", () => {
     expect(toolStatusKey("mcp__mo__generate_creatives")).toBe("generate");
     expect(toolStatusKey("mcp__mo__meta_publish_ad")).toBe("publish");
     expect(toolStatusKey("mcp__mo__meta_targets")).toBe("publish");
+    expect(toolStatusKey("mcp__mo__hq_skill")).toBe("skill");
+    expect(toolStatusKey("mcp__mo__hq_read")).toBe("hq");
+    expect(toolStatusKey("mcp__mo__hq_write")).toBe("hqWrite");
     expect(toolStatusKey("mcp__meta-ads-impulse__Get_Campaigns")).toBe("live");
     expect(toolStatusKey("mcp__hq__hq_files_read")).toBe("memory");
     expect(toolStatusKey("ToolSearch")).toBe("think");

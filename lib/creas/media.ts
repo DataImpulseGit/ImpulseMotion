@@ -6,20 +6,23 @@
 
 import type { RelayImage } from "@/lib/relay-chat";
 import { RELAY_URLS } from "@/lib/relay-server";
-import { mediaUrl } from "@/lib/studio";
+import { mediaPublicBase, mediaUrl } from "@/lib/studio";
+import { fetchAllowedImage } from "@/lib/outgoing-image";
 
 const MAX_BYTES = 12 * 1024 * 1024;
 const TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 export type ImageMediaType = "image/jpeg" | "image/png" | "image/webp";
 
-/** Downloads an https image (15 s, 12 MB), or null. Private hosts are refused. */
-export async function fetchImageBytes(url: string): Promise<{ buf: Buffer; mediaType: ImageMediaType } | null> {
+/**
+ * Downloads an https image (15 s, 12 MB), or null. By default only from the CDNs of the ad platforms and our own media
+ * host: the address may have been written by the model or found on a card. `any` (any public site) is for an address
+ * read in our own records or given by a person. See lib/outgoing-image.ts.
+ */
+export async function fetchImageBytes(url: string, opts: { any?: boolean } = {}): Promise<{ buf: Buffer; mediaType: ImageMediaType } | null> {
   if (!/^https:\/\//i.test(url)) return null;
   try {
-    const host = new URL(url).hostname;
-    if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || host.endsWith(".internal")) return null;
-    const res = await fetch(url, { signal: AbortSignal.timeout(15_000), redirect: "follow" });
+    const res = await fetchAllowedImage(url, { any: opts.any === true, own: ownMediaHost(), timeoutMs: 15_000 });
     if (!res.ok) return null;
     const ct = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     const mediaType: ImageMediaType = ct === "image/png" ? "image/png" : ct === "image/webp" ? "image/webp" : ct === "image/jpeg" || ct === "image/jpg" ? "image/jpeg" : sniff(url);
@@ -28,6 +31,8 @@ export async function fetchImageBytes(url: string): Promise<{ buf: Buffer; media
     return { buf, mediaType };
   } catch { return null; }
 }
+
+const ownMediaHost = () => { try { return mediaPublicBase(); } catch { return null; } };
 
 function sniff(url: string): ImageMediaType {
   const ext = url.split(/[?#]/)[0].split(".").pop()?.toLowerCase();

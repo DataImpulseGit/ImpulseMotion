@@ -58,8 +58,9 @@ const nextConfig: NextConfig = {
           // The app is never embedded by another site (clickjacking on the admin and pilot pages).
           { key: "X-Frame-Options", value: "SAMEORIGIN" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          // The microphone is Mo's (components/mo/use-voice.ts): allowed for this origin only, still denied to any embedded frame.
-          { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=(), payment=(), usb=()" },
+          // The microphone and the camera are Mo's (components/mo/use-voice.ts, components/mo/hands): this origin only, still
+          // denied to any embedded frame. On every page: moving inside the app keeps the policy of the first page loaded.
+          { key: "Permissions-Policy", value: "camera=(self), microphone=(self), geolocation=(), payment=(), usb=()" },
           {
             key: "Content-Security-Policy",
             // Allow Facebook iframes for Meta video embedding (facebook.com/video/embed)
@@ -72,6 +73,8 @@ const nextConfig: NextConfig = {
               "media-src 'self' https: blob:",
               // The browser only ever talks to this origin: the relay is reached
               // server-side (lib/relay-server.ts), never from a page.
+              // Nothing of Google here, ever: MediaPipe (public/vendor/mediapipe) tries to send usage measures to
+              // odml.pa.googleapis.com, and this line is what stops it.
               "connect-src 'self' https://graph.facebook.com",
               // Allow Facebook video embeds + the official ad previews of Analyse Ads
               // (business.facebook.com/ads/api/preview_iframe.php)
