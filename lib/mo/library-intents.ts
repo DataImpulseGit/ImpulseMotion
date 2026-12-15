@@ -54,7 +54,8 @@ const ASKS = /\b(?:montre|montres|affiche|cherche|cherches|regarde|sors|voir|voi
 const THINK = /\b(?:pourquoi|explique|analyse|analyser|etudie|etudier|compare|comparer|resume|playbook|formats? recurrents?|inspire|decline|variations?|variantes?)\b/;
 const BRAND_ADS = /\b(?:pubs?|publicites?|annonces?|ads|campagnes?)\s+(?:actives?\s+|en cours\s+)?(?:de|du|des|d|chez)\s+(.+)$/;
 const BARE_ADS = /^(?:(?:mo|et|ok|stp) )*(?:(?:toutes )?les |des )?(?:pubs?|publicites?|annonces?|ads)\s+(?:actives?\s+|en cours\s+)?(?:de|d|chez)\s/;
-const NOT_A_BRAND = /^(?:noel|paques|halloween|black friday|rentree|soldes|ete|hiver|meta|facebook|instagram|google|tiktok|linkedin|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\b/;
+// Seasons, platforms, and the campaign types of the platforms (« les pubs de Performance Max »).
+const NOT_A_BRAND = /^(?:performance max|p ?max|demand gen|search|youtube|display|shopping|retargeting|remarketing|prospecting|prospection|acquisition|notoriete|marque$|noel|paques|halloween|black friday|rentree|soldes|ete|hiver|meta|facebook|instagram|google|tiktok|linkedin|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\b/;
 // « pubs du concurrent Greenweez pour Naturalia » (the chips Mo offers, lib/competitors-core.ts competitorChips): the brand and the client.
 const COMPETITOR_FOR = /\bconcurrents?\s+(.+)\s+(?:pour|de|du|d|chez)\s+(.+)$/;
 const COMPETITORS_OF = /\b(?:concurrents?|concurrence|competiteurs?|competition)\s+(?:de|du|des|d|chez|pour)\s+(.+)$/;

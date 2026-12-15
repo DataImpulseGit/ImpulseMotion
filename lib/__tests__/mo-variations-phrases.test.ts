@@ -1,6 +1,6 @@
 /** Which sentences open the Variations card, and which keep their own way: the model, the warehouse, the fabrique de statics. */
 import { describe, expect, it } from "vitest";
-import { asksLikeThis, asksVariations, fold, mentionsVariations, parseFactoryIntent, parseFollowUpQuick, parseNavIntent, parseQuickIntent } from "@/lib/mo/intents";
+import { asksLikeThis, asksVariations, fold, mentionsVariations, parseFactoryIntent, parseFollowUpIntent, parseFollowUpQuick, parseNavIntent, parseQuickIntent } from "@/lib/mo/intents";
 
 const clients = [{ id: "c1", name: "Naturalia" }, { id: "c2", name: "Cours Legendre" }];
 const follow = (s: string, at?: { factory?: boolean }) => parseFollowUpQuick(s, clients, at);
@@ -52,5 +52,42 @@ describe("la carte s'ouvre seulement si la phrase vise un visuel", () => {
   });
   it("le garde-fou de la dépense reste large : une phrase rendue au modèle ne lui ouvre pas le moteur", () => {
     for (const s of ["variations Noël des gardées", "décline la stratégie par canal", "montre les variations par semaine", "fais la même chose pour Noël"]) expect(mentionsVariations(fold(s)) || asksLikeThis(fold(s)), s).toBe(true);
+  });
+});
+
+describe("des variations qui existent déjà : le modèle, jamais la carte", () => {
+  const EXISTING = [
+    "quelles variantes de pubs marchent le mieux", "quelles variations de la première ont le mieux marché", "combien de variantes de visuels on a testé pour Naturalia", "est-ce qu'on a déjà des variations de cette créa",
+    "compare les variations de cette pub", "supprime les variations de cette pub", "mets les variations des pubs dans le drive", "envoie les variations de la pub au client",
+    "laquelle des variations de la première est la meilleure", "qui a fait les variations de cette pub", "où sont les variations de la première", "on a déjà des variations de cette créa", "tu as généré trois variations de la première", "on a déjà fait deux variantes de cette pub",
+    "arrête les variations de cette pub", "range les variations de la première dans un dossier", "publie les variations de la première", "garde les variations de la première", "mets en ligne les deux variantes de la pub",
+    "montre les variations de la première", "affiche-moi toutes les déclinaisons de cette pub", "fais voir les variations de la première", "fais un tableau des variations de la première", "télécharge les variantes de la deuxième créa",
+    "compare les variations", "trois variations de la première marchent mieux", "ne fais pas de variations de cette pub", "arrête de faire des variations de la première", "comment décliner cette pub", "laquelle je décline", "la première pub décline depuis lundi",
+    "fais 3 variations de la première et envoie-les au client", "garde la première et décline-la en bleu", "mets les variations des pubs de Naturalia dans le drive", "quelles variations des pubs de Naturalia marchent le mieux", "supprime les variations des pubs de Naturalia",
+  ];
+  it.each(EXISTING)("« %s »", (s) => {
+    expect(asksVariations(fold(s))).toBe(false);
+    for (const at of [undefined, { factory: true }, { factory: false }]) expect(follow(s, at)).toBeNull();
+    expect(parseQuickIntent(s, clients)).toBeNull();
+    expect(parseNavIntent(s, clients)).toBeNull();
+  });
+  it("ni verdict ni publication du visuel d'origine quand la phrase parle de ses variations", () => {
+    for (const s of ["arrête les variations de cette pub", "garde les variations de la première", "publie les variations de la première", "mets en ligne les deux variantes de la pub", "supprime les variations de cette pub"]) expect(parseFollowUpIntent(s), s).toBeNull();
+    expect(parseFollowUpIntent("garde la première variation")).toMatchObject({ kind: "verdict", verdict: "keep", target: { which: "index", index: 0 } });
+  });
+  it.each(["Montre les variations des pubs de Naturalia", "montre les déclinaisons de la pub de Naturalia"])("« %s » va à l'entrepôt", (s) => {
+    expect(asksVariations(fold(s))).toBe(false);
+    expect(parseNavIntent(s, clients)).toBeNull();
+    expect(parseQuickIntent(s, clients)).toMatchObject({ kind: "creatives", client: { id: "c1" } });
+    for (const at of [undefined, { factory: true }]) expect(follow(s, at)).toBeNull();
+  });
+  it.each([
+    ["fais trois variations de cette pub", { n: 3, style: "" }], ["fais de cette pub trois variantes", { n: 3 }], ["prépare des variations de la première", { target: { which: "index", index: 0 } }], ["génère 3 variations de la deuxième", { n: 3, target: { which: "index", index: 1 } }],
+    ["propose-moi deux variantes de cette créa", { n: 2, style: "" }], ["je voudrais trois variations de la première", { n: 3, style: "" }], ["donne-moi deux variations de cette pub", { n: 2, style: "" }], ["est-ce que tu peux faire deux variations de la première", { n: 2, style: "" }],
+    ["tu peux décliner cette pub en bleu", { style: "en bleu" }], ["j'ai besoin de trois variations de la première", { n: 3, style: "" }], ["cette pub, décline-la en bleu", { style: "en bleu" }], ["variations Noël", { style: "noel" }], ["il me faut deux ou trois variantes de la première", { style: "" }],
+    ["trois variations de la première ambiance marché de Noël", { n: 3, style: "ambiance marche de noel" }], ["encore deux variantes de celle-là", { n: 2, style: "" }], ["fais d'autres versions plus sobres", { n: 2, style: "plus sobres" }], ["super, fais-en trois variations plus sobres", { n: 3, style: "plus sobres" }],
+    ["la deuxième, fais-en trois variantes en rouge", { n: 3, style: "en rouge", target: { which: "index", index: 1 } }], ["décline la 2 en bleu plus clair", { style: "en bleu plus clair" }],
+  ] as const)("« %s » ouvre toujours la carte", (s, want) => {
+    expect(follow(s)).toMatchObject({ kind: "more_like_this", ...want });
   });
 });

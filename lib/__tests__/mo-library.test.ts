@@ -83,6 +83,10 @@ describe("variations : la phrase, jamais une génération", () => {
       expect(follow(s), s).toMatchObject({ kind: "more_like_this" });
     }
   });
+  it("un type de campagne n'est pas une marque", () => {
+    for (const s of ["Les pubs de Performance Max", "les pubs de PMax", "Les pubs de Search", "les pubs de YouTube", "Les pubs de Retargeting", "les pubs de Display"]) expect(follow(s), s).toBeNull();
+    expect(follow("Les pubs de Greenweez")).toMatchObject({ kind: "competitor_ads", brands: ["Greenweez"] });
+  });
   it("un chiffre qui varie n'est pas une créa à décliner", () => {
     for (const s of ["la variation du CPA de Naturalia", "pourquoi les ventes déclinent"]) expect(follow(s), s).toBeNull();
   });

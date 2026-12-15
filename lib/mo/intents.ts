@@ -172,7 +172,7 @@ export function parseNavIntent(text: string, clients: IntentClient[]): NavIntent
   if (!t || t.length > 140) return null;
   const verb = t.match(NAV_VERBS)?.[1];
   if (!verb) return null;
-  if (DATA_WORDS.test(t) || saysLibrary(t) || asksVariations(t) || asksKeptVariations(t) || parseMonthlyStart(text, clients)) return null;
+  if (DATA_WORDS.test(t) || saysLibrary(t) || DECLINE.test(t) || asksKeptVariations(t) || parseMonthlyStart(text, clients)) return null;
   const client = matchClientName(t, clients);
   // Remove the client's name to judge the rest of the sentence.
   const rest = client ? stripClientName(t, client) : t;
@@ -262,7 +262,7 @@ export function parseQuickIntent(text: string, clients: IntentClient[]): QuickRe
   if (!t || t.length > 160 || NOT_QUICK.test(t)) return null;
   // « les pubs du concurrent X pour <client> »: the competitor's ads, not the client's (parseFollowUpQuick).
   // « … dans la bibliothèque » is Meta's library, whoever is named; « les pubs de Greenweez et Naturalia » too.
-  if (/\bconcurren/.test(t) || saysLibrary(t) || asksVariations(t) || asksKeptVariations(t) || namesOtherBrand(text, t, clients)) return null;
+  if (/\bconcurren/.test(t) || saysLibrary(t) || asksVariations(t) || asksKeptVariations(t) || handlesVariations(t) || namesOtherBrand(text, t, clients)) return null;
   const client = matchClientName(t, clients);
   const rest = client ? t.replace(fold(client.name), " ").replace(/\s+/g, " ") : t;
   const period = PERIOD_WORDS.find(([re]) => re.test(rest));
@@ -307,6 +307,12 @@ export function parseQuickIntent(text: string, clients: IntentClient[]): QuickRe
   return null;
 }
 
+/** Variations are named and the sentence does not just ask to see them (« mets les variations des pubs de Naturalia dans le Drive », « quelles variations… ») : the model's, not a grid of créas. */
+function handlesVariations(sentence: string): boolean {
+  const t = sentence.replace(AND_VARIATIONS, " ");
+  return DECLINE.test(t) && (!/\b(?:montres?|affiches?|voir|vois|sors|donnes?|liste|regarde)\b/.test(t) || ASKED.test(t) || EXISTING.test(t) || HANDLED.test(t.replace(/\bliste\b/g, " ")));
+}
+
 /** « Les pubs de Greenweez et Naturalia » : a client beside a brand that is not one (written as a name) — the warehouse has only the client's. */
 function namesOtherBrand(text: string, t: string, clients: IntentClient[]): boolean {
   const tail = t.match(/\b(?:pubs?|publicites?|annonces?)\s+(?:de|du|des|d)\s+(.+)$/)?.[1];
@@ -344,6 +350,7 @@ const ALL_ONES = /\b(toutes?|tous|les deux|le lot|tout)\b/;
 const LAST_ONES = /\b(?:les |la )?(deux|trois|quatre|2|3|4)?\s*dernieres?\b/;
 const PUBLISH_VERBS = /\b(publie|publies|publier|publions|poste|postes|poster|mets? en ligne|mettre en ligne|envoie en pub|lance la pub|diffuse|diffuser)\b/;
 const SMALL_NUMBERS: Record<string, number> = { un: 1, une: 1, "1": 1, deux: 2, "2": 2, trois: 3, "3": 3, quatre: 4, "4": 4 };
+const VARIATIONS_OF = /\b(?:variations?|variantes?|declinaisons?) (?:de |d )?(?:la|le|les|l|du|des|cette|ce|ces|celles?|nos|mes)\b/;
 /** Where the person wants the rows: a spreadsheet, however it is called. */
 const SHEET_WORDS = /\b(google ?sheets?|g ?sheets?|sheets?|spreadsheets?|tableur|excel|feuille de calcul|xlsx?|csv)\b/;
 const SHEET_VERBS = /\b(mets?|mettre|met|exporte|exporter|export|exportes|envoie|envoyer|envoies|sors|sortir|passe|passer|bascule|basculer|colle|coller|copie|copier|balance|balancer|range|ranger|pose|poser|fais|fait|faire|genere|generer|cree|creer|transforme|convertis|convertir)\b/;
@@ -381,6 +388,8 @@ export function parseFollowUpIntent(text: string): FollowUpIntent | null {
     const period = PERIOD_WORDS.find(([re]) => re.test(t));
     return { kind: "creative_metrics", ...(period ? { period: period[1] } : {}), say: "Je mets les chiffres sous les visuels." };
   }
+  // « Garde / arrête / publie les variations de la première » : about the variations, not about the visual they come from. The model's.
+  if (VARIATIONS_OF.test(t)) return null;
   // « publie la première », « poste celle-là » : a publication to prepare (the card « À publier » asks for the click).
   if (PUBLISH_VERBS.test(t) && !KEEP_VERBS.test(t) && !CUT_VERBS.test(t) && words <= 8) {
     const target = followUpTarget(t, words);
@@ -457,22 +466,60 @@ const STYLE_TAIL = /^(?:$|(?:de|du) (?=(?:couleurs?|fonds?|styles?|ambiances?|de
 const BARE_ASK = /^(?:(?:mo|ok|stp|hello|salut|allez|alors|et|maintenant|encore|tu peux|peux tu|tu pourrais|pourrais tu|j aimerais|me|nous|moi|je veux|je voudrais|il me faut|il m en faut|fais|faire|cree|creer|genere|generer|sors|produis|ponds|donne|propose|prepare|imagine|lance) )*(?:(?:un|une|des|de|deux|trois|quatre|quelques|plusieurs|d autres|autres|nouvelles|petites|\d{1,2}) )*(?:variations?|variantes?|declinaisons?)\b ?(.*)$/;
 const BARE_DECLINE = /^(?:(?:mo|ok|stp|allez|alors|et|maintenant|tu peux|peux tu|me|nous|moi) )*declin(?:e|es|er|ez|ons)(?: moi| nous)?(?: (?:en|avec|sans|dans|plus|moins|pour|sur fond|stp)\b.*)?$/;
 
+
+// The order itself. Comparing, filing, deleting, asking which one works: what people say right after a generation names the same words, about variations that exist.
+const VARIATION = "(?:variations?|variantes?|declinaisons?)";
+/** « Trois », « deux autres », « des », never « les » : how many to make. */
+const SOME = "(?:(?:une?|deux|trois|quatre|cinq|six|\\d{1,2}|quelques|plusieurs|ou|des|de|d|autres?|nouvelles?|petites?|belles?|jolies?|bonnes?|vraies?|serie|jeu) )";
+/** « Est-ce que tu peux », « c'est possible de » : an order said politely, not a question. */
+const POLITE = /\b(?:est ce que (?:tu (?:peux|pourrais)|c est possible)|est ce qu on (?:peut|pourrait)|(?:c |ce )?(?:est|serait)(?: ce)? possible)\b/g;
+const OPENING = "(?:(?:mo|ok|oui|super|parfait|top|cool|bon|stp|s il te plait|hello|salut|bonjour|allez|alors|et|puis|ensuite|maintenant|du coup|encore|aussi|juste|vas y|tu (?:peux|pourrais)|peux tu|pourrais tu|on (?:peut|pourrait)|il (?:faut|faudrait)|j aimerais|je (?:veux|voudrais)|il (?:me|nous|m en|nous en) (?:faut|faudrait)|j en (?:veux|voudrais)|(?:j ai|on a) (?:besoin|envie)|besoin|de|me|nous|moi) )*";
+/** The sentence starts with what is wanted: « trois variations de la première », « je veux deux variantes », « variations Noël ». */
+const WANTED = new RegExp(`^${OPENING}${SOME}*${VARIATION}\\b`);
+/** A making verb whose object is the variations: « fais de cette pub trois variantes », not « fais un tableau des variations ». */
+const MADE = new RegExp(`\\b(?:fais|fait(?= (?:moi|nous|m|en)\\b)|faire|faisons|crees?|creer|creons|generes?|generer|generons|propose[sr]?|refais|refaire|prepares?|preparer|produis|produire|ponds|imagines?|imaginer) (?:(?:moi|nous|m|en|aussi|encore|vite|vraiment|stp|les|la|le|l|cette|ce|cet|ces|du|celle|ci|a partir|comme|ca|creas?|pubs?|visuels?|images?|annonces?|premiere?|deuxieme|seconde|troisieme|quatrieme|derniere?) |${SOME})*${VARIATION}\\b`);
+/** Verbs that make or show (« donne », « montre ») : to make only with a number or « des » ; « montre les variations » shows what exists. */
+const GIVEN = new RegExp(`\\b(?:donnes?|donner|sors|sortir|lances?|lancer|montres?|montrer|affiches?|afficher|trouves?|trouver)(?: (?:moi|nous|m en|nous en|en|aussi|encore))* ${SOME}+${VARIATION}\\b`);
+/** « Décline la 3 », « cette pub, décline-la » ; « la première décline depuis lundi » is a figure. */
+const DECLINED = new RegExp(`^${OPENING}(?:(?:essaie|essaye) de )?declin(?:e|es|er|ez|ons)\\b|\\bdeclin(?:e|es|er|ez|ons) (?:moi|nous|la|le|les|l|cette|ce|cet|ces|celles?)\\b`);
+
+/** A question, even one that names variations to make (« laquelle je décline ? »). « Ou » between two numbers is not « où ». */
+const ASKED = /\b(?:quel(?:le)?s?|laquelle|lequel|lesquel(?:le)?s|combien|qui|quoi|comment|quand|pourquoi|est ce|as tu|a t on|avons nous|y a t il|d ou)\b|^(?:(?:mo|et|ok|dis moi) )*ou (?:est|sont|en|on|j|je|tu|trouver|trouve)\b/;
+/** What is already there: « on a déjà… », « tu as généré… », « … marchent mieux ». */
+const EXISTING = /\b(?:on|tu|j|y|nous|vous|ils?|elles?) (?:n )?(?:(?:en|les|l|m|lui|leur) )?(?:a|as|ai|avons|avez|ont|avait|avais)\b(?! (?:besoin|envie))|\b(?:ont|sont|etaient|marchent|fonctionnent|performent|tournent|suffisent|coutent|gagnent)\b|\bdeja (?:fait|genere|cree|propose|prepare|decline)/;
+/** What people do with visuals they have. Alone or after the order (« fais-en trois et envoie-les »), the sentence has a part this card would drop. */
+const HANDLED = /\b(?:compar(?:e|es|er|ons|ez|aison)|supprim(?:e|es|er|ons|ez)|effac(?:e|es|er)|envo(?:ie|ies|yer|yons|yez)|renvoie|range[sr]?|publi(?:e|es|er|ons|ez)|partage[sr]?|telecharge[sr]?|exporte[sr]?|enregistre[sr]?|sauvegarde[sr]?|archive[sr]?|arrete[sr]?|stoppe[sr]?|evite[sr]?|analyse[sr]?|trie[sr]?|valide[sr]?|renomme[sr]?|deplace[sr]?|copie[sr]?|transfere[sr]?|liste[sr]?|vire[sr]?|jette[sr]?|jeter|choisis|choisir|drive|slack|en ligne|de cote)\b|\bmets? (?:les|le|la|tout|ca) (?:dans|sur) (?:le |un |mon |notre )?(?:dossier|tableau|sheet)\b/;
+/** « Garde la première et décline-la » : two orders; « mets les variations… », « montre les variations… » : what exists. */
+const KEPT_OR_SHOWN = new RegExp(`^${OPENING}(?:gardes?|garder|mets?|mettre|remets|laisse|coupe)\\b|\\b(?:gardes?|montres?|affiches?|ouvres?|voir|regardes?|sors|donnes?) (?:(?:moi|nous|toutes|tous) )*(?:les|ces|mes|nos|leurs|ses) (?:[a-z0-9]+ ){0,2}${VARIATION}\\b`);
+const REFUSED = /\b(?:ne|n) (?:[a-z]+ ){1,4}(?:pas|plus|jamais|rien)\b|\b(?:fais|faire|genere|generer|cree|creer|lance|propose|prepare|decline|decliner)(?: (?:en|moi|la|le|les))* (?:pas|plus de|jamais)\b/;
+/** The sentence is not (only) an order to make visuals: the model's. « Qui font ça » is « like this », not a question. */
+const notAnOrder = (sentence: string): boolean => {
+  const t = sentence.replace(POLITE, " ").replace(/\bqui font ca\b/g, " ").replace(/\s+/g, " ").trim();
+  return ASKED.test(t) || EXISTING.test(t) || HANDLED.test(t) || KEPT_OR_SHOWN.test(t) || REFUSED.test(t);
+};
+const ordersVariations = (sentence: string): boolean => {
+  const t = sentence.replace(POLITE, " ").replace(/\s+/g, " ").trim();
+  return !notAnOrder(sentence) && (WANTED.test(t) || MADE.test(t) || GIVEN.test(t) || DECLINED.test(t));
+};
+
 /**
  * « Fais-en des variations », « décline la 3 en bleu nuit » : more visuals from
  * one that exists, and nothing else. This answer skips the model, so the
- * sentence must aim at a visual: a créa, « en », « celle-là », a rank, or a
- * bare « fais 3 variations en bleu nuit ». Everything else that varies or is
- * split (a budget, a plan, weeks) keeps its own way.
+ * sentence must be an order to MAKE them (a making verb, a number first, or a
+ * bare « variations Noël »; never a question, nor what to do with variations
+ * that exist), and aim at a visual: a créa, « en », « celle-là », a rank.
+ * Everything else that varies or is split (a budget, a plan, weeks) keeps its
+ * own way.
  */
 export function asksVariations(sentence: string): boolean {
   const t = sentence.replace(AND_VARIATIONS, " ").replace(/\s+/g, " ").trim();
-  if (!DECLINE.test(t) || KEPT_ONES.test(t) || notAVisual(t)) return false;
+  if (!DECLINE.test(t) || KEPT_ONES.test(t) || notAVisual(t) || !ordersVariations(t)) return false;
   if (!DECLINE.test(t.replace(RANKED_VARIATION, " "))) return false;
   if (CREA_WORDS.test(t) || variationTarget(t)) return true;
   if (WORDING.test(t)) return false;
   return IT.test(t) || BARE_DECLINE.test(t) || STYLE_TAIL.test(t.match(BARE_ASK)?.[1] ?? "de");
 }
-/** « Trois autres », « d'autres versions plus sobres » : others of the visual at hand, not « trois autres titres ». */
+/** « Trois autres », « fais d'autres versions plus sobres » : others of the visual at hand, not « trois autres titres ». */
 const OTHERS = /\bautres?(?: (?:versions?|propositions?|creas?|creatives?|pubs?|visuels?|images?|annonces?|comme|en|avec|sans|plus|moins|dans|pour|sur fond|stp)\b|$)/;
 const LIKE_THIS = /\b(comme ca|comme celle (la|ci)|comme celles (la|ci)|dans le meme esprit|du meme genre|dans le meme style|du meme style|similaires?|pareils?|pareilles?|variantes?|declinaisons?|la meme|les memes|dans cette veine|sur ce modele|sur cette base|a partir de (ca|celle (la|ci)|celles (la|ci))|qui font ca|comme (la|les) (premiere|deuxieme|derniere|precedente)s?)\b/;
 /** « Comme ça », « dans le même style » : from what is on screen, whatever the sentence around it. */
@@ -504,7 +551,7 @@ export function parseFollowUpQuick(text: string, clients: IntentClient[], at: { 
   }
 
   // Comparison with another period (figures only: a creatives comparison is the model's).
-  if (COMPARE_WORDS.test(t) && !CREA_WORDS.test(t) && !/\b(pourquoi|explique|google|tiktok)\b/.test(t)) {
+  if (COMPARE_WORDS.test(t) && !CREA_WORDS.test(t) && (!DECLINE.test(t) || METRIC_WORDS.test(t)) && !/\b(pourquoi|explique|google|tiktok)\b/.test(t)) {
     const client = matchClientName(t, clients);
     const period = [...EXTRA_PERIODS, ...PERIOD_WORDS].find(([re]) => re.test(t));
     if (period) return { kind: "compare", period: period[1], periodLabel: period[2], client, say: `Je compare avec ${period[2]}.` };
@@ -520,18 +567,18 @@ export function parseFollowUpQuick(text: string, clients: IntentClient[], at: { 
   // « La même chose », « une variante du plan » : alone, they do not say a visual.
   const alike = like && !declines && !DECLINE.test(t) && (!/\bla meme chose\b/.test(t) || CREA_WORDS.test(t) || !!variationTarget(t));
   const others = makes && !!count && (OTHERS.test(t) || (/\bautres?\b/.test(t) && IT.test(t)));
-  if (!KEPT_ONES.test(t) && (declines || ((alike && (makes || !!count) || others) && !notAVisual(t) && (!WORDING.test(t) || CREA_WORDS.test(t))))) {
+  if (!KEPT_ONES.test(t) && !notAnOrder(t) && (declines || ((alike && (makes || !!count) || others) && !notAVisual(t) && (!WORDING.test(t) || CREA_WORDS.test(t))))) {
     // Who for, then which one, then how many: « décline la deuxième en trois versions pour Naturalia ».
     const pour = t.match(/\s(?:pour|chez)\s+(.+)$/);
     const client = pour ? matchClientName(pour[1], clients) : null;
     const said = client ? t.slice(0, pour!.index).trim() : t;
     const target = variationTarget(said);
-    const bare = said.replace(ORDINAL_PHRASE, " ").replace(SOURCE_NAMED, " ");
+    const bare = said.replace(ORDINAL_PHRASE, " ").replace(SOURCE_NAMED, " ").replace(/\b(deux|trois|[23]) ou (?:trois|quatre|[34])\b/g, "$1").replace(/\s+/g, " ").trim();
     const many = bare.match(COUNT_WORDS);
     const num = many ? SMALL_NUMBERS[many[1]] : undefined;
     const n = Math.min(4, Math.max(1, num ?? (/\b(une|un|variante|la meme)\b/.test(bare) ? 1 : 2)));
     // What is left once the verb, the count, the visual and « comme ça » are removed is the style asked (« en jaune », « plus sobre »).
-    const style = bare.replace(new RegExp(MAKE_VERBS.source, "g"), " ").replace(new RegExp(LIKE_THIS.source, "g"), " ").replace(new RegExp(DECLINE.source, "g"), " ")
+    const style = bare.replace(POLITE, " ").trim().replace(new RegExp(`^${OPENING}`), "").replace(/\b(?:(?:re)?fais|fait|faire|faisons|cree|creer|genere|generer|propose|prepare|donne|sors|lance|imagine)(?: (?:m|moi|nous))? en (?=(?:des|d|une?|deux|trois|quatre|\d|plusieurs|quelques)\b)/g, " ").replace(new RegExp(MAKE_VERBS.source, "g"), " ").replace(new RegExp(LIKE_THIS.source, "g"), " ").replace(new RegExp(DECLINE.source, "g"), " ")
       // « Dans un décor » is not a count.
       .replace(new RegExp(`\\b(dans|sur|avec|comme) (?:une?|deux|trois|quatre)\\b|${COUNT_WORDS.source}`, "g"), (m, look?: string) => (look ? m : " "))
       .replace(/\b(m en|moi|nous en|s il te plait|stp|mo|hello|salut|ok|ca|celle (la|ci)|celles (la|ci)|qui font|fais|en (des|de)|(cette|ce|la|le|les|des|de la|du|de|d) (creas?|pubs?|visuels?|images?|annonces?)|versions?|prepare|lance|montre|affiche|ouvre|tu peux|peux tu|je)\b/g, " ").replace(/\s+/g, " ").trim()
@@ -546,7 +593,7 @@ export function parseFollowUpQuick(text: string, clients: IntentClient[], at: { 
 
 const ORDINAL_PHRASE = /\b(?:la|le|numero|n) \d{1,2}\b|\b(?:(?:de|a partir de|d apres|sur) )?(?:la|le|l|les|cette|ce)? ?(?:premiere?s?|deuxiemes?|secondes?|troisiemes?|quatriemes?|cinquiemes?|sixiemes?|septiemes?|huitiemes?|neuviemes?|dixiemes?|onziemes?|douziemes?|dernieres?)(?: (?:creas?|pubs?|visuels?|images?))?\b/g;
 /** « Du visuel A de Greenweez en bleu » : which visual it is, not how the next one looks. */
-const SOURCE_NAMED = /\b(?:de|du|des|d|sur) (?:(?:la|le|les|l|ce|cette|ces) )?(?:creas?|pubs?|visuels?|images?|annonces?)\b(?: (?!(?:en|avec|sans|plus|moins|dans|sur|ambiance|style|facon|version)\b)[a-z0-9]+)*/g;
+const SOURCE_NAMED = /\b(?:de|du|des|d|sur) (?:(?:la|le|les|l|ce|cette|ces) )?(?:creas?|pubs?|visuels?|images?|annonces?)\b(?: (?!(?:en|avec|sans|plus|moins|dans|sur|ambiance|style|facon|version|une|deux|trois|quatre|plusieurs)\b)[a-z0-9]+)*/g;
 /** The visual a variation starts from, when the sentence names it; nothing for « comme ça ». */
 function variationTarget(t: string): FollowUpTarget | null {
   if (/\bdernieres?\b/.test(t)) return { which: "last", count: 1 };
