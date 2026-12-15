@@ -12,7 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { CAMERA_OFF, HandsCamera, type CameraPorts, type CameraState } from "@/components/mo/hands/camera";
 import { dropHandReader, handReader, handsSupported } from "@/components/mo/hands/engine";
 import type { BoardApi } from "@/lib/mo/board-api";
-import { HAND_DEFAULTS, HandsEngine, LightWatch, MouseTravel, handsBoard, lightOf, type HandsFrame, type HandsStatus, type LightTrouble } from "@/lib/mo/hands";
+import { HAND_DEFAULTS, HANDS_ERRORS, HandsEngine, LightWatch, MouseTravel, handsBoard, lightOf, type HandsFrame, type HandsStatus, type LightTrouble } from "@/lib/mo/hands";
 import { parseHandsOrder } from "@/lib/mo/hands-orders";
 import { HandsTutorial } from "@/lib/mo/hands-tutorial";
 
@@ -115,6 +115,9 @@ export function useHands(options: Options): UseHands {
       engine.setDark(l.mean < HAND_DEFAULTS.darkUnder);
       setTrouble(light.step(t, l, hand));
     };
+    // React only hears of a change of state, never of a picture.
+    let told: HandsStatus = "wait";
+    const tell = (s: HandsStatus) => { if (s !== told) { told = s; setStatus(s); } };
     cam = new HandsCamera(ports, {
       state: setCamera,
       picture: (t, hands, aspect, video) => {
@@ -122,11 +125,10 @@ export function useHands(options: Options): UseHands {
         let f: HandsFrame;
         if (tuto) { tuto.tick(t); f = tuto.engine.frame(t, hands, aspect); tuto.frame(f); } else f = engine.frame(t, hands, aspect);
         for (const fn of watchers) fn(f, tuto ? "tutorial" : "board");
-        // The same value: React does nothing. It only hears of a change of state.
-        setStatus(f.status);
+        tell(f.status);
         measure(t, video, hands.length > 0);
       },
-      stopped: () => { engine.reset(); now.current.tutorial?.engine.reset(); engine.setDark(false); light = new LightWatch(); setTrouble(null); setStatus("wait"); },
+      stopped: () => { engine.reset(); now.current.tutorial?.engine.reset(); engine.setDark(false); light = new LightWatch(); setTrouble(null); tell("wait"); },
     });
     return { engine, cam, idle, watchers };
   });
@@ -160,7 +162,8 @@ export function useHands(options: Options): UseHands {
   }, [rig, panel, enterTutorial]);
   const closePanel = useCallback(() => {
     // « Pas maintenant » while the browser asks: nothing must come on afterwards.
-    if (panel === "welcome") rig.cam.stop();
+    // Camera already off, and the panel says why: read once, the corner does not say it again.
+    if (panel === "welcome" || !rig.cam.busy) rig.cam.stop();
     rig.engine.reset();
     setTutorial(null); setPanel(null);
   }, [rig, panel]);
@@ -174,6 +177,7 @@ export function useHands(options: Options): UseHands {
     const o = parseHandsOrder(text);
     if (!o) return null;
     if (o === "off") { const was = panel || rig.cam.state.phase !== "off"; stop(); return was ? "Caméra éteinte." : "La caméra est déjà éteinte."; }
+    if (!handsSupported()) { void rig.cam.start(); return HANDS_ERRORS.unsupported.text; }
     if (o === "tutorial") { openTutorial(); return "Voici le tuto."; }
     if (rig.cam.busy) return "Les mains sont déjà actives : montre ta paume.";
     const known = seen();

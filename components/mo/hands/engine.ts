@@ -48,20 +48,30 @@ async function open(delegate: "GPU" | "CPU"): Promise<HandReader> {
   };
 }
 
-let ready: Promise<HandReader> | null = null;
-let noGpu = false;
+/** Keeps one engine, and remembers whether the graphics card can run it. */
+export function keepReader(openOn: (delegate: "GPU" | "CPU") => Promise<HandReader>) {
+  let ready: Promise<HandReader> | null = null;
+  let noGpu = false;
+  // Without the card it opens: the card was at fault. If that fails too, it was the download, and the card is tried again next time.
+  const withoutGpu = async () => { const reader = await openOn("CPU"); noGpu = true; return reader; };
+  return {
+    get(): Promise<HandReader> {
+      if (!ready) {
+        const mine = noGpu ? openOn("CPU") : openOn("GPU").catch(withoutGpu);
+        ready = mine;
+        mine.catch(() => { if (ready === mine) ready = null; });
+      }
+      return ready;
+    },
+    drop(broken = false) {
+      const was = ready; ready = null;
+      if (broken) noGpu = true;
+      void was?.then((r) => r.close()).catch(() => undefined);
+    },
+  };
+}
+const kept = keepReader(open);
 /** One engine for the page, kept from one use to the next. A load that is slow goes on: asking again waits for the same one; a load that failed starts over. */
-export function handReader(): Promise<HandReader> {
-  if (!ready) {
-    const mine = (noGpu ? open("CPU") : open("GPU").catch(() => { noGpu = true; return open("CPU"); }));
-    ready = mine;
-    mine.catch(() => { if (ready === mine) ready = null; });
-  }
-  return ready;
-}
+export const handReader = kept.get;
 /** Frees it: the page is left, or it broke (then without the graphics card the next time). */
-export function dropHandReader(broken = false) {
-  const was = ready; ready = null;
-  if (broken) noGpu = true;
-  void was?.then((r) => r.close()).catch(() => undefined);
-}
+export const dropHandReader = kept.drop;

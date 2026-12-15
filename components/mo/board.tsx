@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, forwardRef, type ReactNode } from "react";
+import { boardKeysHeld } from "@/lib/mo/board-keys";
 import { fitView, type Rect } from "@/lib/mo/geometry";
 import { MAX_K, MIN_K, zoomedView, type View } from "@/lib/mo/board-api";
 
@@ -136,6 +137,7 @@ export const Board = forwardRef<BoardHandle, Props>(function Board({ children, u
   useEffect(() => {
     if (!onPasteFiles) return;
     const onPaste = (e: ClipboardEvent) => {
+      if (boardKeysHeld()) return;
       const a = document.activeElement as HTMLElement | null;
       if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable)) return;
       const files = Array.from(e.clipboardData?.files ?? []);

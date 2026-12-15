@@ -22,6 +22,7 @@ import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContai
 import { AiMarkdown } from "@/components/ai/ai-markdown";
 import { CARD_SIZES, type MoCard } from "@/lib/mo/model";
 import { isSheetCard } from "@/lib/mo/act";
+import { boardKeysHeld } from "@/lib/mo/board-keys";
 import { MIN_HEADER_H, type HandleDir, type Rect } from "@/lib/mo/geometry";
 import { useCardDrag } from "@/components/mo/board";
 import { CardActions, VerdictBadge, actionForKey, actionsFor, type CreativeAction } from "@/components/mo/card-actions";
@@ -108,7 +109,7 @@ export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, s
   useEffect(() => {
     if (!selected || !sheetable) return;
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping() || e.metaKey || e.ctrlKey || e.altKey || e.key.toLowerCase() !== "s") return;
+      if (boardKeysHeld() || isTyping() || e.metaKey || e.ctrlKey || e.altKey || e.key.toLowerCase() !== "s") return;
       e.preventDefault(); e.stopPropagation();
       onCardAction!(card.id, "sheet");
     };
@@ -460,7 +461,7 @@ function Creatives({ cardId, items, width, selected, busy, onAction, onHover }: 
   useEffect(() => {
     if (!selected || !onAction) return;
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping() || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (boardKeysHeld() || isTyping() || e.metaKey || e.ctrlKey || e.altKey) return;
       const a = actionForKey(e.key);
       if (!a) return;
       const i = hotRef.current ?? (items.length === 1 ? 0 : null);

@@ -3,8 +3,9 @@
 /**
  * The welcome before the first camera, then the tutorial: five steps done with
  * the real gestures on a small board of its own (lib/mo/hands-tutorial.ts).
- * While it is open the keys stay in it — none reaches the true board — except
- * Escape, which the page handles (one press, one level).
+ * While it is open the keys stay in it — none reaches the true board nor a
+ * selected card, which hears them first (lib/mo/board-keys.ts) — except Escape,
+ * which the page handles (one press, one level).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -13,6 +14,7 @@ import { HandsOverlay } from "@/components/mo/hands/overlay";
 import { HandsPicture } from "@/components/mo/hands/picture";
 import { HandsTrouble } from "@/components/mo/hands/vignette";
 import type { UseHands } from "@/components/mo/hands/use-hands";
+import { holdBoardKeys } from "@/lib/mo/board-keys";
 import { HANDS_STATUS, LIGHT_TEXT } from "@/lib/mo/hands";
 import { TARGET, TUTORIAL_STEPS, type HandsTutorial } from "@/lib/mo/hands-tutorial";
 
@@ -23,9 +25,10 @@ export function HandsPanel({ hands }: { hands: UseHands }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
+    const giveBack = holdBoardKeys();
     const keys = (e: KeyboardEvent) => {
       if (e.key === "Escape") return;
-      // Heard here first: the shortcuts of the board do not see it. What the key does to a focused button still happens.
+      // Heard here before the shortcuts of the page, which do not see it. What the key does to a focused button still happens.
       e.stopPropagation();
       if (e.key !== "Tab" || e.type !== "keydown" || !box.current) return;
       const all = [...box.current.querySelectorAll<HTMLElement>("button:not(:disabled)")], i = all.indexOf(document.activeElement as HTMLElement);
@@ -33,7 +36,7 @@ export function HandsPanel({ hands }: { hands: UseHands }) {
       if (i < 0 || (e.shiftKey ? i === 0 : i === all.length - 1)) { e.preventDefault(); all[e.shiftKey ? all.length - 1 : 0].focus(); }
     };
     window.addEventListener("keydown", keys, true); window.addEventListener("keyup", keys, true);
-    return () => { window.removeEventListener("keydown", keys, true); window.removeEventListener("keyup", keys, true); if (before?.isConnected) before.focus(); };
+    return () => { giveBack(); window.removeEventListener("keydown", keys, true); window.removeEventListener("keyup", keys, true); if (before?.isConnected) before.focus(); };
   }, []);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-4">
