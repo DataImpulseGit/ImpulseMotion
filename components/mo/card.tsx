@@ -10,7 +10,7 @@
  * DOM at once and the page commits the state a frame later.
  */
 
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Component, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Globe, Presentation } from "lucide-react";
 import { MoBrowserBody } from "@/components/mo/browser-body";
 import { SheetTable } from "@/components/mo/sheet-table";
@@ -178,6 +178,7 @@ export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, s
         <>
           {/* A browser card holds a frame, not text: nothing in it is selectable (a drag would paint the whole frame blue). */}
           <div className={`flex-1 min-h-0 mo-scroll touch-auto cursor-auto ${card.type === "browser" ? "overflow-hidden p-1.5 select-none" : card.type === "table" ? "overflow-hidden p-2" : "overflow-auto px-3.5 py-3 select-text"}`}>
+            <CardGuard card={card}>
             <CardBody card={card} width={width} selected={selected} busy={busy} onAnswer={onAnswer ? (opt) => onAnswer(card.id, opt) : undefined}
               onItemAction={onItemAction ? (i, a) => onItemAction(card.id, i, a) : undefined} onItemHover={onItemHover ? (i) => onItemHover(card.id, i) : undefined}
               onConfirmPublish={onConfirmPublish ? (edits) => onConfirmPublish(card.id, edits) : undefined}
@@ -185,6 +186,7 @@ export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, s
               onMonthly={onMonthly ? (op) => onMonthly(card.id, op) : undefined}
               onCreative={onCreative ? (op) => onCreative(card.id, op) : undefined}
               onHqDraft={onHqDraft ? (digest) => onHqDraft(card.id, digest) : undefined} />
+            </CardGuard>
           </div>
           <div className="flex items-center gap-2 px-3.5 py-1.5 border-t border-ui-line text-[10px] text-ui-muted select-none">
             <span className="truncate" title={card.subtitle ?? ""}>{card.subtitle || "Source non précisée"}</span>
@@ -284,12 +286,20 @@ function relativeTime(iso: string): string {
   return new Date(t).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
 }
 
+/** One card that cannot be drawn says so in its own place: the rest of the board stays up. Tried again as soon as the card changes. */
+class CardGuard extends Component<{ card: MoCard; children: ReactNode }, { failed: MoCard | null }> {
+  state: { failed: MoCard | null } = { failed: null };
+  static getDerivedStateFromProps(p: { card: MoCard }, s: { failed: MoCard | null }) { return s.failed && s.failed !== p.card ? { failed: null } : null; }
+  componentDidCatch(error: Error) { console.error("[mo] carte illisible", this.props.card.id, this.props.card.type, error.message); this.setState({ failed: this.props.card }); }
+  render() { return this.state.failed ? <p className="p-3.5 text-[12px] text-ui-fg2">Cette carte ne peut pas être affichée. Ferme-la et redemande-la à Mo.</p> : this.props.children; }
+}
+
 function CardBody({ card, width, selected, busy, onAnswer, onItemAction, onItemHover, onConfirmPublish, onTableEdit, onMonthly, onCreative, onHqDraft }: { card: MoCard; width: number; selected: boolean; busy: CardBusy; onAnswer?: (option: string) => void; onItemAction?: (index: number, action: CreativeAction) => void; onItemHover?: (index: number | null) => void; onConfirmPublish?: (edits: PublishEdits) => void; onTableEdit?: (edit: SheetEdit) => void; onMonthly?: (op: MonthlyOp) => void; onCreative?: (op: CreativeOp) => void; onHqDraft?: (digest: string | null) => void }) {
   switch (card.type) {
     case "ask": return <Ask question={card.question} options={card.options} onAnswer={onAnswer} />;
     case "kpis": return <Kpis items={card.items} width={width} />;
     case "table": return <SheetTable card={card} active={selected} onEdit={onTableEdit} />;
-    case "chart": return <Chart kind={card.kind} series={card.series} unit={card.unit} labels={card.x} width={width} />;
+    case "chart": return <Chart kind={card.kind} series={card.series} unit={card.unit} labels={card.labels} width={width} />;
     case "creatives":
       if (isLibraryCard(card)) return <LibraryBody card={card} width={width} selected={selected} busy={busy} onOp={onCreative} onAction={onItemAction} onHover={onItemHover} />;
       if (isVariationsCard(card)) return <VariationsBody card={card} width={width} selected={selected} busy={busy} onOp={onCreative} onAction={onItemAction} onHover={onItemHover} />;

@@ -19,7 +19,7 @@ Ta réponse est UN SEUL bloc de code \`\`\`mo contenant un objet JSON, et rien d
   "cards": [
     { "type": "kpis", "title": "CPA, CPL et leads — vendredi 24 oct.", "subtitle": "Meta · Naturalia · 24 oct.", "items": [ { "label": "CPA", "value": "12,40 €", "delta": "-8 % vs sem. préc.", "tone": "good" } ] },
     { "type": "table", "title": "Créas postées vendredi", "subtitle": "Meta · act_123 · 24 oct.", "columns": ["Créa", "Dépense", "Leads", "CPL"], "rows": [["Vidéo UGC Lisa", "412 €", "31", "13,3 €"]], "align": ["left", "right", "right", "right"] },
-    { "type": "chart", "title": "CPL par jour", "kind": "line", "x": ["lun", "mar"], "series": [{ "name": "CPL", "values": [12.4, 11.8] }], "unit": "€" },
+    { "type": "chart", "title": "CPL par jour", "kind": "line", "labels": ["lun", "mar"], "series": [{ "name": "CPL", "values": [12.4, 11.8] }], "unit": "€" },
     { "type": "creatives", "title": "Les visuels", "items": [{ "name": "Vidéo UGC Lisa", "image": "https://…(thumbnail_url Meta)", "metrics": { "CPL": "13,3 €", "Leads": "31" }, "note": "Hook fort" }] },
     { "type": "note", "title": "Ce que j'en pense", "markdown": "Deux lignes de **lecture** et une action." }
   ],

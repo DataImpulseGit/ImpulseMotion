@@ -17,7 +17,13 @@ export function parseMoCards(json: string | null | undefined): MoCard[] {
   let raw: unknown;
   try { raw = JSON.parse(json); } catch { return []; }
   if (!Array.isArray(raw)) return [];
-  return raw.filter((c): c is MoCard => !!c && typeof c === "object" && typeof (c as MoCard).id === "string" && typeof (c as MoCard).type === "string").slice(-MO_MAX_CARDS);
+  return raw.filter((c): c is MoCard => !!c && typeof c === "object" && typeof (c as MoCard).id === "string" && typeof (c as MoCard).type === "string").slice(-MO_MAX_CARDS).map(readableChart);
+}
+/** A chart stored before its labels had their own name lost them (the place of the card took « x »): its points are numbered, the curve is kept. */
+function readableChart(c: MoCard): MoCard {
+  if (c.type !== "chart" || Array.isArray(c.labels)) return c;
+  const series = Array.isArray(c.series) ? c.series : [];
+  return { ...c, series, labels: Array.from({ length: Math.max(0, ...series.map((s) => s.values?.length ?? 0)) }, (_, i) => String(i + 1)) };
 }
 
 /**

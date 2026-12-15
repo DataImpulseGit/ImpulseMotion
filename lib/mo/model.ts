@@ -107,7 +107,7 @@ export type MoCardPayload =
   | { type: "kpis"; items: MoKpi[] }
   /** A table, worked like a spreadsheet: `sheet` = the sort, filters, colours the person (or Mo) put on it (lib/mo/sheet.ts). */
   | { type: "table"; columns: string[]; rows: string[][]; align?: Array<"left" | "right">; sheet?: MoSheetView }
-  | { type: "chart"; kind: "line" | "bar"; x: string[]; series: MoSeries[]; unit?: string }
+  | { type: "chart"; kind: "line" | "bar"; /** Under the points. Never « x »: that is where the card is on the board. */ labels: string[]; series: MoSeries[]; unit?: string }
   /** Visuals; `library` = read in the Meta Ad Library (lib/mo/library.ts), with its brands, ages and filters. */
   | { type: "creatives"; items: MoCreative[]; library?: MoLibrary; /** The Variations form (lib/mo/variations.ts): `items` are the visuals made from it. Laid by the application, never written by the model. */ variations?: VariationsDoc }
   | { type: "note"; markdown: string }
@@ -366,16 +366,16 @@ function sanitizeCard(raw: unknown): MoCardSpec | null {
     }
     case "chart": {
       const kind = r.kind === "bar" ? "bar" as const : "line" as const;
-      const x = (Array.isArray(r.x) ? r.x : []).slice(0, MAX_POINTS).map((v) => str(v, 40));
+      const labels = (Array.isArray(r.labels) ? r.labels : Array.isArray(r.x) ? r.x : []).slice(0, MAX_POINTS).map((v) => str(v, 40));
       const series = (Array.isArray(r.series) ? r.series : []).slice(0, 6).map((s): MoSeries | null => {
         if (!s || typeof s !== "object") return null;
         const o = s as Record<string, unknown>;
-        const values = (Array.isArray(o.values) ? o.values : []).slice(0, x.length).map((v) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() && Number.isFinite(Number(v.replace(",", "."))) ? Number(v.replace(",", ".")) : null));
+        const values = (Array.isArray(o.values) ? o.values : []).slice(0, labels.length).map((v) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() && Number.isFinite(Number(v.replace(",", "."))) ? Number(v.replace(",", ".")) : null));
         return values.length ? { name: str(o.name, 40) || "Série", values } : null;
       }).filter((s): s is MoSeries => !!s);
-      if (!x.length || !series.length) return null;
+      if (!labels.length || !series.length) return null;
       const unit = str(r.unit, 10);
-      return { ...base, type: "chart", kind, x, series, ...(unit ? { unit } : {}) };
+      return { ...base, type: "chart", kind, labels, series, ...(unit ? { unit } : {}) };
     }
     case "creatives": {
       const items = (Array.isArray(r.items) ? r.items : []).slice(0, MAX_ITEMS).map((it): MoCreative | null => {
@@ -556,7 +556,7 @@ export function describeCards(cards: MoCard[]): string {
       case "creatives": return isVariationsCard(c) ? describeVariations(c) : c.library ? describeLibrary(c) : ` — visuels : ${c.items.slice(0, 12).map((it) => `${it.name}${it.adId ? ` [ad ${it.adId}]` : it.assetId ? ` [asset ${it.assetId}]` : ""}`).join(" ; ")}${c.items.length > 12 ? ` ; +${c.items.length - 12}` : ""}`;
       case "table": return ` — colonnes : ${c.columns.join(", ")} (${c.rows.length} lignes)`;
       case "kpis": return ` — ${c.items.map((k) => `${k.label} ${k.value}`).join(", ")}`;
-      case "chart": return ` — ${c.series.map((s) => s.name).join(", ")} sur ${c.x.length} points`;
+      case "chart": return ` — ${c.series.map((s) => s.name).join(", ")} sur ${c.labels.length} points`;
       case "note": return c.mailDraft ? (isEmptyMail(c.mailDraft) ? " — bouton vers sa boîte Gmail" : ` — mail préparé, PAS envoyé (pour le corriger : mail_compose, card=cet id) : à ${c.mailDraft.to.join(", ") || "?"}${c.mailDraft.cc.length ? `, cc ${c.mailDraft.cc.join(", ")}` : ""}, objet « ${c.mailDraft.subject} », texte : ${c.mailDraft.body.slice(0, 1500)}`) : c.hqDraft ? ` — écriture HQ ${c.hqDraft.status === "to_confirm" ? "préparée, PAS ENCORE écrite : attend l'accord (hq_write confirm=true card=cet id)" : c.hqDraft.status === "done" ? "enregistrée" : c.hqDraft.status === "writing" ? (hqOutcomeUnknown(c.hqDraft) ? "au RÉSULTAT INCONNU : à vérifier dans HQ avant toute nouvelle préparation" : "en cours") : c.hqDraft.replacedBy ? `remplacée par la carte ${c.hqDraft.replacedBy}` : "non enregistrée"}` : "";
       case "ask": return ` — question : ${c.question} (${c.options.join(" / ")})`;
       case "file": return ` — fichier ${c.name}${c.assetId ? ` [asset ${c.assetId}]` : ""}${c.link ? " (dans le Drive)" : ""}`;
