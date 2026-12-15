@@ -196,6 +196,71 @@ describe("Mon Chrome — extension", () => {
   });
 });
 
+/**
+ * A page full of frames, as Chrome shows them: a frame of the list holding nothing, one off the list holding
+ * another, one off the list in its own process holding another, and more frames than Mo reads.
+ */
+function framesPage() {
+  const ON = "https://ads.google.com/cadre", OFF = "https://exemple.fr/cadre";
+  type Tree = { frame: { id: string; url: string }; childFrames?: Tree[] };
+  const leaf = (id: string, url: string, childFrames?: Tree[]): Tree => ({ frame: { id, url }, ...(childFrames ? { childFrames } : {}) });
+  const top = leaf("TOP", "https://ads.google.com/aw/campaigns", [leaf("OFF", OFF, [leaf("IN-OFF", OFF)]), ...Array.from({ length: 18 }, (_, i) => leaf(`F${i + 1}`, ON))]);
+  const trees: Record<string, Tree> = { "": top, S1: leaf("REMOTE", "https://autre.fr/cadre", [leaf("IN-REMOTE", "https://autre.fr/cadre")]) };
+  const worlds = new Map<string, { frame: string; said: string[] }>(); const ids = new Map<string, number>(); const sent: Array<{ method: string; session: string }> = []; const notes: string[] = []; let slow = false;
+  const driver = new TabDriver({
+    timings: { settle: 1, quiet: 1, first: 0, hear: 150, beat: 15 }, notify: (event: string) => { notes.push(event); },
+    send: async (method: string, given: object = {}, session = "") => {
+      const p = given as Record<string, unknown>; sent.push({ method, session });
+      if (method === "Page.getFrameTree") { if (slow) await new Promise(() => undefined); return { frameTree: trees[session] }; }
+      if (method === "DOM.getFrameOwner") return { backendNodeId: 1 };
+      if (method === "DOM.getBoxModel") return { model: { content: [0, 0], border: [0, 0, 100, 0, 100, 50, 0, 50] } };
+      if (method === "Page.createIsolatedWorld") { const key = `${session}|${p.frameId}`; if (!ids.has(key)) { ids.set(key, ids.size + 1); worlds.set(`${session}|${ids.get(key)}`, { frame: String(p.frameId), said: [] }); } return { executionContextId: ids.get(key) }; }
+      if (method === "Runtime.evaluate") {
+        const m = /^(?:globalThis\.__mo && )?__mo\.(\w+)\(([^]*)\)$/.exec(String(p.expression)); const w = worlds.get(`${session}|${p.contextId}`);
+        if (m && w) w.said.push(m[1] === "listen" ? `listen ${m[2]}` : m[1]);
+        return { result: { value: m?.[1] === "survey" ? { elements: [], title: "t", body: w?.frame, w: 1200, h: 800, scrollY: 0, height: 800 } : m?.[1] === "beat" ? { title: "t", w: 1200, h: 800, dpr: 1 } : true } };
+      }
+      return {};
+    },
+  });
+  const of = (frame: string) => { const w = Array.from(worlds.values()).find((x) => x.frame === frame); if (!w) throw new Error(`pas de script dans ${frame}`); return w.said; };
+  const click = (frame: string) => { const [key] = Array.from(worlds).find(([, w]) => w.frame === frame)!; const [session, id] = key.split("|"); driver.onEvent("Runtime.bindingCalled", { name: "moPartageSignal", executionContextId: Number(id), payload: '{"k":"p","x":1,"y":1}' }, session); };
+  return { driver, worlds, of, click, trees, sent, stall: (on: boolean) => { slow = on; } };
+}
+
+describe("Mon Chrome — tous les cadres restent à l'écoute tant que le partage dure", () => {
+  const DEEP = ["OFF", "IN-OFF", "REMOTE", "IN-REMOTE", "F18"]; const beats = () => new Promise((r) => setTimeout(r, 80));
+  const shared = async () => { const f = framesPage(); started.push(f as unknown as Fake); await f.driver.attach(); f.driver.onEvent("Target.attachedToTarget", { sessionId: "S1", targetInfo: { type: "iframe", targetId: "REMOTE" } }); await beats(); return f; };
+  it.each(DEEP)("cadre %s : le battement lui parvient encore, son clic arrête Mo", async (frame) => {
+    const f = await shared();
+    const before = f.of(frame).length; await beats();
+    expect(f.of(frame).slice(before).filter((s) => s === "listen true").length).toBeGreaterThan(1);
+    f.click(frame);
+    expect(f.driver.human).toBe(true);
+    await expect(f.driver.run("click", { x: 5, y: 5 })).rejects.toMatchObject({ code: "human" });
+  });
+  it("un cadre connu seulement par son annonce est tenu au courant aussi, jusqu'à ce qu'il disparaisse", async () => {
+    const f = await shared(); f.worlds.set("|99", { frame: "NEW", said: [] });
+    f.driver.onEvent("Runtime.bindingCalled", { name: "moPartageSignal", executionContextId: 99, payload: '{"k":"h"}' });
+    expect(f.of("NEW")).toEqual(["listen true"]); await beats(); expect(f.of("NEW").length).toBeGreaterThan(2);
+    f.driver.onEvent("Runtime.executionContextDestroyed", { executionContextId: 99 }); const n = f.of("NEW").length; await beats(); expect(f.of("NEW").length).toBe(n);
+  });
+  it("une page lente à décrire ses cadres ne les rend pas sourds", async () => {
+    const f = await shared(); f.stall(true); await beats();
+    const before = f.of("IN-OFF").length; await beats(); expect(f.of("IN-OFF").length).toBeGreaterThan(before + 1);
+  });
+  it("hors liste, rien d'autre que l'écoute ; page quittée : tous sourds ; arrêt : tous coupés", async () => {
+    const f = await shared(); await f.driver.run("snapshot");
+    for (const frame of ["OFF", "IN-OFF", "REMOTE", "IN-REMOTE", "F18"]) expect(new Set(f.of(frame)), frame).toEqual(new Set(["listen true"]));
+    f.trees[""].frame.url = "https://accounts.google.com/signin";
+    f.driver.onEvent("Page.navigatedWithinDocument", { frameId: "TOP", url: "https://accounts.google.com/signin" }); await beats();
+    for (const frame of DEEP) expect(f.of(frame).at(-1), frame).toBe("listen false");
+    f.click("IN-OFF"); expect(f.driver.human).toBe(false);
+    await f.driver.stop();
+    for (const frame of DEEP) expect(f.of(frame).at(-1), frame).toBe("stop");
+  });
+});
+
 describe("Mon Chrome — act() du relais passe par l'onglet relié", () => {
   it("même relevé que le navigateur du serveur, mot de passe sans valeur", async () => {
     link("user_abcdef", async () => ({ url: "https://ads.google.com/aw/campaigns?ocid=9", text: "Campagnes — Texte", scrollY: 10, height: 900, elements: [{ role: "input:text", name: "Budget", value: "20" }, { role: "input:password", name: "Mot de passe", value: "fuite" }] }));

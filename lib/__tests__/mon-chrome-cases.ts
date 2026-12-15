@@ -17,9 +17,11 @@ export const RESERVED_LABELS = [
   "Sauver", "Sauvez", "Validez", "Supprimez", "Mettez en pause", "Suspendez", "Reprenez", "Soumettez", "Appliquez", "Annuler les modifications", "pause_circle", "delete_forever", "Check-out",
   // A letter that imitates another one.
   "Publıer", "PubIier", "Pub1ier", "Ρublier", "Publіer", "ᴘᴜʙʟɪᴇʀ", "Suivаnt", "1 Рау",
+  // Third review.
+  "Finaliser la commande", "Régler 50 €", "Déposer des fonds", "Passer en ligne", "Rendre active", "Make active", "Déployer", "Publ!er", "P u b l i e r", "PUBL1ER",
 ];
 export const CLICKABLE_LABELS = [
   "Suivant", "Next", "Continuer", "Créer", "Create", "Modifier", "Edit", "Annuler", "Fermer", "Campagnes", "Ensembles de publicités", "Publicités", "Statut de la publication", "Budget", "Résumé", "Sauter l'étape",
   "Filtres", "Colonnes : Performances", "30 derniers jours", "Audience", "Campagne Noël 2026", "Dupliquer", "Retour", "Télécharger le rapport", "Aperçu",
-  "Publication existante", "Post Instagram", "Relance panier", "Lancement printemps", "Cœur de cible", "Øresund", "Campagne 日本", "Réglages", "Régler les colonnes", "Positionnement", "Sauvignon", "Abonnés", "Live shopping", "L’audience — 18-24 ans",
+  "Publication existante", "Post Instagram", "Relance panier", "Lancement printemps", "Cœur de cible", "Øresund", "Campagne 日本", "Réglages", "Régler les colonnes", "Positionnement", "Sauvignon", "Abonnés", "Live shopping", "L’audience — 18-24 ans", "Campagnes actives", "Passer à l'étape suivante", "A B C D", "Finaliser l'audience",
 ];

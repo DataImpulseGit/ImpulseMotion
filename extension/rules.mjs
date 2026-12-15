@@ -81,9 +81,9 @@ export const imitated = (label) => /(?![a-z])[\p{Script=Latin}\p{Script=Greek}\p
 export const readable = (label) => /[a-z0-9]/.test(fold(label)) && !imitated(label);
 
 const RESERVED = [
-  ["publish", /\b(re|de)?publier\b|\b(re|un)?publish\b|\b(re)?mettre en ligne\b|\b(mets|mise) en ligne\b|\b(go|set|push|make|take|put)( (it|this|them|all|ads?|campaigns?))? live\b|\b(re)?launch\b|\b(re)?lancer\b|\b(re)?diffuser\b|\bboost(er)?\b|\bpromouvoir\b|\bpromote\b|^(programmer|planifier|schedule)\b|\bpost(er)? (it )?(now|maintenant)\b|^post(er)?$/],
-  ["pay", /\bpay(er)?\b|\b(paiements?|payments?)\b|\bregler (la|ma|une|les|mes) factures?\b|\bregler( (le|mon|votre) (solde|montant|total))?( maintenant)?$|\bcommander\b|\bpasser (la |une |votre |ma )?commande\b|\bplace (an? |the |your )?order\b|\border now\b|\bcheck ?out\b|\bacheter\b|\bbuy\b|\bpurchase now\b|\bsouscrire\b|\bs'abonner\b|\bsubscribe\b|\bupgrade\b|\btop up\b|\brecharger\b|\bcrediter\b|\b(ajouter|add)\b.{0,24}\b(carte|card|fonds|funds|credits?)\b/],
-  ["status", /\b(re|des)?activer\b|\b(re|de)?activate\b|\b(en|dis)abled?\b|\b(turn|switch) (on|off)\b|\b(mettre|mets) en (pause|veille)\b|\b(un)?pause\b|\bpauser\b|\bpaused\b|\breprendre\b|\bcouper\b|\barreter\b|\bstop(per)?\b|\beteindre\b|\ballumer\b|\bsuspend(re)?\b|\binterrompre\b|\bdemarrer\b|^start( (now|campaign|ads?))?$|^(des)?activee?s?$|^en (pause|veille)$|^(on|off)$/],
+  ["publish", /\b(re|de)?publier\b|\b(re|un)?publish\b|\b(re)?(mettre|passer) en ligne\b|\b(mets|mise) en ligne\b|\b(re)?(deployer|deploy)\b|\b(go|set|push|make|take|put)( (it|this|them|all|ads?|campaigns?))? live\b|\b(re)?launch\b|\b(re)?lancer\b|\b(re)?diffuser\b|\bboost(er)?\b|\bpromouvoir\b|\bpromote\b|^(programmer|planifier|schedule)\b|\bpost(er)? (it )?(now|maintenant)\b|^post(er)?$/],
+  ["pay", /\bpay(er)?\b|\b(paiements?|payments?)\b|\bregler (la|ma|une|les|mes) factures?\b|\bregler \d|\bfinaliser (la |ma |votre |l')?(commande|achat)\b|\bdeposer (des |les |de l')?(fonds|argent)\b|\bdeposit\b|\bregler( (le|mon|votre) (solde|montant|total))?( maintenant)?$|\bcommander\b|\bpasser (la |une |votre |ma )?commande\b|\bplace (an? |the |your )?order\b|\border now\b|\bcheck ?out\b|\bacheter\b|\bbuy\b|\bpurchase now\b|\bsouscrire\b|\bs'abonner\b|\bsubscribe\b|\bupgrade\b|\btop up\b|\brecharger\b|\bcrediter\b|\b(ajouter|add)\b.{0,24}\b(carte|card|fonds|funds|credits?)\b/],
+  ["status", /\b(re|des)?activer\b|\b(re|de)?activate\b|\b(en|dis)abled?\b|\b(rendre|passer) (en |a )?(in)?acti(f|ve)s?\b|\bmake( (it|this|them|all|ads?|campaigns?))? (in)?active\b|\b(turn|switch) (on|off)\b|\b(mettre|mets) en (pause|veille)\b|\b(un)?pause\b|\bpauser\b|\bpaused\b|\breprendre\b|\bcouper\b|\barreter\b|\bstop(per)?\b|\beteindre\b|\ballumer\b|\bsuspend(re)?\b|\binterrompre\b|\bdemarrer\b|^start( (now|campaign|ads?))?$|^(des)?activee?s?$|^en (pause|veille)$|^(on|off)$/],
   ["delete", /\bsupprim\w*|\bsuppression\b|\bdelete\b|\bremove\b|\bretirer\b|\beffacer\b|\barchiver?\b|\bdiscard\b|\babandonner\b|\b(ignorer|annuler) (les|mes|toutes les) modifications\b/],
   ["send", /\benvoyer\b|\bsend\b|\bsubmit\b|\bsoumettre\b|\btransmettre\b|\binviter?\b|\bpartager\b|^share\b|\bshare (with|access|link)\b|\b(donner|accorder) (l'|un )?acces\b|\bgrant access\b|\badd people\b|\bajouter (des|une) personnes?\b/],
   ["save", /\benregistrer\b|\bsav(e|ing)\b|\bsauv(er|egarder)\b|\bvalider\b|\bvalidate\b|\bconfirm(er)?\b|\bmettre a jour\b|^update\b|\bimport(er)?\b|^coller\b|^paste\b|\baccept(er|e)?\b|\b(i )?agree\b/],
@@ -103,9 +103,12 @@ const ACK = /^(ok|okay|oui|yes|d'accord|compris|got it|terminer|termine|done|fin
 const IRREGULAR = [[/\b(sou|trans|re)?mettez\b/g, "$1mettre"], [/\breprenez\b/g, "reprendre"], [/\bsuspendez\b/g, "suspendre"], [/\binterrompez\b/g, "interrompre"], [/\bpromouvez\b/g, "promouvoir"], [/\beteignez\b/g, "eteindre"], [/\bsouscrivez\b/g, "souscrire"], [/\babonnez-vous\b/g, "s'abonner"]];
 function readings(label) {
   const t = fold(label);
-  const letters = fold(String(label ?? "").replace(/(?<=[a-zà-ÿ])I(?=[a-zà-ÿ])/g, "l")).replace(/(?<=[a-z])[1|](?=[a-z])/g, "l").replace(/(?<=[a-z])0(?=[a-z])/g, "o");
+  // « P u b l i e r »: letters spaced out are one word.
+  const joined = t.replace(/(?<![a-z0-9])(?:[a-z0-9][ .·*-]){3,}[a-z0-9](?![a-z0-9])/g, (s) => s.replace(/[^a-z0-9]/g, ""));
+  // A 1, a bar or a « ! » inside a word stands for an l or an i: both are tried.
+  const letters = ["l", "i"].map((c) => fold(String(label ?? "").replace(/(?<=[a-zà-ÿ])I(?=[a-zà-ÿ])/g, "l")).replace(/(?<=[a-z])[1|!](?=[a-z])/g, c).replace(/(?<=[a-z])0(?=[a-z])/g, "o"));
   const infinitive = (s) => IRREGULAR.reduce((x, [re, to]) => x.replace(re, to), s).replace(/([a-z]{3,})ez\b/g, "$1er");
-  return Array.from(new Set([t, letters].flatMap((s) => { const i = infinitive(s); return [s, i, i.replace(/[-\u2010-\u2015/]+/g, " ")]; })));
+  return Array.from(new Set([t, joined, ...letters].flatMap((s) => { const i = infinitive(s); return [s, i, i.replace(/[-\u2010-\u2015/]+/g, " ")]; })));
 }
 
 /** The reason a label is the person's click ("publish", "pay", …), or null. `near` = the text of the dialog or menu around it. */

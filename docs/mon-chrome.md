@@ -6,7 +6,7 @@ Une extension (`extension/`, sans bibliothèque) partage avec Mo **un** onglet d
 - Actions : relais ↔ extension, WebSocket `/browser/bridge` (`server/bridge.mjs`), jeton de 60 s à usage unique.
 - Règles (`extension/rules.mjs`) : un seul fichier, appliqué dans l'extension **et** dans le relais. Toute modification se fait là.
 - Interrupteur : `MO_BROWSER=1` sur Vercel et sur le relais, comme avant.
-- Écoute de la personne : chaque page et chaque cadre s'annonce dès son ouverture. Tant que l'extension n'a pas répondu, un clic ou une touche est gardé sur place ; il est ensuite signalé (page de la liste) ou oublié (hors liste). Mo n'agit que si la page affichée a confirmé qu'elle écoute.
+- Écoute de la personne : chaque page et chaque cadre s'annonce dès son ouverture. Tant que l'extension n'a pas répondu, un clic ou une touche est gardé sur place ; il est ensuite signalé (page de la liste) ou oublié (hors liste). Mo n'agit que si la page affichée a confirmé qu'elle écoute. Ensuite, un mot part toutes les 2 s vers TOUS les cadres (hors liste, imbriqués, au-delà du 14e, présents avant le partage) : sans lui, un cadre se tait au bout de 7 s. La limite de 14 cadres ne vaut que pour la lecture et les actions ; d'un cadre hors liste ne sort que « il y a eu un clic ».
 - Phrases pendant un partage : la page envoie `tab: true` avec le message, une phrase ordinaire va alors à l'onglet (`aboutSharedTab`, `lib/mo/turn.ts`). Chiffres, créas, HQ et Drive gardent leurs outils.
 
 Après une modification de `extension/` : `node scripts/build-mon-chrome.mjs` (refait `public/mo/mon-chrome.zip`, un test compare les deux). Nouvelle version à faire installer : changer `version` dans le manifeste et `EXTENSION_VERSION` dans `lib/mo/my-chrome.ts`.

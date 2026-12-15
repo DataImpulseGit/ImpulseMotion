@@ -14,6 +14,8 @@
  * just been described and judged (rules.mjs). What cannot be read is refused.
  * And the page now displayed has answered that it listens to the person: until it
  * has, Mo waits, so a click during a loading is never missed (hear(), ready()).
+ * Reading and acting stop at FRAMES_MAX frames of the list; listening to the
+ * person does not: every frame of the tab is told, whatever holds it (plant(), tell()).
  */
 import { ELEMENTS_MAX, KEYS, Ledger, SECRET_SOURCE, SITE_REFUSAL, frameAllowed, judgeClick, judgeKey, judgeType, openAddress, plainUrl, sameElement, siteVerdict } from "./rules.mjs";
 import { installPage } from "./page.mjs";
@@ -33,14 +35,16 @@ const TAKEN = "La personne a la main dans son onglet : dis-le-lui en une phrase 
 
 export class TabDriver {
   /**
-   * @param {{ send: (method: string, params?: object, sessionId?: string) => Promise<any>, notify: (event: string, data?: any) => void, shrink?: (base64: string, maxWidth: number) => Promise<{ data: string, width: number }>, timings?: { settle?: number, quiet?: number, first?: number, hear?: number } }} deps
+   * @param {{ send: (method: string, params?: object, sessionId?: string) => Promise<any>, notify: (event: string, data?: any) => void, shrink?: (base64: string, maxWidth: number) => Promise<{ data: string, width: number }>, timings?: { settle?: number, quiet?: number, first?: number, hear?: number, beat?: number } }} deps
    */
   constructor({ send, notify, shrink, timings = {} }) {
     this.raw = send; this.notify = notify; this.shrink = shrink ?? (async (data) => ({ data, width: 0 }));
-    this.settleMs = timings.settle ?? 1200; this.quietMs = timings.quiet ?? 250; this.firstMs = timings.first ?? 120; this.hearMs = timings.hear ?? HEAR_MS;
+    this.settleMs = timings.settle ?? 1200; this.quietMs = timings.quiet ?? 250; this.firstMs = timings.first ?? 120; this.hearMs = timings.hear ?? HEAR_MS; this.beatMs = timings.beat ?? BEAT_MS;
     this.url = ""; this.title = ""; this.human = false; this.closed = false; this.dialog = false; this.hidden = false; this.loading = false; this.unseen = { tab: false, cast: false };
     this.working = ""; this.yours = null; this.elements = []; this.shot = null; this.view = { w: 1280, h: 800 };
-    this.sessions = new Map([["", { parent: null, frameId: null }]]); this.contexts = new Map(); this.contextFrames = new Map();
+    this.sessions = new Map([["", { parent: null, frameId: null }]]); this.contexts = new Map();
+    /** Every place of the tab where the page script runs, known by its frame or only by its « I am here ». */
+    this.ears = new Map(); this.planting = false; this.replant = false;
     this.ledger = new Ledger(); this.chain = Promise.resolve(); this.beatTimer = null;
     /** Counts the pages of the tab; `heard` is the last one that said it listens to the person. */
     this.epoch = 1; this.heard = 0; this.hiddenTimer = null; this.casting = false;
@@ -56,7 +60,9 @@ export class TabDriver {
     await this.setup("");
     await this.send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => undefined);
     await this.beat();
-    this.beatTimer = setInterval(() => void this.beat(), BEAT_MS);
+    await within(this.plant(), 3000, "").catch(() => undefined);
+    // The word that keeps the frames listening leaves first and waits for nobody: a slow page must not make them deaf.
+    this.beatTimer = setInterval(() => { void this.tell(); void this.plant(); void this.beat(); }, this.beatMs);
     await this.cast();
   }
   async setup(session) {
@@ -72,10 +78,10 @@ export class TabDriver {
     this.gone();
     // The frame and the pill leave the page first: their absence is what tells the person it is over.
     await within((async () => {
-      for (const [key, contextId] of this.contexts) await this.raw("Runtime.evaluate", { expression: "globalThis.__mo && __mo.stop()", contextId, returnByValue: true }, key.split("|")[0] || undefined).catch(() => undefined);
+      await Promise.all(Array.from(this.ears.values(), (ear) => this.raw("Runtime.evaluate", { expression: "globalThis.__mo && __mo.stop()", contextId: ear.id, returnByValue: true }, ear.session || undefined).catch(() => undefined)));
       await this.raw("Page.stopScreencast", {}, undefined).catch(() => undefined);
     })(), 1500, "").catch(() => undefined);
-    this.contexts.clear(); this.elements = [];
+    this.contexts.clear(); this.ears.clear(); this.elements = [];
   }
   address(frame) { return `${frame.url}${frame.urlFragment || ""}`; }
   get allowed() { return siteVerdict(this.url).ok; }
@@ -100,11 +106,42 @@ export class TabDriver {
     } catch { /* the page is changing: next beat */ } finally { this.beating = false; }
     if (this.again) { this.again = false; await this.beat(); }
   }
-  /** Tells every frame whether the person is listened to there. → the top page said yes. */
+  hearFrom(session, id) { const key = `${session}|${id}`; let ear = this.ears.get(key); if (!ear) { ear = { session, id, asked: null }; this.ears.set(key, ear); } return ear; }
+  /** One script told whether the page is on the list. Not twice the same thing while it has not answered. */
+  async tellOne(ear, on = this.allowed) {
+    if (ear.asked === on) return;
+    ear.asked = on;
+    await Promise.resolve(this.raw("Runtime.evaluate", { expression: `__mo.listen(${on})`, contextId: ear.id, returnByValue: true }, ear.session || undefined)).catch(() => undefined);
+    if (ear.asked === on) ear.asked = null;
+  }
+  /** Every script of the tab, also in a frame Mo may not read, inside one, or past FRAMES_MAX: without this word they go deaf after 7 s. */
+  async tell() { if (!this.closed) await Promise.all(Array.from(this.ears.values(), (ear) => this.tellOne(ear))); }
+  /**
+   * The script in every frame that has none yet: those already there when the
+   * sharing began (later ones get it from Chrome as they open). It only listens
+   * there: « something was clicked », never a text. Nothing is put in a page off the list.
+   */
+  async plant() {
+    if (this.planting) { this.replant = true; return; }
+    this.planting = true;
+    try {
+      do {
+        this.replant = false;
+        await Promise.all(Array.from(this.sessions.keys(), async (session) => {
+          const { frameTree } = await this.send("Page.getFrameTree", {}, session);
+          const ids = []; const walk = (tree) => { ids.push(tree.frame.id); for (const c of tree.childFrames ?? []) walk(c); }; walk(frameTree);
+          // Held by another session: the script goes there, not here.
+          const away = new Set(Array.from(this.sessions.values()).filter((s) => s.parent === session).map((s) => s.frameId));
+          await Promise.all(ids.map((id) => (away.has(id) || this.contexts.has(`${session}|${id}`) || this.closed || !this.allowed ? null : this.context(session, id).catch(() => undefined))));
+        }).map((p) => p.catch(() => undefined)));
+      } while (this.replant && !this.closed);
+    } finally { this.planting = false; }
+  }
+  /** Tells every frame Mo may use whether the person is listened to there. → the top page said yes. */
   async listen(frames) {
     const epoch = this.epoch; const on = this.allowed;
     // Off the list, every script already in the tab is silenced, in the frames as well.
-    if (!on) { await Promise.all(Array.from(this.contexts, ([key, contextId]) => this.raw("Runtime.evaluate", { expression: "__mo.listen(false)", contextId, returnByValue: true }, key.split("|")[0] || undefined).catch(() => undefined))); return false; }
+    if (!on) { await this.tell(); return false; }
     // A frame that does not answer delays nobody: it is asked again at the next beat, and before anything lands in it.
     const said = await Promise.all(frames.map((f) => (f.parent ? within(this.call(f, "listen", true), 1500, SLOW) : this.call(f, "listen", true)).catch(() => null)));
     if (epoch !== this.epoch || !this.allowed || said[0] !== true) return false;
@@ -193,6 +230,7 @@ export class TabDriver {
         void (async () => {
           if (p.targetInfo?.type === "iframe") { this.sessions.set(p.sessionId, { parent: session, frameId: p.targetInfo.targetId }); await this.setup(p.sessionId).catch(() => undefined); }
           await this.raw("Runtime.runIfWaitingForDebugger", {}, p.sessionId);
+          void this.plant();
           await this.beat();
         })().catch(() => undefined);
         return;
@@ -201,7 +239,10 @@ export class TabDriver {
       default:
     }
   }
-  forget(session, test) { for (const [key, id] of this.contexts) if (key.startsWith(`${session}|`) && test(id)) this.contexts.delete(key); }
+  forget(session, test) {
+    for (const [key, id] of this.contexts) if (key.startsWith(`${session}|`) && test(id)) this.contexts.delete(key);
+    for (const [key, ear] of this.ears) if (ear.session === session && test(ear.id)) this.ears.delete(key);
+  }
   /** `fresh`: another document, whose script has everything to learn. */
   moved(url, fresh = false) {
     const before = this.allowed;
@@ -215,7 +256,7 @@ export class TabDriver {
   signal(p, session) {
     let m; try { m = JSON.parse(p.payload); } catch { return; }
     // A document has just begun: told at once, without waiting for a beat.
-    if (m.k === "h") { void this.raw("Runtime.evaluate", { expression: `__mo.listen(${this.allowed})`, contextId: p.executionContextId, returnByValue: true }, session || undefined).catch(() => undefined); return; }
+    if (m.k === "h") { const ear = this.hearFrom(session, p.executionContextId); ear.asked = null; void this.tellOne(ear); return; }
     if (m.k === "b") {
       // Mo never reaches the pill (judgeClick refuses it): a press is the person's.
       if (m.b === "stop") this.notify("stop", { why: "person" });
@@ -234,7 +275,7 @@ export class TabDriver {
     if (!fresh && this.contexts.has(key)) return this.contexts.get(key);
     const { executionContextId } = await this.send("Page.createIsolatedWorld", { frameId, worldName: WORLD }, session);
     await this.send("Runtime.evaluate", { expression: SOURCE, contextId: executionContextId, returnByValue: true }, session);
-    this.contexts.set(key, executionContextId);
+    this.contexts.set(key, executionContextId); this.hearFrom(session, executionContextId);
     return executionContextId;
   }
   async call(frame, fn, ...args) {

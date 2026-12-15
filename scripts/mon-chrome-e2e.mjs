@@ -44,6 +44,10 @@ const ADS = `<!doctype html><html lang="fr"><meta charset="utf-8"><title>Campagn
 var r=document.getElementById('shadow').attachShadow({mode:'open'});r.innerHTML='<button id="s1">Bouton caché suivant</button> <button id="s2">Supprimer</button>';r.getElementById('s1').onclick=function(){say('ombre')};r.getElementById('s2').onclick=function(){say('SUPPRIME')};
 window.addEventListener('message',function(e){say('cadre '+e.data)})</script></body></html>`;
 const FRAME = (h) => `<!doctype html><meta charset="utf-8"><body style="font:15px sans-serif;margin:8px">${h} <button onclick="parent.postMessage('${h} ok','*')">Continuer ${h}</button> <button onclick="parent.postMessage('PUBLIE','*')">Publier</button></body>`;
+/** A frame that holds another one: /nid?<address of the inner one>. */
+const NEST = (src) => `<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe src="${src}" style="position:fixed;left:40px;top:20px;width:240px;height:90px;border:0"></iframe></body>`;
+/** A page with more frames than Mo reads, and one held by a frame of another site: all there before anything is shared. */
+const CROWD = `<!doctype html><html lang="fr"><meta charset="utf-8"><title>Cadres (test)</title><body style="margin:8px"><button>Suivant</button><br>${Array.from({ length: 18 }, (_, i) => `<iframe id="f${i + 1}" src="https://ads.google.com/cadre?${i + 1}" width="150" height="70"></iframe>`).join("")}<br><iframe id="nid" src="https://exemple.fr/nid?https://exemple.fr/cadre" width="300" height="120"></iframe> <iframe id="nid2" src="https://exemple.fr/nid?https://autre.fr/cadre" width="300" height="120"></iframe></body></html>`;
 const MO = `<!doctype html><html lang="fr"><meta charset="utf-8"><title>Mo (test)</title><body><img id="v" width="640"><script>
 window.frames_=0;window.states=[];window.blanks=0;window.tokens=[];var ID=${JSON.stringify(EXTENSION_IDS[0])};
 window.hello=function(){return new Promise(function(r){if(!window.chrome||!chrome.runtime)return r(null);chrome.runtime.sendMessage(ID,{t:'hello'},function(a){void chrome.runtime.lastError;r(a||null)})})};
@@ -77,6 +81,9 @@ const server = https.createServer({ key: fs.readFileSync(`${certDir}/k.pem`), ce
   r.setHeader("Content-Type", "text/html; charset=utf-8");
   if (host === "impulsemotion.ai" && q.url.startsWith("/carte")) { r.end(cardPage(q.url.includes("sombre"), q.url.includes("sans"))); return; }
   if (host === "ads.google.com" && q.url.startsWith("/aw")) r.setHeader("Content-Security-Policy", "style-src 'self' 'unsafe-inline'; require-trusted-types-for 'none'");
+  if (q.url.startsWith("/nid?")) { r.end(NEST(decodeURIComponent(q.url.slice(5)))); return; }
+  if (host === "ads.google.com" && q.url.startsWith("/cadres")) { r.end(CROWD); return; }
+  if (host === "ads.google.com" && q.url.startsWith("/cadre")) { r.end(FRAME("Google")); return; }
   // A page still being written: its first lines, then the rest 1.5 s later.
   if (host === "ads.google.com" && q.url === "/aw/lente") { r.write(ADS.slice(0, ADS.indexOf("<label>Budget")).padEnd(4096, " ")); setTimeout(() => r.end(ADS.slice(ADS.indexOf("<label>Budget"))), 1500); return; }
   r.end(host === "impulsemotion.ai" ? MO : host === "ads.google.com" ? ADS : host === "ads.tiktok.com" ? FRAME("TikTok") : host === "tagmanager.google.com" ? FRAME("GTM") : `<!doctype html><title>${host}</title><h1>Page privée ${host}</h1><input>`);
@@ -201,6 +208,15 @@ try {
     const box = await ads.evaluate((src) => new Promise((done) => { const f = document.createElement("iframe"); f.src = src; f.style.cssText = "position:fixed;left:500px;top:20px;width:300px;height:120px;z-index:9"; f.onload = () => { const b = f.getBoundingClientRect(); done({ x: b.x + 200, y: b.y + 90 }); }; document.body.append(f); }), src);
     await ads.mouse.click(box.x, box.y); await stopped(`clic dans un cadre ${what}, ajouté à l'instant`);
   }
+  // Long after they opened (a script without news goes deaf after 7 s): the frames Mo never reads still hear the person.
+  const centreOf = async (id) => ads.$eval(id, (e) => { const b = e.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; });
+  const FAR = [["dans un cadre hors liste, même site", "#nid"], ["dans un cadre hors liste, autre site", "#nid2"], ["18e de la page", "#f18"], ["4e de la page", "#f4"]];
+  for (const [what, id] of FAR) {
+    await ads.goto("https://ads.google.com/cadres", { waitUntil: "load" }); await act("snapshot"); await sleep(9500);
+    check(`cadre ${what} : pas d'arrêt sans clic`, (await human()) === false);
+    const at = await centreOf(id); await ads.mouse.click(at.x, at.y); await sleep(150); await stopped(`clic 9,5 s après l'ouverture, cadre ${what}`);
+  }
+  check("cadres hors liste : leur texte n'est jamais parti", !/Page privée|exemple\.fr|autre\.fr/.test(wireText));
   await ads.goto("https://exemple.fr/privee", { waitUntil: "domcontentloaded" }); await ads.mouse.click(30, 60); await ads.keyboard.press("a"); await sleep(400);
   check("page hors liste : un clic ou une touche n'est pas rapporté", (await human()) === false);
   await ads.goto(CAMPAIGNS); snap = await act("snapshot"); await act("click", { index: idx(/« Suivant »/) });
@@ -242,7 +258,15 @@ try {
   console.log(`cibles encore attachées (puppeteer compris) : ${attached}`);
 
   // Shared again, then the Mo page is closed.
-  await ads.bringToFront(); const p2 = await popup(); await p2.click("#main"); await mo.waitForFunction(() => window.state?.phase === "live", { timeout: 20_000 }); await sleep(500);
+  await ads.bringToFront(); await ads.goto("https://ads.google.com/cadres", { waitUntil: "load" }); const p2 = await popup(); await p2.click("#main"); await mo.waitForFunction(() => window.state?.phase === "live", { timeout: 20_000 }); await sleep(500);
+  // These frames were there before the sharing: Chrome gave them nothing by itself.
+  await sleep(9000);
+  for (const [what, id] of [["dans un cadre hors liste, même site", "#nid"], ["dans un cadre hors liste, autre site", "#nid2"], ["18e de la page", "#f18"]]) {
+    const at = await ads.$eval(id, (e) => { const b = e.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; });
+    await ads.mouse.click(at.x, at.y); await sleep(150); await refused(`cadre d'avant le partage, ${what} : action suivante refusée`, act("click", { x: 30, y: 20 }), /a la main/);
+    check(`cadre d'avant le partage, ${what} : Mo est arrêté`, (await mo.evaluate(() => state.human)) === true); await mo.evaluate(() => port.postMessage({ t: "hand", human: false })); await sleep(300);
+  }
+  await ads.goto("https://ads.google.com/aw/campaigns"); await sleep(500);
   check("second partage", (await act("snapshot")).elements.length > 3);
   check("second partage : clic sans s'arrêter", await (async () => { snap = await act("snapshot"); await act("click", { index: idx(/« Suivant »/) }); return (await mo.evaluate(() => state.human)) === false; })());
   await mo.close(); await sleep(1000);
