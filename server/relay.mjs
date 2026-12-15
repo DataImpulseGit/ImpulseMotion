@@ -916,7 +916,7 @@ function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountSc
           ...(gwsAuthState.token ? { GWS_ACCESS_TOKEN: gwsAuthState.token, GWS_TOKEN_EXPIRES_AT: String(gwsAuthState.expiresAt) } : {}),
           ...(gwsAuthState.error ? { GWS_AUTH_ERROR: gwsAuthState.error } : {}),
           // In Mo, access to a file is given by a click on the card only: the CLI refuses it whatever the model confirms.
-          ...(mo || moConversation ? { GWS_NO_SHARING: "1" } : {}),
+          ...(mo || moConversation ? { GWS_NO_SHARING: "1", ...(process.env.DRIVE_CLIENTS_ROOT_NAME ? { DRIVE_CLIENTS_ROOT_NAME: process.env.DRIVE_CLIENTS_ROOT_NAME } : {}), ...(process.env.DRIVE_CLIENTS_ROOT_ID ? { DRIVE_CLIENTS_ROOT_ID: process.env.DRIVE_CLIENTS_ROOT_ID } : {}) } : {}),
           // Same workspace as the sandbox: uploads/attachments come from it,
           // downloads land in out/ and are served by /api/files.
           ...(workspaceDir ? { WORKSPACE_DIR: workspaceDir } : {}),
