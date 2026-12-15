@@ -43,7 +43,7 @@ export const CONSENT_HOWTO = "Clique sur Confirmer, ou dis « Mo, confirme ».";
 export const CONSENT_TTL_MS = 30 * 60_000;
 
 /** Words that carry no decision: dropped from both ends before the sentence is read. */
-const FILLER = /^(?:(?:mo|hey|he|bon|alors|donc|euh|hum|stp|svp|merci|s il te plait|s il vous plait|maintenant|tout de suite|c est ca|parfait|super|tres bien|ca marche)(?: |$))+/;
+const FILLER = /^(?:(?:mo|mot|mots|maux|m|hey|he|bon|alors|donc|euh|hum|stp|svp|merci|s il te plait|s il vous plait|maintenant|tout de suite|c est ca|parfait|super|tres bien|ca marche)(?: |$))+/;
 const FILLER_END = /(?:(?:^| )(?:mo|stp|svp|merci|s il te plait|s il vous plait|maintenant|tout de suite))+$/;
 /** An agreement that does not say to what. */
 const YES = /^(?:(?:oui|ouais|yes|ok|okay|d accord|dac|vas y|allez y|go|c est bon|c est ok|je valide|valide|je confirme|confirme|confirmer|confirme le|confirme la)(?: |$))+$/;
@@ -80,8 +80,8 @@ export function readConsent(message: { content: string; via?: MoVia }, act: Cons
   const core = strip(all);
   const asked = bare(all);
   if (NAMED[act].test(asked)) return { ok: true };
-  // « Mo, confirme » : the person speaks to Mo by name, so a bare « confirme » is enough.
-  const toMo = /\bmo\b/.test(all) && /^(?:je )?(?:confirme|confirmer|confirme (?:le|la|ca))$/.test(asked);
+  // « Mo, confirme » : the person speaks to Mo by name, so a bare « confirme » is enough (« Mot confirme », « M, confirme » : how the transcription writes « Mo »).
+  const toMo = /(?:^| )(?:mo|mot|mots|maux|m)(?: |$)/.test(all) && /^(?:je )?(?:confirme|confirmer|confirme (?:le|la|ca))$/.test(asked);
   if (toMo) return { ok: true };
   if (!YES.test(core)) return { ok: false, reason: "none" };
   return spoken ? { ok: false, reason: "too_vague" } : { ok: true };

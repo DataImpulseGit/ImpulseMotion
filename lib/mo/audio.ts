@@ -148,7 +148,8 @@ export class UtteranceCutter {
       events.push({ type: "utterance", utterance: this.take((before.lastVoice ?? this.now) - (before.speechStart ?? this.now), { forced: false, held: false }) });
     } else if (this.parts && r.state.speechStart !== null && r.state.lastVoice !== null) {
       const voiced = r.state.lastVoice - r.state.speechStart;
-      if (moSpeaking && !this.barged && voiced >= CUT.bargeMs) { this.barged = true; events.push({ type: "barge" }); }
+      // Long enough to be meant, even when Mo finished by itself meanwhile.
+      if (this.overMo && !this.barged && voiced >= CUT.bargeMs) { this.barged = true; if (moSpeaking) events.push({ type: "barge" }); }
       if (this.partMs() >= CUT.maxMs) {
         events.push({ type: "utterance", utterance: this.take(voiced, { forced: true, held: false }) });
         this.open(0);

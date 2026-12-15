@@ -219,6 +219,55 @@ describe("écriture HQ en deux temps", () => {
     await prepare({ title: "t", body: "b" }, "hq_knowledge_capture");
     expect(t("oui")).toBeNull();
   });
+  describe("la phrase nomme une destination", () => {
+    const VIAS = ["text", "voice", "conversation"] as const;
+    /** One attempt on a fresh board: the target of the quick path, then what the server does with the card. */
+    const attempt = async (text: string, via: (typeof VIAS)[number], prep: () => Promise<{ posted_card: string }> = () => prepare()) => {
+      cards = []; sent = []; clock = T0; messages = messages.slice(0, 1);
+      const { posted_card: cardId } = await prep();
+      const target = hqConfirmTarget(text, cards, via, clock + 20_000);
+      say(text, via);
+      const error = await confirmHqWrite(deps, { cardId }).then(() => null, (e: Error) => e.message);
+      return { cardId, target, error };
+    };
+    it("un autre client que celui de la carte : pas d'accord, rien ne part", async () => {
+      for (const text of ["ajoute-le au journal de LPEV", "ajoute ça au journal de LPEV", "Mo, note ça dans le journal de LPEV", "mets-le à la fiche de LPEV", "oui, ajoute-le au journal du client LPEV", "ajoute-le au journal de Naturalia et LPEV", "ajoute-le au journal d'Orange"]) for (const via of VIAS) {
+        const r = await attempt(text, via);
+        expect(r.target, `${text} / ${via}`).toBeNull();
+        expect(r.error, `${text} / ${via}`).toMatch(/préparé pour Naturalia/);
+        expect(sent.map((s) => s.op)).toEqual(["check"]); // the preparation only
+        expect(cards[0].hqDraft?.status).toBe("to_confirm");
+      }
+      // The click on the card shown still writes.
+      await confirmHqWrite(deps, { cardId: cards[0].id, clicked: { digest: cards[0].hqDraft!.digest } });
+      expect(writes()).toHaveLength(1);
+    });
+    it("la phrase traitée sans modèle, pas encore au tableau, suit la même règle", async () => {
+      const { posted_card: cardId } = await prepare();
+      clock += 20_000;
+      await expect(confirmHqWrite(deps, { cardId, said: { content: "ajoute-le au journal de LPEV", via: "conversation", at: new Date(clock).toISOString() } })).rejects.toThrow(/préparé pour Naturalia/);
+      expect(writes()).toEqual([]);
+    });
+    it("le bon client, aucun client ou un mot générique : écrit une fois", async () => {
+      for (const text of ["ajoute-le au journal de Naturalia", "ajoute-le au journal", "mets-le à la fiche du client", "mets-le à la fiche du client Naturalia", "ajoute-le au journal du projet", "note ça dans le journal du dossier", "ajoute-le au journal de l'agence", "Mo, confirme"]) for (const via of VIAS) {
+        const r = await attempt(text, via);
+        expect([r.target, r.error], `${text} / ${via}`).toEqual([r.cardId, null]);
+        await expect(confirmHqWrite(deps, { cardId: r.cardId })).rejects.toThrow(/ne sert qu'une fois/);
+        expect(writes()).toHaveLength(1);
+      }
+    });
+    it("nom du client ou dossier, tirets, accents et « du » compris", async () => {
+      const barth = () => prepareHqWrite(deps, { tool: "hq_project_journal_append", args: { ...ARGS, project: "hotel-st-barth" }, client: { id: "c2", name: "Le Barthélemy" } });
+      for (const text of ["ajoute-le au journal du Barthélemy", "ajoute-le au journal de Le Barthélemy", "ajoute-le au journal de hotel st barth"]) expect((await attempt(text, "voice", barth)).error, text).toBeNull();
+      expect((await attempt("ajoute-le au journal de Naturalia", "voice", barth)).error).toMatch(/préparé pour Le Barthélemy/);
+    });
+    it("une carte sans client ne reçoit pas l'accord d'une phrase qui en nomme un", async () => {
+      const r = await attempt("ajoute-le à la fiche de Naturalia", "text", () => prepareHqWrite(deps, { tool: "hq_knowledge_capture", args: { title: "t", body: "b" } }));
+      expect(r.target).toBeNull();
+      expect(r.error).toMatch(/aucun client/);
+      expect(writes()).toEqual([]);
+    });
+  });
   it("annuler ferme la préparation", async () => {
     const { posted_card: cardId } = await prepare();
     await cancelHqWrite(deps, cardId);

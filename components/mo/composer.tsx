@@ -143,7 +143,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ vo
             <span className="truncate">{sign.label}</span>
             {sign.sign === "cut" ? <button type="button" onClick={conversation.resume} className="rounded-full px-2 py-0.5 text-[12px] font-medium text-ui-accent-ink hover:bg-ui-raised">Rouvrir</button>
               : sign.sign === "paused" ? <button type="button" onClick={conversation.resume} className="rounded-full px-2 py-0.5 text-[12px] font-medium text-ui-accent-ink hover:bg-ui-raised inline-flex items-center gap-1"><Play className="w-3 h-3" />Reprendre</button>
-              : sign.sign !== "opening" ? <button type="button" onClick={conversation.pause} className="rounded-full p-1 hover:bg-ui-raised" title="Pause : Mo n'écoute plus que « Mo, reprends »" aria-label="Mettre la conversation en pause"><Pause className="w-3.5 h-3.5" /></button> : null}
+              : sign.sign !== "opening" ? <button type="button" onClick={conversation.pause} className="rounded-full p-1 hover:bg-ui-raised" title="Pause : Mo n'écoute plus que « Mo, on reprend »" aria-label="Mettre la conversation en pause"><Pause className="w-3.5 h-3.5" /></button> : null}
             {sign.sign === "speaking" && <button type="button" onClick={() => voice.hush()} className="rounded-full px-2 py-0.5 text-[12px] hover:bg-ui-raised">stop</button>}
             <button type="button" data-mo-conversation-end onClick={conversation.close} className="rounded-full px-2 py-0.5 text-[12px] font-medium hover:bg-ui-raised" title="Terminer la conversation : le micro est libéré (C)">Terminer</button>
           </div>
@@ -156,7 +156,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ vo
         {lastSaid?.mo && (conversation.active ? !voice.listening : !status) ? (
           <div data-mo-say className="text-[15px] text-ui-fg leading-snug pointer-events-auto">
             {voice.speaking ? <Volume2 className="w-3.5 h-3.5 text-ui-accent-ink inline -mt-0.5 mr-1" /> : <span className="text-ui-accent-ink">Mo ·</span>} {lastSaid.mo}
-            {voice.speaking && <button type="button" onClick={() => voice.hush()} className="ml-2 text-[11px] text-ui-fg2 hover:text-ui-fg align-middle">stop</button>}
+            {voice.speaking && !conversation.active && <button type="button" onClick={() => voice.hush()} className="ml-2 text-[11px] text-ui-fg2 hover:text-ui-fg align-middle">stop</button>}
             {!voice.speaking && !running && <button type="button" data-mo-listen onClick={() => onListen(lastSaid.mo!)} className="ml-2 inline-flex items-center gap-1 align-middle text-[11px] text-ui-muted hover:text-ui-fg" title="Écouter la réponse"><Volume2 className="w-3 h-3" />Écouter</button>}
             {onThumbsDown && (
               <button type="button" data-mo-thumbs-down onClick={() => { if (downed === lastSaid.mo) return; setDowned(lastSaid.mo); onThumbsDown(); }} disabled={downed === lastSaid.mo} className={`ml-2 inline-flex items-center gap-1 align-middle text-[11px] ${downed === lastSaid.mo ? "text-amber-300" : "text-ui-muted hover:text-amber-300"}`} title="Mo n'a pas compris : je le note pour améliorer Mo" aria-label="Mo n'a pas compris">
@@ -241,7 +241,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ vo
         <kbd className="hidden sm:inline text-[10px] text-ui-muted border border-ui-line rounded px-1 py-0.5 mr-1">/</kbd>
         <button type="submit" disabled={!text.trim()} className="w-9 h-9 shrink-0 rounded-full bg-ui-accent hover:brightness-110 disabled:opacity-30 inline-flex items-center justify-center text-ui-on-accent" aria-label="Envoyer" title="Envoyer (⏎ ou ⌘⏎)"><SendHorizontal className="w-4 h-4" /></button>
       </form>
-      <div className="mt-1.5 text-[11px] text-ui-muted">{conversation.active ? "parle, un silence envoie · « Mo, pause » · Échap pour couper le micro" : voice.supported ? "espace ou l'orbe pour parler · C pour une conversation · / pour écrire" : "Reconnaissance vocale indisponible ici : utilise Chrome, ou écris à Mo"}</div>
+      <div className="mt-1.5 text-[11px] text-ui-muted">{conversation.active ? "parle, un silence envoie · « Mo, mets-toi en pause » · Échap pour couper le micro" : voice.supported ? "espace ou l'orbe pour parler · C pour une conversation · / pour écrire" : "Reconnaissance vocale indisponible ici : utilise Chrome, ou écris à Mo"}</div>
     </div>
   );
 });

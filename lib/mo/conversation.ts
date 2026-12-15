@@ -19,10 +19,15 @@ import type { MoVia } from "@/lib/mo/consent";
 
 // ── What is said ─────────────────────────────────────────────────────────────
 
-/** « Mo » as the transcription writes it. */
-const MO = "(?:mo|mot|mots|maux|moh|mho)";
+/**
+ * « Mo » as our transcription writes it. Measured with the recogniser of the
+ * relay on three synthetic voices: « Mo, reprends » comes out « M. reprends »,
+ * « Nous reprends », « Mo, pause » comes out « Nu pose ». Too short a word for
+ * it, hence the list — read only inside a whole order, never in a request.
+ */
+const MO = "(?:mo|mot|mots|maux|moh|mho|m|no|nu|nous)";
 const POLITE = "(?: (?:s il te plait|stp|merci|maintenant|un instant|un moment|deux secondes))*";
-const PAUSE = new RegExp(`^(?:(?:ok|non|bon|hey|he|${MO}) )*(?:(?:mets toi |mets toi donc |fais (?:une )?|on fait (?:une )?)?(?:en )?pause|attends (?:moi )?(?:une|deux|trois|cinq|dix|quelques) (?:minutes?|secondes?)|n ecoutes? plus|ne m ecoutes? plus|j ai un appel)(?: ${MO})?${POLITE}$`);
+const PAUSE = new RegExp(`^(?:(?:ok|non|bon|hey|he|${MO}) )*(?:(?:mets toi |mets toi donc |fais (?:une )?|on fait (?:une )?)?(?:en )?pause|pose|attends (?:moi )?(?:une|deux|trois|cinq|dix|quelques) (?:minutes?|secondes?)|n ecoutes? plus|ne m ecoutes? plus|j ai un appel)(?: ${MO})?${POLITE}$`);
 const RESUME_VERB = "(?:on reprend|on y retourne|reprends?|reprenez|repren|tu es la|t es la|tu m entends|ecoute moi|reviens)";
 const RESUME = new RegExp(`(?:^|\\b)${MO} ${RESUME_VERB}(?: ${MO})?${POLITE}$|^(?:ok |bon )?reprends?(?: ${MO})?${POLITE}$`);
 const RESUME_THEN = new RegExp(`^(?:(?:ok|bon|hey|he) )?${MO} (?:on reprend|reprends?) `);
@@ -304,7 +309,7 @@ export function conversationSign(s: ConversationState, o: { working: string | nu
   if (s.phase === "opening") return { sign: "opening", label: "J'ouvre le micro…" };
   if (s.phase === "cut") return { sign: "cut", label: "Micro coupé" };
   if (s.held || s.phase === "hearing") return { sign: "hearing", label: "Je t'entends…" };
-  if (s.phase === "paused") return { sign: "paused", label: "En pause · dis « Mo, reprends »" };
+  if (s.phase === "paused") return { sign: "paused", label: "En pause · dis « Mo, on reprend »" };
   if (o.working) return { sign: "working", label: o.working };
   if (s.transcribing) return { sign: "writing", label: "je note ce que tu as dit…" };
   if (o.speaking) return { sign: "speaking", label: "Mo parle · coupe-moi quand tu veux" };

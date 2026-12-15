@@ -146,6 +146,11 @@ describe("lectures", () => {
     expect(consentSince([user("oui", -20, "voice"), user("Mo, confirme", -10, "voice")] as never, "meta_publish", T, now).ok).toBe(true);
     expect(consentSince([user("montre les créas", -20, "voice"), user("oui", -10)] as never, "meta_publish", T, now)).toEqual({ ok: false, reason: "other_turn" });
   });
+  it("« Mo, confirme » tel que la transcription l'écrit", () => {
+    const heard = (content: string) => consentSince([{ role: "user", content, at: at(-5), via: "conversation" }], "meta_publish", at(-60), now).ok;
+    for (const t of ["Mot confirme.", "M, confirme.", "Mo, confirme"]) expect(heard(t), t).toBe(true);
+    for (const t of ["Confirme.", "Nous confirme", "mot", "oui"]) expect(heard(t), t).toBe(false);
+  });
   it("un « oui » tapé avant la préparation, resté en attente, n'accorde rien", () => {
     const prepared = at(-5);
     expect(consentSince([{ role: "user", content: "oui", at: saidAt(20_000, now) }], "meta_publish", prepared, now)).toEqual({ ok: false, reason: "not_yet" });

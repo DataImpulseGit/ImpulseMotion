@@ -191,6 +191,14 @@ describe("Conversation avec Mo", () => {
     s.moSpeaks(true); await s.say("Stop.", 300);
     expect(s.got.at(-1)).toBe("Stop.");
   });
+  it("une phrase commencée sur la fin d'une réponse n'est pas perdue quand Mo finit tout seul", async () => {
+    const s = stage();
+    await s.conv.open(); await s.sound(0.01, 600);
+    s.moSpeaks(true); await s.sound(0.5, 200); s.moSpeaks(false);
+    await s.say("explique-moi la baisse du trafic", 800);
+    expect(s.got).toEqual(["explique-moi la baisse du trafic"]);
+    expect(s.barge).not.toHaveBeenCalled();
+  });
   it("onglet masqué : micro rendu ; retour avant 10 min : il se rouvre et le dit ; après : il attend un clic", async () => {
     const s = stage();
     await s.conv.open(); await s.sound(0.01, 600);
@@ -265,6 +273,14 @@ describe("Ce qui est dit", () => {
     for (const t of ["Mo, reprends", "Mo on reprend", "maux reprend", "reprends", "Mo, tu es là ?", "bon merci à toi. Mo, reprends"]) expect(kind(t), t).toBe("resume");
     for (const t of ["fin de la conversation", "c'est bon merci", "merci Mo, c'est tout", "au revoir Mo", "coupe le micro", "termine la conversation"]) expect(kind(t), t).toBe("end");
     for (const t of ["stop", "arrête", "chut", "tais-toi", "Mo, stop"]) expect(kind(t), t).toBe("stop");
+  });
+  it("tels que la transcription du relais les écrit (mesuré sur trois voix de synthèse)", () => {
+    for (const t of ["Nous, mets-toi en pause.", "Nu pose.", "Pose"]) expect(kind(t), t).toBe("pause");
+    for (const t of ["M. reprends.", "Nous reprends.", "Nous, on reprend."]) expect(kind(t), t).toBe("resume");
+    for (const t of ["No stop.", "Mo stop."]) expect(kind(t), t).toBe("stop");
+    for (const t of ["Au revoir, mot.", "Au revoir M.", "C'est bon, merci."]) expect(kind(t), t).toBe("end");
+    expect(isMumble("Ну.")).toBe(true);
+    for (const t of ["nous reprenons le rapport", "on reprend", "nous", "pose la carte à gauche"]) expect(kind(t), t).toBeNull();
   });
   it("ne vole pas une vraie demande", () => {
     for (const t of ["mets la campagne en pause", "mets-la en pause", "merci", "c'est bon", "coupe la deuxième", "arrête la campagne Noël", "on reprend le rapport de LPEV", "montre les pubs en pause", "fin de mois pour Naturalia", "attends les chiffres de LPEV"]) expect(kind(t), t).toBeNull();
