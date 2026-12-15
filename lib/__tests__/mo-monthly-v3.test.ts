@@ -222,7 +222,7 @@ describe("S2.4 la rédaction", () => {
   it("retire un chiffre inventé, marque une cause non prouvée, ne raconte pas ce qu'il ignore", async () => {
     const d = await build(reads(), META);
     const raw = answer([
-      { section: "meta", title: "Le coût par achat bondit de 63 %", learnings: ["Le coût par achat monte de 25 %.", "Le CPM a baissé de 41 %.", "Les ventes stagnent à cause de la page produit."], nextSteps: ["Réduire ADV+ de 30 %", "Tester un nouvel angle"], budget: ["x"] },
+      { section: "meta", title: "Le coût par achat bondit de 63 %", learnings: ["Le coût par achat monte de 25 %.", "Le CPM a baissé de 41 %.", "La campagne a donné 1 245 conversions.", "Les ventes stagnent à cause de la page produit."], nextSteps: ["Réduire ADV+ de 30 %", "Tester un nouvel angle"], budget: ["x"] },
       { section: "contexte", done: ["Nouvelle offre lancée"] }, { section: "inconnue", title: "x" },
     ]);
     const r = readWriting(raw, d)!; const out = applyWriting(d, d, r.edits);
@@ -230,7 +230,7 @@ describe("S2.4 la rédaction", () => {
     expect(meta(out).lists.learnings).toEqual(["Le coût par achat monte de 25 %.", "À confirmer : les ventes stagnent à cause de la page produit."]);
     expect(meta(out).lists.nextSteps).toEqual(["Tester un nouvel angle"]);
     expect(out.sections[0].lists.done).toEqual([]);
-    expect(r.refused).toBe(4);
+    expect(r.refused).toBe(5);
     const told = applyMonthlyEdit(d, { context: "Nouvelle offre lancée le 4" });
     expect(applyWriting(told, told, readWriting(raw, told)!.edits).sections[0].lists.done).toEqual(["Nouvelle offre lancée"]);
   });
