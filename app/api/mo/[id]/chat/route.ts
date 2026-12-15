@@ -47,7 +47,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   ]);
   if (!board) return NextResponse.json({ error: "not found" }, { status: 404 });
   if (running) return NextResponse.json({ error: "Mo répond déjà. Attends la fin de sa réponse.", jobId: running.id }, { status: 409 });
-  if (runningCount >= MAX_RUNNING_JOBS_PER_USER) {
+  // Counted while a stale job of this board may have been closing: counted again before refusing.
+  if (runningCount >= MAX_RUNNING_JOBS_PER_USER && await runningJobCount(guard.session.userId) >= MAX_RUNNING_JOBS_PER_USER) {
     return NextResponse.json({ error: `${MAX_RUNNING_JOBS_PER_USER} réponses sont déjà en cours sur ton compte. Attends qu'une se termine.` }, { status: 429 });
   }
 

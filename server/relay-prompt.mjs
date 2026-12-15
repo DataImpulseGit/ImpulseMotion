@@ -118,14 +118,16 @@ export function scopeBlock(accountScope, ga4PropertyId) {
  * request) that its prompt already says how to use HQ: the relay's block is
  * then left out. Never guessed from the text — a prompt that merely mentions
  * « HQ » would lose the block.
- * @param {{ base: string, accountScope?: unknown, ga4PropertyId?: string | null, useHq?: boolean, callerTeachesHq?: boolean, useNotion?: boolean, useN8n?: boolean }} parts
+ * @param {{ base: string, accountScope?: unknown, ga4PropertyId?: string | null, useHq?: boolean, callerTeachesHq?: boolean, useNotion?: boolean, useN8n?: boolean, agencyBlock?: string }} parts
  */
-export function buildSystemPrompt({ base, accountScope = null, ga4PropertyId = null, useHq = false, callerTeachesHq = false, useNotion = false, useN8n = false }) {
+export function buildSystemPrompt({ base, accountScope = null, ga4PropertyId = null, useHq = false, callerTeachesHq = false, useNotion = false, useN8n = false, agencyBlock = "" }) {
   const { head, tail } = splitAtBoundary(base);
   const fixed = [head];
   if (useHq && callerTeachesHq !== true) fixed.push(HQ_BLOCK);
   if (useNotion) fixed.push(NOTION_BLOCK);
   if (useN8n) fixed.push(N8N_BLOCK);
+  // The same for every consultant (Mo's index of the agency's skills): above the boundary, so it is cached once for all.
+  if (agencyBlock) fixed.push(agencyBlock);
   fixed.push(DATE_RULE);
   const dynamic = [tail, scopeBlock(accountScope, ga4PropertyId)].filter(Boolean);
   const text = fixed.filter(Boolean).join("\n\n");

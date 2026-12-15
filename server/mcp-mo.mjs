@@ -9,7 +9,8 @@
  *   MO_TOKEN      — RELAY_SHARED_SECRET
  *   MO_USER       — the consultant's user id (from the app's request, never from the model)
  *   MO_BOARD      — the Mo board of the conversation
- * Refuses to start when one is missing.
+ *   MO_HQ_URL     — the relay's own /api/hq/mo (reading the agency's memory, server/hq-mo.mjs)
+ * Refuses to start when one is missing (without MO_HQ_URL, the hq_* tools are not offered).
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -20,6 +21,7 @@ const URL_ = process.env.MO_TOOLS_URL || "";
 const TOKEN = process.env.MO_TOKEN || "";
 const USER = process.env.MO_USER || "";
 const BOARD = process.env.MO_BOARD || "";
+const HQ_URL = process.env.MO_HQ_URL || "";
 if (!/^https?:\/\//.test(URL_) || TOKEN.length < 16 || !USER || !BOARD) {
   console.error("[mcp-mo] MO_TOOLS_URL / MO_TOKEN / MO_USER / MO_BOARD manquants — refus de démarrer");
   process.exit(1);
@@ -40,6 +42,23 @@ async function call(tool, args, timeoutMs) {
     return { content: [{ type: "text", text: `ERREUR ${tool} : ${error}` }], isError: true };
   }
   return { content: [{ type: "text", text: JSON.stringify(json.result) }] };
+}
+
+/** HQ is read on this very machine (no detour by the application); plain text, not JSON: fewer tokens, quicker to read. */
+async function hq(op, input, timeoutMs) {
+  try {
+    const res = await fetch(HQ_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ op, userId: USER, boardId: BOARD, input }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) return { content: [{ type: "text", text: `ERREUR HQ : ${json?.error || `HTTP ${res.status}`}` }], isError: true };
+    return { content: [{ type: "text", text: String(json.result) }] };
+  } catch (e) {
+    return { content: [{ type: "text", text: `ERREUR HQ : ${e?.name === "TimeoutError" ? "pas de réponse à temps" : "relay injoignable"}` }], isError: true };
+  }
 }
 
 const server = new McpServer({ name: "mo", version: "1.0.0" });
@@ -225,6 +244,36 @@ server.registerTool("factory_publish", {
     confirm: z.boolean().optional(), actionId: z.string().max(40).optional(),
   },
 }, async (args) => call("factory_publish", args, 280_000));
+
+if (/^http:\/\/127\.0\.0\.1:\d+\//.test(HQ_URL)) {
+  server.registerTool("hq_skill", {
+    title: "HQ : lire un skill de l'agence",
+    description: "Rend un skill de l'agence EN ENTIER, avec ses fichiers de référence (les scripts sont nommés, lis-les avec file). Applique ensuite sa méthode à la demande. Ce qui est tronqué est annoncé avec l'appel qui donne la suite. Nom vague : les skills possibles te sont proposés.",
+    inputSchema: { name: z.string().min(1).max(120).describe("Nom du skill, pris dans la liste de ta consigne."), file: z.string().max(200).optional().describe("Un seul de ses fichiers."), from: z.number().int().min(0).optional().describe("Reprendre à ce caractère.") },
+  }, async (args) => hq("skill", args, 60_000));
+
+  server.registerTool("hq_search", {
+    title: "HQ : chercher dans la mémoire de l'agence",
+    description: "Cherche dans toute la mémoire de l'agence (projets clients, fichiers, connaissances, règles, skills) : contexte d'un client, objectif, décision, méthode. Rend les skills qui correspondent et les documents avec leur id, à ouvrir avec hq_read.",
+    inputSchema: { query: z.string().min(2).max(300) },
+  }, async (args) => hq("search", args, 45_000));
+
+  server.registerTool("hq_read", {
+    title: "HQ : lire",
+    description: "Une lecture dans HQ. Les plus utiles : fetch {id} (un résultat de hq_search) ; hq_project_get {project} et hq_project_status {project} (un client : « naturalia ») ; hq_projects_list {} ; hq_files_list {prefix} (« projects/naturalia ») ; hq_files_read {path} ; hq_files_stat {path} (etag) ; hq_knowledge_find / hq_knowledge_list / hq_knowledge_get ; hq_policies_list {} et hq_policy_get ; hq_skill_improvements_list ; hq_library_search ; hq_work_mesh_list. Un argument faux : la réponse dit ce qui est attendu. Pas de « company » à donner.",
+    inputSchema: { tool: z.string().min(2).max(60), args: z.record(z.string(), z.unknown()).optional(), from: z.number().int().min(0).optional().describe("Reprendre à ce caractère quand la réponse était tronquée.") },
+  }, async (args) => hq("read", args, 45_000));
+
+  server.registerTool("hq_write", {
+    title: "HQ : écrire, en deux temps",
+    description: "Écrit dans HQ, seulement si la personne l'a demandé. 1) tool + args (le texte complet) : RIEN n'est écrit, le texte est posé en carte « À enregistrer dans HQ » avec un bouton Confirmer ; dis qu'il est prêt. 2) au message suivant, si elle est d'accord : confirm=true + card. Le serveur relit lui-même ce qu'elle a dit : un « oui » entendu au micro ne suffit pas, et un texte modifié se représente. tool : hq_project_journal_append {project, slug, content} (journal d'un client), hq_knowledge_capture, hq_skill_create, hq_skill_update (avec expectedContentHash lu par hq_skill), hq_skill_improvement_post, hq_files_create {path, content}, hq_files_update {path, content, expectedEtag}. Un argument faux : la réponse dit ce qui est attendu.",
+    inputSchema: {
+      tool: z.enum(["hq_project_journal_append", "hq_knowledge_capture", "hq_skill_create", "hq_skill_update", "hq_skill_improvement_post", "hq_files_create", "hq_files_update"]).optional(),
+      args: z.record(z.string(), z.unknown()).optional(), client: client.optional().describe("Le client concerné, s'il y en a un."),
+      confirm: z.boolean().optional(), card: z.string().max(24).optional().describe("Avec confirm : l'id de la carte préparée."),
+    },
+  }, async (args) => call("hq_write", args, 90_000));
+}
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
