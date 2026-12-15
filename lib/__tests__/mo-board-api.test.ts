@@ -113,6 +113,14 @@ describe("F2.7 — annuler", () => {
     let n = 0; while (b.api.undo()) n++;
     expect(n).toBe(UNDO_MAX);
   });
+  it("une carte déjà rendue par son propre « Annuler » ne compte plus : c'est l'étape d'avant", () => {
+    const b = fakeBoard([card("a", 0, 0), card("z", 0, 600)]);
+    b.api.resize(["a"], "x", { factor: 2 });
+    b.api.close(["z"]);
+    b.host.restore(["z"]);
+    expect(b.api.undo()).toBe("done");
+    expect(b.card("a").w).toBe(400);
+  });
   it("une vue reprise à la souris n'est pas ramenée par l'annulation d'une carte", () => {
     const b = fakeBoard([card("a", 900, 0)]);
     b.api.resize(["a"], "x", { factor: 2 });

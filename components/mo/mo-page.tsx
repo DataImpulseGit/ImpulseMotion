@@ -18,16 +18,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Briefcase, ChevronDown, ChevronUp, Columns3, FileOutput, Frame as FrameIcon, LayoutGrid, Maximize2, PanelLeft, PanelRight, Rows3, Search, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowLeft, Briefcase, ChevronDown, ChevronUp, Columns3, Expand, FileOutput, Frame as FrameIcon, LayoutGrid, Maximize2, Minimize, Rows3, Scan, Search, Volume2, VolumeX, X } from "lucide-react";
 import { Board, type BoardHandle } from "@/components/mo/board";
 import { MoCardView, MoGhostCard, MoUploadCard, type CardBusy, type Ghost, type PublishEdits, type Upload, type WholeCardAction } from "@/components/mo/card";
 import { MoFrameView, MoGhostFrame } from "@/components/mo/frame";
+import { EdgeHandle } from "@/components/mo/edge-handle";
+import { useBoardSpace } from "@/components/mo/use-board-space";
 import { PagesRail } from "@/components/mo/pages-rail";
 import { JournalRail } from "@/components/mo/journal-rail";
 import { MoPalette, type PaletteMode } from "@/components/mo/mo-palette";
 import type { ClientRow } from "@/components/client-palette";
-import { frameChildren, frameForMovedCard, frames as framesOf, isFrame, layoutWithFrames, moveFrameChildren, type MoFrame } from "@/lib/mo/frames";
+import { frameChildren, frames as framesOf, isFrame, layoutWithFrames, type MoFrame } from "@/lib/mo/frames";
 import { pageTitle, type MoPages } from "@/lib/mo/pages";
+import { patched } from "@/lib/mo/board-api";
 import { localDay, type JournalEntry } from "@/lib/mo/journal";
 import type { CreativeAction } from "@/components/mo/card-actions";
 import { Composer, type ComposerAsk, type ComposerHandle } from "@/components/mo/composer";
@@ -42,14 +45,13 @@ import { judgeTurnEnd } from "@/lib/mo/turn-end";
 import { dropPhrase, enqueuePhrase, isCorrection, isMumble, leftBehind, parseVoiceOrder, pickChip, QUEUE_MAX, type QueuedPhrase } from "@/lib/mo/conversation";
 import type { MoVia } from "@/lib/mo/consent";
 import { nextEscape } from "@/lib/mo/escape";
+import { boardKey, isTypingIn } from "@/lib/mo/shortcuts";
 import { CARD_SIZES, COL_GAP, type MoBoardData, type MoCard, type MoCardPatch, type MoCardSpec } from "@/lib/mo/model";
 import { applySheetEdit, type SheetEdit } from "@/lib/mo/sheet";
 import { applyMonthlyEdit } from "@/lib/mo/monthly";
 import type { MonthlyOp } from "@/components/mo/monthly-card";
 import { MAX_UPLOAD_BYTES, cardClientOf, fileKindOf, isSheetCard, type SheetCard } from "@/lib/mo/act";
-import { GRID, SNAP_SCREEN_PX, arrangeCards, linkAnchors, linkPath, rectOf, resizeRect, snapMove, topZ, type ArrangeLayout, type Guide, type HandleDir, type Rect } from "@/lib/mo/geometry";
-
-const sameGuides = (a: Guide[], b: Guide[]) => a.length === b.length && a.every((g, i) => g.axis === b[i].axis && g.pos === b[i].pos && g.from === b[i].from && g.to === b[i].to);
+import { linkAnchors, linkPath, rectOf, topZ, type ArrangeLayout, type Rect } from "@/lib/mo/geometry";
 import { myChrome } from "@/lib/mo/my-chrome";
 import { PERIOD_OPTIONS, completeQuickAsk, ghostTitle, orderClientCandidates, parseFactoryIntent, parseFollowUpIntent, parseFollowUpQuick, parseNavIntent, parseQuickIntent, targetIndexes, withClientAliases, type IntentClient, type QuickAsk, type QuickFollowUp, type QuickResult } from "@/lib/mo/intents";
 import { cardRemovedTooSoon, misunderstoodBy } from "@/lib/mo/measure";
@@ -65,6 +67,9 @@ interface LastTurn { id: string | null; text: string; at: number; cardIds: strin
 interface QuickResponse { say: string; cardIds: string[]; cards?: MoCard[]; messages?: MoBoardData["messages"]; turnId?: string | null; needs?: "client" | "brands" | "card"; question?: string; options?: string[]; error?: string; failed?: boolean }
 /** How a sentence reached Mo: a chip is a click; `waitedMs` = it waited for the end of the turn before. */
 interface SendOptions { fromChip?: boolean; via?: MoVia; waitedMs?: number; /** Saying it already made Mo quiet: a « stop » has then done its work. */ silencedMo?: boolean }
+const WHICH_TO_CLOSE = "Laquelle je ferme ?";
+/** Cards taken off the board, until « Annuler » is over. */
+interface Removed { cards: MoCard[]; freed: Array<{ id: string; frame: string }>; timer: number }
 /** An action of the board running (POST /api/mo/[id]/act): which card, which button, since when. */
 interface Acting { cardId: string | null; key: CardBusy; action: string; startedAt: number }
 interface ActResponse { say?: string; cardIds?: string[]; card?: MoCard; open?: string; needs?: { adset: Array<{ adsetId: string; adset: string; campaign: string; spend_30d: number; status: string | null }> }; turnId?: string; error?: string }
@@ -73,10 +78,6 @@ const readDataUrl = (f: File) => new Promise<string>((res, rej) => { const r = n
 
 /** The « Mo » wordmark plays on the first visit only. */
 const INTRO_KEY = "mo:intro-seen";
-/** The rails stay as the person left them. */
-const RAIL_LEFT_KEY = "mo:rail-left";
-const RAIL_RIGHT_KEY = "mo:rail-right";
-const railPref = (key: string, fallback: boolean) => { try { const v = localStorage.getItem(key); return v === null ? fallback : v === "1"; } catch { return fallback; } };
 const rectOfCard = (c: MoCard) => ({ x: c.x, y: c.y, w: c.w, h: c.h ?? CARD_SIZES[c.type].h });
 /** Chips offered when Mo asks for the client (the rest behind « autre… »). */
 const MAX_CHIPS = 6;
@@ -92,6 +93,7 @@ export function MoPage() {
   const params = useSearchParams();
   const wanted = params.get("b");
   const boardRef = useRef<BoardHandle>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const kRef = useRef(1);
   /** The page the camera belongs to (set once the page's view is placed): only then is it remembered for that page. */
   const viewOwner = useRef<string | null>(null);
@@ -105,8 +107,6 @@ export function MoPage() {
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [lastSaid, setLastSaid] = useState<{ you: string; mo: string | null } | null>(null);
   const [intro, setIntro] = useState(false);
-  const [railLeft, setRailLeft] = useState(true);
-  const [railRight, setRailRight] = useState(true);
   const [palette, setPalette] = useState<{ open: boolean; mode: PaletteMode }>({ open: false, mode: "all" });
   /** The menu of a frame (right-click / ⋯): screen point and frame id. */
   const [menu, setMenu] = useState<{ frameId: string; x: number; y: number } | null>(null);
@@ -147,6 +147,10 @@ export function MoPage() {
   const follower = useRef<AbortController | null>(null);
   const pending = useRef<Map<string, MoCardPatch>>(new Map());
   const flushTimer = useRef<number | null>(null);
+  /** Cards just taken off, for 5 s (and what they held: the cards of a frame). Read at once through the ref. */
+  const [undo, setUndoState] = useState<Removed | null>(null);
+  const undoRef = useRef<Removed | null>(null);
+  const setUndo = useCallback((u: Removed | null) => { undoRef.current = u; setUndoState(u); }, []);
   /** The last turn, for the measures (reformulation within 60 s, 👎, card removed within 30 s). */
   const lastTurn = useRef<LastTurn | null>(null);
   /** Fire-and-forget writes of the measures (never block a turn). */
@@ -164,15 +168,22 @@ export function MoPage() {
   useEffect(() => { lastSaidRef.current = lastSaid; }, [lastSaid]);
 
   // ── Loading ───────────────────────────────────────────────────────────
+  /** What the server sends while a move or a removal is still on its way: what the person did stays. */
+  const withMine = useCallback(<B extends { cards: MoCard[] }>(b: B): B => {
+    const off = new Set(undoRef.current?.cards.map((c) => c.id) ?? []);
+    if (!off.size && !pending.current.size) return b;
+    return { ...b, cards: b.cards.filter((c) => !off.has(c.id) && !pending.current.get(c.id)?.removed).map((c) => { const p = pending.current.get(c.id); return p ? patched(c, p) : c; }) };
+  }, []);
   const loadBoard = useCallback(async (id: string) => {
     const r = await fetch(`/api/mo/${id}`, { cache: "no-store" });
     if (!r.ok) throw new Error(r.status === 404 ? "Session introuvable" : `Erreur ${r.status}`);
     const j = (await r.json()) as { board: MoBoardData; jobId: string | null };
+    j.board = withMine(j.board);
     setBoard(j.board);
     knownIds.current = new Set(j.board.cards.map((c) => c.id));
     warmMoBoard(j.board.id);
     return j;
-  }, []);
+  }, [withMine]);
 
   /** The pages of the workspace (rail): home, client pages, free pages. */
   const loadPages = useCallback(async (): Promise<MoPages | null> => {
@@ -192,6 +203,7 @@ export function MoPage() {
   const openPage = useCallback(async (id: string, focusIds?: string[]) => {
     setFresh(new Set()); setSelected(new Set()); setGhost(null); setMenu(null);
     viewOwner.current = null;
+    leavePage.current();
     const home = pagesRef.current?.home.id;
     router.replace(id === home ? "/mo" : `/mo?b=${id}`);
     const from = boardStateRef.current?.id;
@@ -210,13 +222,16 @@ export function MoPage() {
       if (wanted.length) { setSelected(new Set(wanted.map((c) => c.id))); boardRef.current?.fit(wanted.map(rectOfCard), 90, { kMin: 0.5, kMax: 1 }); return; }
       // The camera of last time on this page, else every card in view.
       const saved = home && j.board.cards.length ? readView(home, id) : null;
-      if (saved) { boardRef.current?.setView(saved); return; }
+      if (saved) { boardRef.current?.setView(fromHomeRef.current(saved)); return; }
       const rects = j.board.cards.map(rectOfCard);
       if (rects.length) boardRef.current?.fit(rects, 90);
     }, 60);
     return j.board;
   }, [loadBoard, router, speech, setQueued]);
   const followRef = useRef<((jobId: string, boardId: string) => void) | null>(null);
+  /** What was moved or closed on the page left is saved there, and can no longer be undone here (set below). */
+  const leavePage = useRef<() => void>(() => undefined);
+  const fromHomeRef = useRef((v: { x: number; y: number; k: number }) => v);
 
   /** A new page: free, or the client's (created when missing). Opens it. */
   const createPage = useCallback(async (body: { kind: "free"; title?: string } | { kind: "client"; clientId: string }) => {
@@ -287,7 +302,7 @@ export function MoPage() {
         const added = j.board.cards.filter((c) => !knownIds.current.has(c.id));
         if (!added.length) return;
         for (const c of added) knownIds.current.add(c.id);
-        setBoard(j.board);
+        setBoard(withMine(j.board));
         setGhost(null);
         firstCardLanded();
         setFresh((f) => new Set([...f, ...added.map((c) => c.id)]));
@@ -319,13 +334,12 @@ export function MoPage() {
       await finishTurn(boardId, outcome);
       setRun((r) => (r?.jobId === jobId ? null : r));
     }).catch((e) => { window.clearInterval(live); follower.current = null; setRun(null); const msg = e instanceof Error ? e.message : "Suivi interrompu"; setError(msg); tell(msg, { failed: true }); setGhost((g) => (g && g.state === "pending" ? { ...g, state: "error", message: msg } : g)); });
-  }, [finishTurn, firstCardLanded, setRun, speech, tell]);
+  }, [finishTurn, firstCardLanded, setRun, speech, tell, withMine]);
   useEffect(() => { followRef.current = follow; }, [follow]);
 
   // First load: the wanted page (deep link), else the page opened last (still there, not archived), else « Aujourd'hui » (always there).
   useEffect(() => {
     let cancelled = false;
-    queueMicrotask(() => { setRailLeft(railPref(RAIL_LEFT_KEY, true)); setRailRight(railPref(RAIL_RIGHT_KEY, true)); });
     (async () => {
       try {
         const p = await loadPages();
@@ -350,10 +364,6 @@ export function MoPage() {
     const t = window.setInterval(load, 60_000);
     return () => { cancelled = true; window.clearInterval(t); };
   }, [journal.day, journalTick]);
-  const toggleRail = useCallback((side: "left" | "right") => {
-    if (side === "left") setRailLeft((v) => { try { localStorage.setItem(RAIL_LEFT_KEY, v ? "0" : "1"); } catch { /* fine */ } return !v; });
-    else setRailRight((v) => { try { localStorage.setItem(RAIL_RIGHT_KEY, v ? "0" : "1"); } catch { /* fine */ } return !v; });
-  }, []);
 
   // The wordmark plays once; afterwards the board is usable the moment it loads.
   useEffect(() => {
@@ -402,6 +412,8 @@ export function MoPage() {
   const orderRef = useRef<(text: string, silencedMo: boolean) => string | null>((text) => text);
   /** How the last sentence arrived: « Réessayer » sends it again as it was said, never as something stronger (lib/mo/consent.ts). */
   const lastVia = useRef<MoVia>("text");
+  /** Orders for the board itself (« élargis », « range », « ferme-la »…): set below. True when the sentence was one. */
+  const boardOrderRef = useRef<(text: string) => boolean>(() => false);
   const clearNotice = useRef<() => void>(() => undefined);
   /** The chips on screen: « Naturalia » or « la deuxième » said out loud picks one. */
   const chipsRef = useRef<ComposerAsk | null>(null);
@@ -413,7 +425,7 @@ export function MoPage() {
     else void stopJob(r.jobId).catch(() => undefined);
     return true;
   }, []);
-  /** The only way in, typed or spoken: orders to Mo, then the chips on screen, then the request itself — which waits when Mo is busy. */
+  /** The only way in, typed or spoken: orders to Mo, orders for the board (both also while Mo works), then the chips on screen, then the request itself — which waits when Mo is busy. */
   const send = useCallback(async (text: string, opts: SendOptions = {}) => {
     let t = text.trim();
     if (!t || !board) return;
@@ -425,6 +437,7 @@ export function MoPage() {
       // « Je prends la main », « arrête mon Chrome » : about the shared tab (lib/mo/my-chrome.ts), even while Mo works in it.
       const tabOrder = myChrome.order(t, via === "conversation");
       if (tabOrder) { setLastSaid({ you: t, mo: tabOrder }); return; }
+      if (boardOrderRef.current(t)) return;
       const chips = chipsRef.current?.chips.filter((c) => !c.muted) ?? [];
       const picked = runRef.current || actingRef.current ? null : pickChip(t, chips.map((c) => c.label));
       if (picked !== null) { chips[picked].onPick(); return; }
@@ -546,7 +559,7 @@ export function MoPage() {
           let cards: MoCard[];
           if (j.cards && j.messages) {
             // The answer carries the board: the cards show at once, no second round trip.
-            const next = { cards: j.cards, messages: j.messages };
+            const next = withMine({ cards: j.cards, messages: j.messages });
             setBoard((b) => (b ? { ...b, ...next } : b));
             cards = next.cards;
           } else {
@@ -602,7 +615,7 @@ export function MoPage() {
       setGhost((g) => (g && g.state === "pending" ? { ...g, state: "error", message: msg } : g));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- act, targetCreativesCard and targetKpiCard are defined below (stable callbacks)
-  }, [board, follow, listBoards, loadBoard, router, placeGhost, patchTurn, createTurn, setRun, setQueued, stopTurn, speech, tell]);
+  }, [board, follow, listBoards, loadBoard, router, placeGhost, patchTurn, createTurn, setRun, setQueued, stopTurn, speech, tell, withMine]);
   useEffect(() => { sendRef.current = send; }, [send]);
   // The turn is over: the next sentence leaves (not over a question on screen, which is answered first).
   useEffect(() => {
@@ -670,12 +683,14 @@ export function MoPage() {
     const id = viewOwner.current, home = pagesRef.current?.home.id;
     if (!id || !home || id !== boardIdRef.current) return;
     if (viewSaveTimer.current) window.clearTimeout(viewSaveTimer.current);
-    viewSaveTimer.current = window.setTimeout(() => { viewSaveTimer.current = null; saveView(home, id, v); }, 400);
+    const kept = toHomeRef.current(v);
+    viewSaveTimer.current = window.setTimeout(() => { viewSaveTimer.current = null; saveView(home, id, kept); }, 400);
   }, []);
+  const toHomeRef = useRef((v: { x: number; y: number; k: number }) => v);
 
   // SPACE held = talk (outside text fields), also while Mo works: the sentence then waits its turn.
   useEffect(() => {
-    const isTyping = () => { const el = document.activeElement as HTMLElement | null; return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable); };
+    const isTyping = () => isTypingIn(document.activeElement as HTMLElement | null);
     const down = (e: KeyboardEvent) => { if (e.code === "Space" && !isTyping()) { e.preventDefault(); if (!e.repeat) talkDown(); } };
     const up = (e: KeyboardEvent) => { if (e.code === "Space" && !isTyping()) { e.preventDefault(); talkUp(); } };
     window.addEventListener("keydown", down);
@@ -684,20 +699,11 @@ export function MoPage() {
   }, [talkDown, talkUp]);
 
   // ── Cards geometry ────────────────────────────────────────────────────
-  // Snapped drag / resize with alignment guides, z-order, selection, keyboard,
-  // « Ranger »; geometry in lib/mo/geometry.ts, persisted by PATCH (debounced).
+  // Moving, resizing, the view, the menus, the orders and « Annuler » live in
+  // components/mo/use-board-space.ts (one API for the mouse, the keys, the
+  // voice and the hands); here: the saves (PATCH, debounced) and the z-order.
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [guides, setGuides] = useState<Guide[]>([]);
   const [hoverLink, setHoverLink] = useState<string | null>(null);
-  const [undo, setUndo] = useState<{ cards: MoCard[]; timer: number } | null>(null);
-  /** Live position of the card being dragged / resized (world), before the state commit. */
-  const live = useRef<{ id: string; x: number; y: number; w: number; h: number } | null>(null);
-  const resizeStart = useRef<Rect | null>(null);
-  /** Unsnapped position of the dragged card: the pointer's truth, so the card does not stick to a guide. */
-  const rawPos = useRef({ x: 0, y: 0 });
-  /** A frame being dragged: where it and its cards started (the cards follow by the same delta). */
-  const frameDrag = useRef<{ id: string; x: number; y: number; kids: MoCard[] } | null>(null);
-  const commitRaf = useRef<number>(0);
   const getK = useCallback(() => kRef.current, []);
 
   const flush = useCallback(() => {
@@ -712,82 +718,6 @@ export function MoPage() {
     if (flushTimer.current) window.clearTimeout(flushTimer.current);
     flushTimer.current = window.setTimeout(flush, 500);
   }, [flush]);
-
-  /** Applies the live rect of the dragged card to the state, at most once a frame. */
-  const commitLive = useCallback(() => {
-    if (commitRaf.current) return;
-    commitRaf.current = requestAnimationFrame(() => {
-      commitRaf.current = 0;
-      const l = live.current; if (!l) return;
-      const fd = frameDrag.current;
-      const kids = fd && fd.id === l.id ? moveFrameChildren(fd.kids, fd.id, l.x - fd.x, l.y - fd.y) : null;
-      setBoard((b) => (b ? { ...b, cards: b.cards.map((c): MoCard => (c.id === l.id ? { ...c, x: l.x, y: l.y, w: l.w, h: l.h } as MoCard : kids?.has(c.id) ? { ...c, ...kids.get(c.id)! } as MoCard : c)) } : b));
-    });
-  }, []);
-
-  const onMove = useCallback((id: string, dx: number, dy: number, alt: boolean) => {
-    const b = boardStateRef.current;
-    const c = b?.cards.find((x) => x.id === id);
-    if (!b || !c) return { x: 0, y: 0 };
-    const cur = live.current?.id === id ? live.current : { id, x: c.x, y: c.y, w: c.w, h: c.h ?? CARD_SIZES[c.type].h };
-    if (live.current?.id !== id) frameDrag.current = isFrame(c) ? { id, x: c.x, y: c.y, kids: frameChildren(b.cards, id) } : null;
-    // Raw target from the accumulated deltas (kept apart from the snapped one so the card does not "stick").
-    const raw = { x: (live.current?.id === id ? rawPos.current.x : c.x) + dx, y: (live.current?.id === id ? rawPos.current.y : c.y) + dy };
-    rawPos.current = raw;
-    // A frame snaps to the other frames and the free cards, not to its own cards; a card does not snap to the frame it moves in.
-    const kidIds = new Set(frameDrag.current?.kids.map((k) => k.id) ?? []);
-    const others = b.cards.filter((x) => x.id !== id && !kidIds.has(x.id) && !(c.frame && x.id === c.frame)).map(rectOf);
-    const snapped = snapMove({ x: raw.x, y: raw.y, w: cur.w, h: cur.h }, others, SNAP_SCREEN_PX / (kRef.current || 1), alt ? null : GRID);
-    live.current = { ...cur, x: snapped.x, y: snapped.y };
-    setGuides((g) => (sameGuides(g, snapped.guides) ? g : snapped.guides));
-    commitLive();
-    return { x: snapped.x, y: snapped.y };
-  }, [commitLive]);
-  const onMoveEnd = useCallback((id: string, moved: boolean) => {
-    const l = live.current;
-    const fd = frameDrag.current;
-    live.current = null; frameDrag.current = null;
-    setGuides([]);
-    if (!moved || !l || l.id !== id) return;
-    cancelAnimationFrame(commitRaf.current); commitRaf.current = 0;
-    const b = boardStateRef.current;
-    if (fd && fd.id === id) {
-      // The frame moved: its cards by the same delta.
-      const kids = moveFrameChildren(fd.kids, id, l.x - fd.x, l.y - fd.y);
-      setBoard((bb) => (bb ? { ...bb, cards: bb.cards.map((c): MoCard => (c.id === id ? { ...c, x: l.x, y: l.y } as MoCard : kids.has(c.id) ? { ...c, ...kids.get(c.id)! } as MoCard : c)) } : bb));
-      queue(id, { x: l.x, y: l.y });
-      for (const [kid, p] of kids) queue(kid, p);
-      return;
-    }
-    // A card dropped in a frame joins it; dragged out, it leaves it.
-    const c = b?.cards.find((x) => x.id === id);
-    const nextFrame = b && c ? frameForMovedCard(b.cards, { ...c, x: l.x, y: l.y, w: l.w, h: l.h }) : null;
-    const frameChange = c && (nextFrame ?? undefined) !== c.frame ? { frame: nextFrame } : {};
-    setBoard((bb) => (bb ? { ...bb, cards: bb.cards.map((cc): MoCard => (cc.id === id ? ({ ...cc, x: l.x, y: l.y, ...("frame" in frameChange ? (nextFrame ? { frame: nextFrame } : { frame: undefined }) : {}) } as MoCard) : cc)) } : bb));
-    queue(id, { x: l.x, y: l.y, ...frameChange });
-  }, [queue]);
-
-  const onResizeStart = useCallback((id: string) => {
-    const c = boardStateRef.current?.cards.find((x) => x.id === id);
-    if (c) { resizeStart.current = { x: c.x, y: c.y, w: c.w, h: c.h ?? CARD_SIZES[c.type].h }; live.current = { id, ...resizeStart.current }; }
-  }, []);
-  const onResize = useCallback((id: string, dir: HandleDir, dx: number, dy: number, alt: boolean) => {
-    const c = boardStateRef.current?.cards.find((x) => x.id === id);
-    const start = resizeStart.current;
-    if (!c || !start) return { x: c?.x ?? 0, y: c?.y ?? 0, w: c?.w ?? 300, h: c?.h ?? 200 };
-    const r = resizeRect(start, dir, dx, dy, c.type, alt ? null : GRID);
-    live.current = { id, ...r };
-    commitLive();
-    return r;
-  }, [commitLive]);
-  const onResizeEnd = useCallback((id: string) => {
-    const l = live.current;
-    live.current = null; resizeStart.current = null;
-    if (!l || l.id !== id) return;
-    cancelAnimationFrame(commitRaf.current); commitRaf.current = 0;
-    setBoard((b) => (b ? { ...b, cards: b.cards.map((c): MoCard => (c.id === id ? { ...c, x: l.x, y: l.y, w: l.w, h: l.h } as MoCard : c)) } : b));
-    queue(id, { x: l.x, y: l.y, w: l.w, h: l.h });
-  }, [queue]);
 
   const onFront = useCallback((id: string) => {
     const b = boardStateRef.current; if (!b) return;
@@ -808,32 +738,57 @@ export function MoPage() {
     queue(id, { minimized: !c.minimized });
     setBoard((b) => (b ? { ...b, cards: b.cards.map((x): MoCard => (x.id === id ? { ...x, minimized: !x.minimized } as MoCard : x)) } : b));
   }, [queue]);
-  /** Removes cards with a 5 s « Annuler »; the PATCH leaves when the toast expires. */
-  const removeCards = useCallback((ids: string[]) => {
+  /** The removal is final: the PATCH leaves. */
+  const endUndo = useCallback(() => { const u = undoRef.current; if (!u) return; window.clearTimeout(u.timer); u.cards.forEach((c) => queue(c.id, { removed: true })); setUndo(null); }, [queue, setUndo]);
+  /** Takes cards off with a 5 s « Annuler »; the PATCH leaves when it expires. */
+  const takeOff = useCallback((ids: string[]) => {
     // Measures (spec §6): the card Mo just produced, removed within 30 s, was not what was wanted.
     const lt = lastTurn.current;
     if (lt && ids.some((id) => cardRemovedTooSoon(lt, id, Date.now()))) patchTurn(lt.id, { misunderstood: true });
-    const b = boardStateRef.current; if (!b || !ids.length) return;
+    const b = boardStateRef.current; if (!b) return;
     const removed = b.cards.filter((c) => ids.includes(c.id));
     if (!removed.length) return;
+    endUndo();
+    // Closed by the person while Mo works: it is not something the answer shows.
+    cardsAtStart.current = cardsAtStart.current.filter((c) => !ids.includes(c.id));
     const gone = new Set(removed.filter(isFrame).map((f) => f.id));
-    setBoard((bb) => (bb ? { ...bb, cards: bb.cards.filter((c) => !ids.includes(c.id)).map((c) => (c.frame && gone.has(c.frame) ? ({ ...c, frame: undefined } as MoCard) : c)) } : bb));
+    const freed = b.cards.flatMap((c) => (c.frame && gone.has(c.frame) && !ids.includes(c.id) ? [{ id: c.id, frame: c.frame }] : []));
+    const without = (bb: MoBoardData | null) => (bb ? { ...bb, cards: bb.cards.filter((c) => !ids.includes(c.id)).map((c) => (c.frame && gone.has(c.frame) ? ({ ...c, frame: undefined } as MoCard) : c)) } : bb);
+    boardStateRef.current = without(boardStateRef.current);
+    setBoard(without);
     setSelected((s) => { const n = new Set(s); ids.forEach((i) => n.delete(i)); return n; });
-    setUndo((u) => {
-      if (u) { window.clearTimeout(u.timer); u.cards.forEach((c) => queue(c.id, { removed: true })); }
-      const timer = window.setTimeout(() => { removed.forEach((c) => queue(c.id, { removed: true })); setUndo(null); }, 5000);
-      return { cards: removed, timer };
-    });
-  }, [queue, patchTurn]);
-  const undoRemove = useCallback(() => {
-    setUndo((u) => {
-      if (!u) return null;
-      window.clearTimeout(u.timer);
-      setBoard((b) => (b ? { ...b, cards: [...b.cards, ...u.cards.filter((c) => !b.cards.some((x) => x.id === c.id))] } : b));
-      return null;
-    });
-  }, []);
-  const onClose = useCallback((id: string) => removeCards([id]), [removeCards]);
+    setUndo({ cards: removed, freed, timer: window.setTimeout(endUndo, 5000) });
+  }, [patchTurn, endUndo, setUndo]);
+  const putBack = useCallback((ids: string[]): boolean => {
+    const u = undoRef.current;
+    if (!u || !u.cards.some((c) => ids.includes(c.id))) return false;
+    window.clearTimeout(u.timer);
+    const inFrame = new Map(u.freed.map((f) => [f.id, f.frame]));
+    const back = (b: MoBoardData | null) => (b ? { ...b, cards: [...b.cards.map((c) => (inFrame.has(c.id) ? ({ ...c, frame: inFrame.get(c.id) } as MoCard) : c)), ...u.cards.filter((c) => !b.cards.some((x) => x.id === c.id))] } : b);
+    boardStateRef.current = back(boardStateRef.current);
+    setBoard(back);
+    setUndo(null);
+    return true;
+  }, [setUndo]);
+  const space = useBoardSpace({ boardRef, stageRef, boardStateRef, setBoard, save: queue, selected, setSelected, remove: takeOff, restore: putBack, clientsRef });
+  const { api, guides, onMove, onMoveEnd, onResizeStart, onResize, onResizeEnd } = space;
+  useEffect(() => { toHomeRef.current = space.toHome; fromHomeRef.current = space.fromHome; }, [space.toHome, space.fromHome]);
+  leavePage.current = () => { endUndo(); if (flushTimer.current) window.clearTimeout(flushTimer.current); flush(); api.reset(); };
+  useEffect(() => () => leavePage.current(), []);
+  boardOrderRef.current = (text) => {
+    const done = space.command(text, lastTurn.current?.at ?? null);
+    if (!done) return false;
+    setError(null);
+    // « Laquelle je ferme ? » is answered, or no longer the question. Any other question stays.
+    setChoice((c) => (c?.question === WHICH_TO_CLOSE ? null : c));
+    if (done === true) return true;
+    // Closing without knowing which card: nothing is closed, the person says.
+    if (runRef.current || actingRef.current) { space.say("Laquelle ? Clique sur la carte, puis dis « ferme-la »."); return true; }
+    setChoice({ question: WHICH_TO_CLOSE, chips: done.ask.slice(0, MAX_CHIPS).map((c) => ({ label: c.title.length > 32 ? `${c.title.slice(0, 31)}…` : c.title, onPick: () => { setChoice(null); api.close([c.id]); } })) });
+    tell(WHICH_TO_CLOSE, { question: true });
+    return true;
+  };
+  const onClose = useCallback((id: string) => api.close([id]), [api]);
   const onFocusRef = useCallback((id: string) => {
     const c = boardStateRef.current?.cards.find((x) => x.id === id);
     if (c) { boardRef.current?.focus(rectOf(c)); onFront(id); }
@@ -992,61 +947,55 @@ export function MoPage() {
     if (files.length > MAX_DROP_FILES) setError(`${MAX_DROP_FILES} fichiers à la fois au plus : les suivants n'ont pas été pris.`);
   }, [uploadOne]);
 
-  /** « Ranger » : frame by frame (each sized to its cards), then the free cards by turn — masonry, one line (`row`) or one column (`column`); every card moved and saved, then fit. */
-  const arrange = useCallback((layout: ArrangeLayout = "grid") => {
-    const b = boardStateRef.current; if (!b || !b.cards.length) return;
-    const pos = arrangeCards(b.cards, undefined, layout);
-    const cards = b.cards.map((c): MoCard => { const p = pos.get(c.id); if (!p) return c; const w = p.w ?? c.w, h = p.h ?? c.h; return p.x !== c.x || p.y !== c.y || w !== c.w || h !== c.h ? ({ ...c, x: p.x, y: p.y, w, ...(h !== undefined ? { h } : {}) } as MoCard) : c; });
-    cards.forEach((c, i) => { if (c !== b.cards[i]) queue(c.id, { x: c.x, y: c.y, ...(isFrame(c) ? { w: c.w, h: c.h } : {}) }); });
-    setBoard({ ...b, cards });
-    window.setTimeout(() => boardRef.current?.fit(cards.map(rectOf), 90), 30);
-  }, [queue]);
-  const fitAll = useCallback(() => { const b = boardStateRef.current; if (b?.cards.length) boardRef.current?.fit(b.cards.map(rectOf), 90); }, []);
+  /** « Ranger » : frame by frame (each sized to its cards), then the free cards by turn — masonry, one line (`row`) or one column (`column`). */
+  const arrange = useCallback((layout: ArrangeLayout = "grid") => api.arrange(layout), [api]);
+  const fitAll = api.fitAll;
   const fitFresh = useCallback(() => { const b = boardStateRef.current; const rects = (b?.cards ?? []).filter((c) => fresh.has(c.id)).map(rectOf); if (rects.length) boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }); else fitAll(); }, [fresh, fitAll]);
 
-  /** Escape: one press, one level (lib/mo/escape.ts). */
+  /** Escape: one press, one level (lib/mo/escape.ts). The one that just left the browser's full screen has done its work. */
   const escape = useCallback(() => {
-    switch (nextEscape({ panel: !!menu || !!choice || !!ask || conversation.intro || palette.open, speaking: voice.isSpeaking(), hands: false, bigBoard: false, mic: conversation.active || voice.listening, selection: selectedRef.current.size > 0 })) {
+    if (space.big.justLeft()) return;
+    switch (nextEscape({ panel: !!menu || !!choice || !!ask || conversation.intro || palette.open, speaking: voice.isSpeaking(), hands: false, bigBoard: space.big.big, mic: conversation.active || voice.listening, selection: selectedRef.current.size > 0 })) {
       case "panel": setMenu(null); setChoice(null); setAsk(null); conversation.dismissIntro(); setPalette((p) => (p.open ? { ...p, open: false } : p)); return;
       case "voice": voice.hush(); return;
+      case "board": api.setFullscreen(false); return;
       case "mic": if (voice.listening) voice.cancel(); else conversation.close(); return;
       case "selection": clearSelection(); return;
       default: return;
     }
-  }, [menu, choice, ask, palette.open, conversation, voice, clearSelection]);
+  }, [menu, choice, ask, palette.open, conversation, voice, clearSelection, space.big, api]);
 
-  // Keyboard: Esc one level back · C conversation · Delete/Backspace remove · arrows nudge (Shift = 20) · ⌘/Ctrl+0 fit all · F fit new cards · R ranger · H in a line · V in a column · ⌘/Ctrl +/− zoom.
+  // Keyboard (lib/mo/shortcuts.ts): Esc one level back · M menus · ⇧F full screen · C conversation · Delete/Backspace remove · arrows nudge (Shift = 20) · ⌘/Ctrl+0 fit all · F fit new cards · R ranger · H in a line · V in a column · ⌘/Ctrl +/− zoom.
   useEffect(() => {
-    const isTyping = () => { const el = document.activeElement as HTMLElement | null; return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable); };
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping()) return;
-      const meta = e.metaKey || e.ctrlKey;
-      if (e.key === "Escape") { escape(); return; }
-      if (meta && e.key === "0") { e.preventDefault(); fitAll(); return; }
-      if (meta && (e.key === "=" || e.key === "+")) { e.preventDefault(); boardRef.current?.zoomBy(1.25); return; }
-      if (meta && e.key === "-") { e.preventDefault(); boardRef.current?.zoomBy(1 / 1.25); return; }
-      if (meta) return;
-      if ((e.key === "c" || e.key === "C") && !e.repeat && !palette.open) { conversation.toggle(); return; }
-      if (e.key === "f" || e.key === "F") { fitFresh(); return; }
-      if (e.key === "r" || e.key === "R") { arrange(); return; }
-      if (e.key === "h" || e.key === "H") { arrange("row"); return; }
-      if (e.key === "v" || e.key === "V") { arrange("column"); return; }
-      if (!selected.size) return;
-      if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); removeCards([...selected]); return; }
-      const step = e.shiftKey ? 20 : 1;
-      const d = e.key === "ArrowLeft" ? [-step, 0] : e.key === "ArrowRight" ? [step, 0] : e.key === "ArrowUp" ? [0, -step] : e.key === "ArrowDown" ? [0, step] : null;
-      if (!d) return;
-      e.preventDefault();
-      setBoard((b) => (b ? { ...b, cards: b.cards.map((c): MoCard => (selected.has(c.id) ? { ...c, x: c.x + d[0], y: c.y + d[1] } as MoCard : c)) } : b));
-      for (const id of selected) { const c = boardStateRef.current?.cards.find((x) => x.id === id); if (c) queue(id, { x: c.x + d[0], y: c.y + d[1] }); }
+      const key = boardKey({ key: e.key, shift: e.shiftKey, meta: e.metaKey || e.ctrlKey, alt: e.altKey, repeat: e.repeat, typing: isTypingIn(document.activeElement as HTMLElement | null) });
+      const nudge = (dx: number, dy: number) => { if (!selected.size) return; const step = e.shiftKey ? 20 : 1; e.preventDefault(); api.move([...selected], dx * step, dy * step); };
+      switch (key) {
+        case "escape": escape(); return;
+        case "fit_all": e.preventDefault(); fitAll(); return;
+        case "zoom_in": e.preventDefault(); api.zoomBy(1.25); return;
+        case "zoom_out": e.preventDefault(); api.zoomBy(1 / 1.25); return;
+        case "conversation": if (!palette.open) conversation.toggle(); return;
+        case "rails": if (!palette.open) space.toggleRails(); return;
+        case "fullscreen": if (!palette.open) { e.preventDefault(); api.setFullscreen(!api.isFullscreen()); } return;
+        case "fit_fresh": fitFresh(); return;
+        case "arrange": arrange(); return;
+        case "arrange_row": arrange("row"); return;
+        case "arrange_column": arrange("column"); return;
+        case "remove": if (selected.size) { e.preventDefault(); api.close([...selected]); } return;
+        case "left": nudge(-1, 0); return;
+        case "right": nudge(1, 0); return;
+        case "up": nudge(0, -1); return;
+        case "down": nudge(0, 1); return;
+        default: return;
+      }
     };
     window.addEventListener("keydown", onKey);
     // ⌘K is Mo's palette here (the app's own ⌘K listens on the window too: captured first, stopped).
     const onPalette = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); setPalette((p) => ({ open: !p.open, mode: "all" })); } };
     window.addEventListener("keydown", onPalette, true);
     return () => { window.removeEventListener("keydown", onKey); window.removeEventListener("keydown", onPalette, true); };
-  }, [selected, escape, conversation, palette.open, fitAll, fitFresh, arrange, removeCards, queue]);
-  useEffect(() => () => { cancelAnimationFrame(commitRaf.current); if (undo) window.clearTimeout(undo.timer); }, [undo]);
+  }, [selected, escape, conversation, palette.open, fitAll, fitFresh, arrange, api, space]);
 
   const frameList = useMemo(() => framesOf(board?.cards ?? []), [board]);
   const foldedFrames = useMemo(() => new Set(frameList.filter((f) => f.minimized).map((f) => f.id)), [frameList]);
@@ -1145,6 +1094,7 @@ export function MoPage() {
   const menuFrameHasPage = !!menuFrame && board?.kind === "client" && board.clientId === menuFrame.clientId;
   const currentTitle = board ? pageTitle({ kind: board.kind, title: board.title, clientName: pages?.client.find((p) => p.id === board.id)?.clientName }) : "";
   const railTop = "top-14", railBottom = "bottom-28";
+  const big = space.big.big;
 
   return (
     <div className="fixed inset-0 z-[70] bg-ui-bg text-ui-fg overflow-hidden" data-mo-ready={board ? "1" : undefined} data-mo-page-kind={board?.kind}>
@@ -1158,8 +1108,8 @@ export function MoPage() {
       </div>
 
       {/* Board — inset by the open rails, so « tout voir » and the focus on a card fit between them */}
-      <div className="absolute inset-y-0" style={{ left: railLeft ? 272 : 0, right: railRight ? 320 : 0 }}>
-      <Board ref={boardRef} className="absolute inset-0" onViewChange={(v) => { kRef.current = v.k; rememberView(v); }} onBackgroundClick={clearSelection} onDropFiles={dropFiles} onPasteFiles={dropFiles}
+      <div ref={stageRef} className="absolute inset-y-0" style={space.insets} onPointerMove={(e) => { const id = (e.target as HTMLElement).closest<HTMLElement>("[data-card]")?.dataset.cardId; if (id) api.aim(id); }}>
+      <Board ref={boardRef} className="absolute inset-0" onViewChange={(v) => { kRef.current = v.k; rememberView(v); }} onZoom={api.zoomBy} onBackgroundClick={() => { clearSelection(); if (space.overlay && (space.rails.left || space.rails.right)) space.closeOverlay(); }} onDropFiles={dropFiles} onPasteFiles={dropFiles}
         underlay={links.length ? (
           <svg className="absolute left-0 top-0 overflow-visible pointer-events-none" width={1} height={1}>
             <defs>
@@ -1178,13 +1128,17 @@ export function MoPage() {
             })}
           </svg>
         ) : null}
-        overlay={guides.length ? (
+        overlay={<>{space.lit?.rects.map((rect, i) => (
+          <div key={i} data-mo-lit className="absolute left-0 top-0 rounded-xl ring-4 ring-ui-accent pointer-events-none" style={{ transform: `translate(${rect.x}px, ${rect.y}px)`, width: rect.w, height: rect.h, zIndex: 1_000_000_001 }}>
+            {i === 0 && space.lit!.text && <span className="absolute left-0 bottom-full origin-bottom-left whitespace-nowrap rounded-full bg-ui-accent px-2.5 py-1 text-[12px] font-medium text-ui-on-accent" style={{ transform: `scale(${1 / space.lit!.k})`, marginBottom: 8 }}>{space.lit!.text}</span>}
+          </div>
+        ))}{guides.length ? (
           <svg className="absolute left-0 top-0 overflow-visible pointer-events-none" width={1} height={1}>
             {guides.map((g, i) => g.axis === "x"
               ? <line key={i} x1={g.pos} x2={g.pos} y1={g.from} y2={g.to} stroke="rgba(167,139,250,0.6)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
               : <line key={i} y1={g.pos} y2={g.pos} x1={g.from} x2={g.to} stroke="rgba(167,139,250,0.6)" strokeWidth={1} vectorEffect="non-scaling-stroke" />)}
           </svg>
-        ) : null}
+        ) : null}</>}
       >
         {frameList.map((f) => (
           <MoFrameView key={f.id} frame={f as MoFrame} count={frameCounts.get(f.id) ?? 0} selected={selected.has(f.id)} getK={getK}
@@ -1204,44 +1158,51 @@ export function MoPage() {
       </div>
 
       {/* Board toolbar: ranger · fit · shortcuts — and the undo toast after a removal */}
-      <div className="absolute bottom-5 left-5 flex items-center gap-1.5 pointer-events-auto">
+      {!big && <div className="absolute bottom-5 left-5 flex items-center gap-1.5 pointer-events-auto">
         <button type="button" onClick={() => arrange()} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Ranger les cartes (R)"><LayoutGrid className="w-3.5 h-3.5" /> Ranger</button>
         <button type="button" onClick={() => arrange("row")} className="inline-flex items-center justify-center rounded-full border border-ui-line bg-black/50 backdrop-blur w-7 h-7 text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Ranger en ligne, de gauche à droite (H)" aria-label="Ranger en ligne"><Columns3 className="w-3.5 h-3.5" /></button>
         <button type="button" onClick={() => arrange("column")} className="inline-flex items-center justify-center rounded-full border border-ui-line bg-black/50 backdrop-blur w-7 h-7 text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Ranger en colonne, de haut en bas (V)" aria-label="Ranger en colonne"><Rows3 className="w-3.5 h-3.5" /></button>
-        <span className="hidden md:inline text-[11px] text-ui-muted ml-1 cursor-help" title="⌘K clients, actions, pages · ⌘0 tout voir · F nouvelles cartes · R ranger · H en ligne · V en colonne · Suppr retirer · C conversation · G garder · X couper · P publier · glisse un fichier">Raccourcis</span>
+        <span className="hidden md:inline text-[11px] text-ui-muted ml-1 cursor-help" title="⌘K clients, actions, pages · M menus · Maj+F plein écran · ⌘0 tout voir · F nouvelles cartes · R ranger · H en ligne · V en colonne · Suppr retirer · C conversation · G garder · X couper · P publier · glisse un fichier">Raccourcis</span>
+      </div>}
+
+      {/* What an order just did, what can be undone, the browser's full screen when it asks for a click */}
+      <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2 pointer-events-none" role="status">
+        {undo && (
+          <Toast text={undo.cards.length > 1 ? `${undo.cards.length} cartes retirées` : undo.cards[0].type === "frame" ? "Cadre retiré, ses cartes restent" : "Carte retirée"} action="Annuler" onAction={() => putBack(undo.cards.map((c) => c.id))} />
+        )}
+        {space.note && <Toast text={space.note.text} action={space.note.undoable ? "Annuler" : undefined} onAction={space.undo} />}
+        {space.big.offer && <Toast text="Le tableau remplit la fenêtre" action="Tout l'écran" onAction={space.big.fill} />}
       </div>
-      {undo && (
-        <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-3 rounded-full border border-ui-line bg-ui-bg/95 backdrop-blur px-4 py-2 text-xs text-ui-fg shadow-xl pointer-events-auto">
-          {undo.cards.length > 1 ? `${undo.cards.length} cartes retirées` : "Carte retirée"}
-          <button type="button" onClick={undoRemove} className="font-medium text-ui-accent-ink hover:text-ui-fg">Annuler</button>
-        </div>
+      {big && (
+        <button type="button" data-mo-fullscreen="off" onClick={() => api.setFullscreen(false)} className="absolute top-3 right-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-ui-bg/85 backdrop-blur px-3 py-1.5 text-xs text-ui-fg hover:bg-ui-raised" title="Quitter le plein écran (Maj+F ou Échap)"><Minimize className="w-3.5 h-3.5" /> Quitter</button>
       )}
 
       {/* Top bar */}
-      <div className="absolute top-0 left-0 right-0 flex items-center justify-between px-4 py-3 pointer-events-none">
+      {!big && <div className="absolute top-0 left-0 right-0 flex items-center justify-between px-4 py-3 pointer-events-none">
         <div className="flex items-center gap-2 pointer-events-auto">
           <Link href="/cockpit" className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised"><ArrowLeft className="w-3.5 h-3.5" /> Quitter</Link>
-          <button type="button" data-rail-toggle="left" onClick={() => toggleRail("left")} className={`inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-2.5 py-1.5 text-xs hover:bg-ui-raised ${railLeft ? "text-ui-accent-ink" : "text-ui-fg2"}`} title="Pages (rail de gauche)"><PanelLeft className="w-3.5 h-3.5" /></button>
           <div data-mo-page-title className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg max-w-[320px]">
             {board?.kind === "client" ? <Briefcase className="w-3.5 h-3.5 text-ui-accent-ink shrink-0" /> : <span className="w-2 h-2 rounded-full bg-ui-accent shrink-0" />}<span className="truncate">{currentTitle || "…"}</span>
           </div>
         </div>
         <div className="flex items-center gap-2 pointer-events-auto">
           <button type="button" data-mo-palette-button onClick={() => setPalette({ open: true, mode: "all" })} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Clients, actions, pages (⌘K)"><Search className="w-3.5 h-3.5" /> <span className="hidden md:inline">Rechercher</span> <kbd className="hidden md:inline text-[10px] text-ui-muted border border-ui-line rounded px-1">⌘K</kbd></button>
-          <button type="button" onClick={fitAll} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Tout voir"><Maximize2 className="w-3.5 h-3.5" /> Tout voir</button>
+          <button type="button" onClick={fitAll} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Tout voir (⌘0)"><Scan className="w-3.5 h-3.5" /> Tout voir</button>
           <label className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur pl-2.5 pr-1.5 py-1 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title={`Voix de Mo : ${VOICE_MODES.find((m) => m.mode === speech.mode)?.hint}`}>
             {speech.mode === "muted" ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
             <select data-mo-voice-mode aria-label="Voix de Mo" value={speech.mode} onChange={(e) => { speech.setMode(e.target.value as VoiceMode); e.target.blur(); }} className="bg-transparent py-0.5 text-xs text-inherit focus:outline-none cursor-pointer">
               {VOICE_MODES.map((m) => <option key={m.mode} value={m.mode} className="bg-ui-card text-ui-fg">{m.label}</option>)}
             </select>
           </label>
-          <button type="button" data-rail-toggle="right" onClick={() => toggleRail("right")} className={`inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-2.5 py-1.5 text-xs hover:bg-ui-raised ${railRight ? "text-ui-accent-ink" : "text-ui-fg2"}`} title="Journal du jour (rail de droite)"><PanelRight className="w-3.5 h-3.5" /></button>
+          <button type="button" data-mo-fullscreen="on" onClick={() => api.setFullscreen(true)} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Le tableau sur tout l'écran, sans les menus (Maj+F)"><Expand className="w-3.5 h-3.5" /> Plein écran</button>
         </div>
-      </div>
+      </div>}
 
-      {/* Rails: pages on the left, the journal of the day on the right */}
-      {railLeft && <PagesRail pages={pages} currentId={board?.id ?? null} onOpen={openPageSafe} onNewFree={() => void createBoard().catch((e) => setError(e.message))} onNewClient={() => setPalette({ open: true, mode: "client-page" })} onRename={(id, t) => void renamePage(id, t)} onArchive={(id) => void archivePage(id)} className={`absolute left-4 ${railTop} ${railBottom} w-60 z-10 pointer-events-auto`} />}
-      {railRight && <JournalRail day={journal.day} entries={journal.entries} loading={journal.loading} onDay={(day) => setJournal((j) => ({ ...j, day }))} onOpen={onJournalOpen} className={`absolute right-4 ${railTop} ${railBottom} w-72 z-10 pointer-events-auto`} />}
+      {/* Menus: pages on the left, the journal of the day on the right, each with its handle on the edge */}
+      {space.rails.left && <div id="mo-rail-left" className={`absolute left-4 ${railTop} ${railBottom} w-60 z-10 pointer-events-auto mo-rail-in-left`}><PagesRail pages={pages} currentId={board?.id ?? null} onOpen={openPageSafe} onNewFree={() => void createBoard().catch((e) => setError(e.message))} onNewClient={() => setPalette({ open: true, mode: "client-page" })} onRename={(id, t) => void renamePage(id, t)} onArchive={(id) => void archivePage(id)} className="h-full" /></div>}
+      {space.rails.right && <div id="mo-rail-right" className={`absolute right-4 ${railTop} ${railBottom} w-72 z-10 pointer-events-auto mo-rail-in-right`}><JournalRail day={journal.day} entries={journal.entries} loading={journal.loading} onDay={(day) => setJournal((j) => ({ ...j, day }))} onOpen={onJournalOpen} className="h-full" /></div>}
+      <EdgeHandle side="left" open={space.rails.left} offset={space.rails.left ? 256 : 0} quiet={big} onToggle={() => space.toggleRail("left")} />
+      <EdgeHandle side="right" open={space.rails.right} offset={space.rails.right ? 304 : 0} quiet={big} onToggle={() => space.toggleRail("right")} />
 
       {/* Menu of a frame */}
       {menu && menuFrame && (
@@ -1252,7 +1213,7 @@ export function MoPage() {
             {!menuFrameHasPage && <button type="button" data-menu-detach onClick={() => void detachFrame(menuFrame.id)} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-ui-accent-ink hover:bg-ui-raised"><FileOutput className="w-3.5 h-3.5" /> Détacher en page</button>}
             <button type="button" onClick={() => { setMenu(null); focusFrame(menuFrame.clientId); }} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-ui-fg hover:bg-ui-raised"><Maximize2 className="w-3.5 h-3.5" /> Voir le cadre</button>
             <button type="button" onClick={() => { setMenu(null); onToggle(menuFrame.id); }} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-ui-fg hover:bg-ui-raised">{menuFrame.minimized ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />} {menuFrame.minimized ? "Déplier" : "Replier"}</button>
-            <button type="button" onClick={() => { setMenu(null); removeCards([menuFrame.id]); }} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-ui-fg2 hover:text-rose-300 hover:bg-ui-raised"><X className="w-3.5 h-3.5 shrink-0" /> <span className="whitespace-nowrap">Retirer le cadre <span className="text-ui-muted">(les cartes restent)</span></span></button>
+            <button type="button" onClick={() => { setMenu(null); api.close([menuFrame.id]); }} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-ui-fg2 hover:text-rose-300 hover:bg-ui-raised"><X className="w-3.5 h-3.5 shrink-0" /> <span className="whitespace-nowrap">Retirer le cadre <span className="text-ui-muted">(les cartes restent)</span></span></button>
           </div>
         </>
       )}
@@ -1272,7 +1233,17 @@ export function MoPage() {
       )}
 
       {/* Bottom: the composer (always there) */}
-      <Composer ref={composerRef} voice={voice} conversation={conversation} queue={queued} onDropQueued={dropQueued} onListen={speech.listen} running={running} lastSaid={lastSaid} error={error ?? conversation.state.error} ask={composerAsk ?? choice} onSend={(t) => void send(t)} onEscape={escape} onFocus={warm} onBegin={() => { warm(); silencedByTalk.current = voice.isSpeaking(); }} onThumbsDown={() => patchTurn(lastTurn.current?.id ?? null, { misunderstood: true })} className="absolute inset-x-0 bottom-0 pb-5" />
+      <Composer ref={composerRef} compact={big} voice={voice} conversation={conversation} queue={queued} onDropQueued={dropQueued} onListen={speech.listen} running={running} lastSaid={lastSaid} error={error ?? conversation.state.error} ask={composerAsk ?? choice} onSend={(t) => void send(t)} onEscape={escape} onFocus={warm} onBegin={() => { warm(); silencedByTalk.current = voice.isSpeaking(); }} onThumbsDown={() => patchTurn(lastTurn.current?.id ?? null, { misunderstood: true })} className="absolute inset-x-0 bottom-0 pb-5" />
+    </div>
+  );
+}
+
+/** One line at the top of the board, with at most one thing to do about it. */
+function Toast({ text, action, onAction }: { text: string; action?: string; onAction: () => void }) {
+  return (
+    <div data-mo-note className="inline-flex items-center gap-3 rounded-full border border-ui-line bg-ui-bg/95 backdrop-blur px-4 py-2 text-xs text-ui-fg shadow-xl pointer-events-auto">
+      {text}
+      {action && <button type="button" onClick={onAction} className="font-medium text-ui-accent-ink hover:text-ui-fg">{action}</button>}
     </div>
   );
 }

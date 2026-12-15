@@ -13,7 +13,7 @@ export function fakeBoard(start: MoCard[], size = { w: 1200, h: 900 }) {
     place: (changes) => { log.places++; cards = cards.map((c) => { const p = changes.get(c.id); return p ? patched(c, p) : c; }); },
     draw: (rects) => { for (const [id, r] of rects) drawn.set(id, r); },
     remove: (ids) => { removed = cards.filter((c) => ids.includes(c.id)); cards = cards.filter((c) => !ids.includes(c.id)); },
-    restore: () => { const ok = removed.length > 0; cards = [...cards, ...removed]; removed = []; return ok; },
+    restore: (ids) => { const back = removed.filter((c) => ids.includes(c.id)); cards = [...cards, ...back]; removed = []; return back.length > 0; },
     selection: () => selection, select: (ids) => { selection = ids; },
     view: () => view, setView: (v, how) => { log[how]++; view = v; }, size: () => size,
     rails: () => rails, setRails: (r) => { rails = r; }, big: () => big, setBig: (on) => { big = on; }, now: () => now,

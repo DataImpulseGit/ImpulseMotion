@@ -48,7 +48,7 @@ export interface MoCardViewProps {
   onMove: (id: string, dx: number, dy: number, alt: boolean) => { x: number; y: number };
   onMoveEnd: (id: string, moved: boolean) => void;
   onResizeStart: (id: string) => void;
-  /** Resize: cumulative world deltas from the handle's start → the page answers with the rect to show. */
+  /** Resize: incremental world deltas → the page answers with the rect to show. */
   onResize: (id: string, dir: HandleDir, dx: number, dy: number, alt: boolean) => Rect;
   onResizeEnd: (id: string) => void;
   onFront: (id: string) => void;
@@ -95,8 +95,7 @@ export function applyRect(el: HTMLDivElement | null, r: { x: number; y: number; 
 }
 
 export function Handle({ dir, cls, cursor, cardId, getK, onStart, onResize, onEnd }: { dir: HandleDir; cls: string; cursor: string; cardId: string; getK: () => number; onStart: () => void; onResize: (dir: HandleDir, dx: number, dy: number, alt: boolean) => void; onEnd: () => void }) {
-  const acc = useRef({ dx: 0, dy: 0 });
-  const drag = useCardDrag(getK, (dx, dy, e) => { acc.current.dx += dx; acc.current.dy += dy; onResize(dir, acc.current.dx, acc.current.dy, e.altKey); }, (moved) => { if (moved) onEnd(); }, () => { acc.current = { dx: 0, dy: 0 }; onStart(); });
+  const drag = useCardDrag(getK, (dx, dy, e) => onResize(dir, dx, dy, e.altKey), (moved) => { if (moved) onEnd(); }, onStart);
   return <div data-handle={dir} data-card-id={cardId} className={`absolute z-10 ${cls} ${cursor} touch-none`} {...drag} />;
 }
 

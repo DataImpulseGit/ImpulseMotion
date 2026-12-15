@@ -13,8 +13,9 @@
 
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, forwardRef, type ReactNode } from "react";
 import { fitView, type Rect } from "@/lib/mo/geometry";
+import { MAX_K, MIN_K, zoomedView, type View } from "@/lib/mo/board-api";
 
-export interface View { x: number; y: number; k: number }
+export type { View };
 export interface BoardHandle {
   /** Fit the given rectangles (world) in the viewport; k clamped to [kMin, kMax]. */
   fit(rects: Rect[], padding?: number, opts?: { kMin?: number; kMax?: number }): void;
@@ -23,14 +24,19 @@ export interface BoardHandle {
   getView(): View;
   /** Put the camera there at once (k clamped), e.g. the page's camera of last time. */
   setView(v: View): void;
-  zoomBy(factor: number): void;
+  /** Where the view is going (the end of the running animation), else where it is. */
+  getTarget(): View;
+  /** `live` = the DOM only, at each image of a gesture; `settle` = commit it; `glide` = go there smoothly. */
+  moveTo(v: View, how: "live" | "settle" | "glide"): void;
+  /** The board's left edge moved (a menu opened): the view follows at once, a running animation too. */
+  shiftBy(dx: number): void;
+  size(): { w: number; h: number };
   /** World coordinates of a point of the viewport (CSS px from its top-left corner). */
   toWorld(px: number, py: number): { x: number; y: number };
   /** World coordinates of the centre of the viewport. */
   center(): { x: number; y: number };
 }
 
-const MIN_K = 0.2, MAX_K = 2.2;
 const DRAG_THRESHOLD = 4;
 
 interface Props {
@@ -46,12 +52,14 @@ interface Props {
   onDropFiles?: (files: File[], world: { x: number; y: number }) => void;
   /** Files pasted (⌘V outside a text field), placed at the centre of the view. */
   onPasteFiles?: (files: File[], world: { x: number; y: number }) => void;
+  /** The − and + buttons (so « annule » knows them). */
+  onZoom: (factor: number) => void;
   className?: string;
 }
 
 const prefersReducedMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
-export const Board = forwardRef<BoardHandle, Props>(function Board({ children, underlay, overlay, onViewChange, onBackgroundClick, onDropFiles, onPasteFiles, className }, ref) {
+export const Board = forwardRef<BoardHandle, Props>(function Board({ children, underlay, overlay, onViewChange, onBackgroundClick, onDropFiles, onPasteFiles, onZoom, className }, ref) {
   const el = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 120, y: 120, k: 1 });
@@ -59,6 +67,9 @@ export const Board = forwardRef<BoardHandle, Props>(function Board({ children, u
   const dragDepth = useRef(0);
   const viewRef = useRef(view);
   const anim = useRef<number>(0);
+  /** The running animation: kept apart from its closure so `shiftBy` can move both ends. */
+  const travel = useRef<{ from: View; to: View } | null>(null);
+  const label = useRef<HTMLSpanElement>(null);
   const commitRaf = useRef<number>(0);
   /** Active pointers on the background (one = pan, two = pinch). */
   const pointers = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -68,31 +79,31 @@ export const Board = forwardRef<BoardHandle, Props>(function Board({ children, u
   const applyView = useCallback((v: View, commit: "now" | "frame" | "none") => {
     viewRef.current = v;
     if (layer.current) layer.current.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.k})`;
+    if (label.current) label.current.textContent = `${Math.round(v.k * 100)} %`;
     if (commit === "now") { cancelAnimationFrame(commitRaf.current); setView(v); }
     else if (commit === "frame" && !commitRaf.current) commitRaf.current = requestAnimationFrame(() => { commitRaf.current = 0; setView(viewRef.current); });
   }, []);
 
+  const stopTravel = useCallback(() => { cancelAnimationFrame(anim.current); travel.current = null; }, []);
+
   const setViewAnimated = useCallback((target: View) => {
-    cancelAnimationFrame(anim.current);
+    stopTravel();
     if (prefersReducedMotion()) { applyView(target, "now"); return; }
-    const from = { ...viewRef.current };
+    travel.current = { from: { ...viewRef.current }, to: target };
     const t0 = performance.now();
     const dur = 420;
     const step = (now: number) => {
+      const way = travel.current; if (!way) return;
+      const { from, to } = way;
       const p = Math.min(1, (now - t0) / dur);
       const e = 1 - Math.pow(1 - p, 3);
-      applyView({ x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e, k: from.k + (target.k - from.k) * e }, p < 1 ? "none" : "now");
-      if (p < 1) anim.current = requestAnimationFrame(step);
+      applyView({ x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, k: from.k + (to.k - from.k) * e }, p < 1 ? "none" : "now");
+      if (p >= 1) travel.current = null; else anim.current = requestAnimationFrame(step);
     };
     anim.current = requestAnimationFrame(step);
-  }, [applyView]);
+  }, [applyView, stopTravel]);
 
-  const zoomAround = useCallback((k: number, px: number, py: number, animate: boolean) => {
-    const v = viewRef.current;
-    const kk = Math.min(MAX_K, Math.max(MIN_K, k));
-    const next = { k: kk, x: px - (px - v.x) * (kk / v.k), y: py - (py - v.y) * (kk / v.k) };
-    if (animate) setViewAnimated(next); else applyView(next, "frame");
-  }, [applyView, setViewAnimated]);
+  const zoomAround = useCallback((k: number, px: number, py: number) => applyView(zoomedView(viewRef.current, k, px, py), "frame"), [applyView]);
 
   useImperativeHandle(ref, () => ({
     fit(rects, padding = 80, opts) {
@@ -106,11 +117,18 @@ export const Board = forwardRef<BoardHandle, Props>(function Board({ children, u
       if (v) setViewAnimated({ ...v, y: v.y - 20 });
     },
     getView: () => viewRef.current,
-    setView(v) { cancelAnimationFrame(anim.current); applyView({ x: v.x, y: v.y, k: Math.min(MAX_K, Math.max(MIN_K, v.k)) }, "now"); },
-    zoomBy(f) { const host = el.current; if (!host) return; zoomAround(viewRef.current.k * f, host.clientWidth / 2, host.clientHeight / 2, true); },
+    getTarget: () => travel.current?.to ?? viewRef.current,
+    moveTo(v, how) { if (how === "glide") setViewAnimated(v); else { stopTravel(); applyView(v, how === "settle" ? "now" : "none"); } },
+    shiftBy(dx) {
+      const way = travel.current;
+      if (way) travel.current = { from: { ...way.from, x: way.from.x + dx }, to: { ...way.to, x: way.to.x + dx } };
+      applyView({ ...viewRef.current, x: viewRef.current.x + dx }, "now");
+    },
+    size: () => ({ w: el.current?.clientWidth ?? 0, h: el.current?.clientHeight ?? 0 }),
+    setView(v) { stopTravel(); applyView({ x: v.x, y: v.y, k: Math.min(MAX_K, Math.max(MIN_K, v.k)) }, "now"); },
     toWorld: (px, py) => toWorld(px, py),
     center() { const host = el.current; return toWorld((host?.clientWidth ?? 0) / 2, (host?.clientHeight ?? 0) / 2); },
-  }), [applyView, setViewAnimated, zoomAround]);
+  }), [applyView, setViewAnimated, stopTravel]);
 
   function toWorld(px: number, py: number) { const v = viewRef.current; return { x: (px - v.x) / v.k, y: (py - v.y) / v.k }; }
 
@@ -153,14 +171,14 @@ export const Board = forwardRef<BoardHandle, Props>(function Board({ children, u
     const host = el.current; if (!host) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      cancelAnimationFrame(anim.current);
+      stopTravel();
       // deltaMode 1 = lines (Firefox), 2 = pages.
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? host.clientHeight : 1;
       const dx = e.deltaX * unit, dy = e.deltaY * unit;
       const v = viewRef.current;
       if (e.ctrlKey || e.metaKey) {
         const rect = host.getBoundingClientRect();
-        zoomAround(v.k * Math.exp(-dy * 0.0022), e.clientX - rect.left, e.clientY - rect.top, false);
+        zoomAround(v.k * Math.exp(-dy * 0.0022), e.clientX - rect.left, e.clientY - rect.top);
       } else if (e.shiftKey && !dx) {
         applyView({ ...v, x: v.x - dy }, "frame");
       } else {
@@ -169,12 +187,12 @@ export const Board = forwardRef<BoardHandle, Props>(function Board({ children, u
     };
     host.addEventListener("wheel", onWheel, { passive: false });
     return () => host.removeEventListener("wheel", onWheel);
-  }, [applyView, zoomAround]);
+  }, [applyView, stopTravel, zoomAround]);
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0 && e.button !== 1) return;
     if ((e.target as HTMLElement).closest("[data-card], button, a, input, select, textarea")) return;
-    cancelAnimationFrame(anim.current);
+    stopTravel();
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const v = viewRef.current;
@@ -236,10 +254,12 @@ export const Board = forwardRef<BoardHandle, Props>(function Board({ children, u
         {overlay}
       </div>
       {dragOver && <div className="absolute inset-x-0 top-14 flex justify-center pointer-events-none"><span className="rounded-full border border-ui-accent bg-ui-bg/90 px-4 py-1.5 text-xs text-ui-accent-ink">Lâche ici : visuel → Créas du client · PDF / Word → Briefs</span></div>}
-      <div className="absolute bottom-5 right-5 flex items-center gap-1 rounded-full border border-ui-line bg-black/50 backdrop-blur px-1.5 py-1 text-xs text-ui-fg2">
-        <button type="button" onClick={() => { const host = el.current; if (host) zoomAround(viewRef.current.k / 1.25, host.clientWidth / 2, host.clientHeight / 2, true); }} className="w-7 h-7 rounded-full hover:bg-ui-raised" aria-label="Zoom arrière">−</button>
-        <span className="tabular-nums w-11 text-center">{Math.round(view.k * 100)} %</span>
-        <button type="button" onClick={() => { const host = el.current; if (host) zoomAround(viewRef.current.k * 1.25, host.clientWidth / 2, host.clientHeight / 2, true); }} className="w-7 h-7 rounded-full hover:bg-ui-raised" aria-label="Zoom avant">+</button>
+      {/* Above the input bar, which would cover it on a window of ordinary width. */}
+      <div className="absolute bottom-24 min-[1640px]:bottom-5 right-5 flex items-center gap-1 rounded-full border border-ui-line bg-black/50 backdrop-blur px-1.5 py-1 text-xs text-ui-fg2">
+        <button type="button" onClick={() => onZoom(1 / 1.25)} className="w-7 h-7 rounded-full hover:bg-ui-raised" aria-label="Zoom arrière">−</button>
+        {/* One text node: a live zoom writes it without a render (applyView). */}
+        <span ref={label} className="tabular-nums w-11 text-center">{`${Math.round(view.k * 100)} %`}</span>
+        <button type="button" onClick={() => onZoom(1.25)} className="w-7 h-7 rounded-full hover:bg-ui-raised" aria-label="Zoom avant">+</button>
       </div>
     </div>
   );

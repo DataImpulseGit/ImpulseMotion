@@ -479,11 +479,18 @@
 .mo-scroll { scrollbar-width: thin; scrollbar-color: rgba(167, 139, 250, 0.35) transparent; }
 /* Cards keep their place while the board animates them into a new arrangement. */
 [data-card] { transition: box-shadow 0.15s ease; }
+/* An order (« élargis », « range ») moves cards in a short glide; a drag never has it. */
+[data-mo-glide] [data-card], [data-mo-glide] [data-frame] { transition: transform 0.22s ease-out, width 0.22s ease-out, height 0.22s ease-out; }
+@keyframes mo-slide-in { 0% { opacity: 0; transform: translateX(var(--mo-from, 0)); } 100% { opacity: 1; transform: none; } }
+.mo-rail-in-left { --mo-from: -24px; animation: mo-slide-in 0.18s ease-out; }
+.mo-rail-in-right { --mo-from: 24px; animation: mo-slide-in 0.18s ease-out; }
 @media (prefers-reduced-motion: reduce) {
   .mo-card-in { animation: none; opacity: 1; }
   .mo-intro-title, .mo-intro-sub { animation: none; opacity: 1; letter-spacing: -0.02em; filter: none; transform: none; }
   .mo-orb-think { animation: none; }
   .mo-ghost { animation: none; opacity: 0.8; }
+  [data-mo-glide] [data-card], [data-mo-glide] [data-frame] { transition: none; }
+  .mo-rail-in-left, .mo-rail-in-right { animation: none; }
 }
 .mo-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
 .mo-scroll::-webkit-scrollbar-thumb { background: rgba(167, 139, 250, 0.35); border-radius: 999px; }

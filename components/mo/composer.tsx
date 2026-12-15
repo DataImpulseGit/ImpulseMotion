@@ -12,6 +12,8 @@
  * with a red dot for as long as it is open.
  * `/` focuses the input, Escape blurs it (the page decides the rest), ⏎ sends
  * — also while Mo works: the sentence waits its turn.
+ * In full screen (`compact`) only the state, the orb and the buttons stay; the
+ * input comes back with `/` and leaves once empty.
  */
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
@@ -51,6 +53,8 @@ interface Props {
   onBegin?: () => void;
   /** 👎 on Mo's last sentence: Mo had not understood (measured). */
   onThumbsDown?: () => void;
+  /** Full screen: the input hides until it is asked for. */
+  compact?: boolean;
   className?: string;
 }
 
@@ -58,7 +62,7 @@ const HOLD_MS = 350;
 /** One state = one icon and one sentence, never the colour alone. */
 const SIGN_ICON: Record<ConversationSign, LucideIcon> = { opening: Loader2, listening: Mic, hearing: Ear, writing: PenLine, working: Loader2, speaking: Volume2, paused: Pause, cut: MicOff, noisy: VolumeX };
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ voice, conversation, queue, onDropQueued, onListen, running, lastSaid, error, ask, onSend, onEscape, onFocus, onBegin, onThumbsDown, className }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ voice, conversation, queue, onDropQueued, onListen, running, lastSaid, error, ask, onSend, onEscape, onFocus, onBegin, onThumbsDown, compact = false, className }, ref) {
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [elapsed, setElapsed] = useState(0);
@@ -69,11 +73,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ vo
   const pressedAt = useRef<number | null>(null);
   const toggled = useRef(false);
   const open = conversation.state.micOpen;
+  /** The input asked for in full screen. A sentence being written is never hidden. */
+  const [wanted, setWanted] = useState(false);
+  const field = !compact || wanted || !!text;
+  const reveal = useCallback(() => { setWanted(true); window.setTimeout(() => { const el = input.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 0); }, []);
 
   useImperativeHandle(ref, () => ({
-    focus: () => input.current?.focus(),
-    setText: (t: string) => { setText(t); window.setTimeout(() => { const el = input.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 0); },
-  }), []);
+    focus: reveal,
+    setText: (t: string) => { setText(t); reveal(); },
+  }), [reveal]);
 
   // Elapsed seconds of the running turn (shown after 3 s).
   useEffect(() => {
@@ -90,11 +98,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ vo
     const onKey = (e: KeyboardEvent) => {
       const el = document.activeElement as HTMLElement | null;
       const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-      if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); input.current?.focus(); }
+      if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); reveal(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [reveal]);
 
   const submit = useCallback(() => {
     const t = text.trim();
@@ -198,7 +206,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ vo
         )}
       </div>
       <form
-        className="pointer-events-auto flex items-center gap-2 w-[min(92vw,44rem)] rounded-full border border-ui-line bg-black/50 backdrop-blur-xl pl-1.5 pr-1.5 py-1.5 shadow-[0_10px_40px_-10px_rgba(124,58,237,0.5)] focus-within:border-ui-accent"
+        className={`pointer-events-auto flex items-center gap-2 ${field ? "w-[min(92vw,44rem)]" : ""} rounded-full border border-ui-line bg-black/50 backdrop-blur-xl pl-1.5 pr-1.5 py-1.5 shadow-[0_10px_40px_-10px_rgba(124,58,237,0.5)] focus-within:border-ui-accent`}
         onSubmit={(e) => { e.preventDefault(); submit(); }}
       >
         {running ? (
@@ -218,12 +226,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ vo
             {voice.transcribing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Mic className="w-5 h-5" />}
           </button>
         )}
-        <input
+        {field && <input
           ref={input}
           data-mo-input
           value={text}
           onChange={(e) => setText(e.target.value)}
           onFocus={onFocus}
+          onBlur={() => setWanted(false)}
           onKeyDown={(e) => {
             if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); input.current?.blur(); onEscape?.(); return; }
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
@@ -232,16 +241,17 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ vo
           className="flex-1 min-w-0 bg-transparent px-2 py-2 text-[14px] text-ui-fg placeholder:text-ui-muted focus:outline-none"
           autoComplete="off"
           spellCheck={false}
-        />
+        />}
         {conversation.supported && (
           <button type="button" data-mo-conversation onClick={conversation.toggle} aria-pressed={conversation.active} className={`h-9 shrink-0 rounded-full inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-[12px] font-medium transition-colors ${conversation.active ? "bg-ui-accent text-ui-on-accent hover:brightness-110" : conversation.used ? "bg-ui-accent-soft text-ui-accent-ink ring-1 ring-ui-accent/40 hover:bg-ui-raised" : "text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised"}`} title={conversation.active ? "Terminer la conversation (C)" : "Conversation : le micro reste ouvert, parle sans rien toucher (C)"} aria-label="Conversation">
             <AudioLines className="w-4 h-4" /><span className="hidden sm:inline">Conversation</span>
           </button>
         )}
-        <kbd className="hidden sm:inline text-[10px] text-ui-muted border border-ui-line rounded px-1 py-0.5 mr-1">/</kbd>
-        <button type="submit" disabled={!text.trim()} className="w-9 h-9 shrink-0 rounded-full bg-ui-accent hover:brightness-110 disabled:opacity-30 inline-flex items-center justify-center text-ui-on-accent" aria-label="Envoyer" title="Envoyer (⏎ ou ⌘⏎)"><SendHorizontal className="w-4 h-4" /></button>
+        {field ? <kbd className="hidden sm:inline text-[10px] text-ui-muted border border-ui-line rounded px-1 py-0.5 mr-1">/</kbd>
+          : <button type="button" onClick={reveal} className="w-9 h-9 shrink-0 rounded-full inline-flex items-center justify-center text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" aria-label="Écrire à Mo" title="Écrire à Mo (/)"><PenLine className="w-4 h-4" /></button>}
+        {field && <button type="submit" disabled={!text.trim()} className="w-9 h-9 shrink-0 rounded-full bg-ui-accent hover:brightness-110 disabled:opacity-30 inline-flex items-center justify-center text-ui-on-accent" aria-label="Envoyer" title="Envoyer (⏎ ou ⌘⏎)"><SendHorizontal className="w-4 h-4" /></button>}
       </form>
-      <div className="mt-1.5 text-[11px] text-ui-muted">{conversation.active ? "parle, un silence envoie · « Mo, mets-toi en pause » · Échap pour couper le micro" : voice.supported ? "espace ou l'orbe pour parler · C pour une conversation · / pour écrire" : "Reconnaissance vocale indisponible ici : utilise Chrome, ou écris à Mo"}</div>
+      {!compact && <div className="mt-1.5 text-[11px] text-ui-muted">{conversation.active ? "parle, un silence envoie · « Mo, mets-toi en pause » · Échap pour couper le micro" : voice.supported ? "espace ou l'orbe pour parler · C pour une conversation · / pour écrire" : "Reconnaissance vocale indisponible ici : utilise Chrome, ou écris à Mo"}</div>}
     </div>
   );
 });

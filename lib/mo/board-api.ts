@@ -237,8 +237,8 @@ export interface BoardHost {
   draw(rects: Map<string, Rect>): void;
   /** Takes cards off the board, with its few seconds of « Annuler ». */
   remove(ids: string[]): void;
-  /** Puts the last ones back; false when it is too late. */
-  restore(): boolean;
+  /** Puts these back; false when it is too late. */
+  restore(ids: string[]): boolean;
   selection(): string[];
   select(ids: string[]): void;
   /** Where the view is, or is going. */
@@ -319,7 +319,7 @@ export const UNDO_MAX = 20;
 /** Arrow keys held: one « Annuler » for the whole run. */
 const NUDGE_MS = 800;
 
-interface Step { at: number; places?: Map<string, MoCardPatch>; view?: { before: View; after: View; /** The view only followed the cards. */ side: boolean }; selection?: string[]; rails?: Rails; big?: boolean; closed?: boolean; nudge?: string }
+interface Step { at: number; places?: Map<string, MoCardPatch>; view?: { before: View; after: View; /** The view only followed the cards. */ side: boolean }; selection?: string[]; rails?: Rails; big?: boolean; closed?: string[]; nudge?: string }
 const sameView = (a: View, b: View) => Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.k - b.k) < 0.001;
 
 export function createBoardApi(host: BoardHost): BoardApi {
@@ -337,7 +337,7 @@ export function createBoardApi(host: BoardHost): BoardApi {
     into.at = at;
     if (s.places) { const was = into.places ?? new Map<string, MoCardPatch>(); for (const [id, p] of s.places) if (!was.has(id)) was.set(id, p); into.places = was; }
     if (s.view) into.view = into.view ? { before: into.view.before, after: s.view.after, side: into.view.side && s.view.side } : s.view;
-    into.selection ??= s.selection; into.rails ??= s.rails; into.big ??= s.big; into.closed ||= s.closed;
+    into.selection ??= s.selection; into.rails ??= s.rails; into.big ??= s.big; if (s.closed) into.closed = [...(into.closed ?? []), ...s.closed];
   };
   const placeOf = (c: MoCard): MoCardPatch => ({ x: c.x, y: c.y, w: c.w, ...(c.h !== undefined ? { h: c.h } : {}), minimized: !!c.minimized, frame: c.frame ?? null });
   const commit = (changes: Changes, opts: { glide?: boolean; nudge?: string; show?: string[] } = {}) => {
@@ -406,7 +406,7 @@ export function createBoardApi(host: BoardHost): BoardApi {
       const cards = host.cards().filter((c) => ids.includes(c.id));
       if (!cards.length) return;
       host.remove(cards.map((c) => c.id));
-      record({ closed: true });
+      record({ closed: cards.map((c) => c.id) });
     },
     focus(ids) { const s = host.size(); goTo(fitView(rectsOf(ids), s.w, s.h, FIT_PADDING, MIN_K, FOCUS_MAX_K)); },
 
@@ -499,7 +499,10 @@ export function createBoardApi(host: BoardHost): BoardApi {
       const s = steps.at(-1);
       if (!s) return null;
       steps = steps.slice(0, -1);
-      const back = s.closed ? host.restore() : true;
+      const here = new Set(host.cards().map((c) => c.id));
+      // Already brought back by its own « Annuler »: the step before is the one meant.
+      if (s.closed?.every((id) => here.has(id)) && !s.places) return api.undo();
+      const back = s.closed ? host.restore(s.closed) : true;
       if (s.big !== undefined) host.setBig(s.big);
       if (s.rails) host.setRails(s.rails);
       if (s.places) { const alive = new Set(host.cards().map((c) => c.id)); const places = new Map([...s.places].filter(([id]) => alive.has(id))); if (places.size) host.place(places, { glide: true }); }

@@ -320,7 +320,7 @@ function arranging(t: string): BoardCommand | null {
   const tidy = !!w.take(/\brange\b|\baligne\b|\borganise\b|\b(?:mets|remets) de l ordre\b/);
   const stack = !!w.take(/\bempile\b/);
   const row = !!w.take(HORIZ), column = !!w.take(VERT) || stack;
-  const grid = !!w.take(/\ben grille\b/);
+  w.take(/\ben grille\b/);
   if (row && column) return null;
   const all = !!w.take(/\btoutes les cartes\b|\bles cartes\b|\btout\b|\b(?:le|mon) tableau\b/);
   // « Mets en ligne » is a publication: « mets » needs « les cartes », or « côte à côte ».
