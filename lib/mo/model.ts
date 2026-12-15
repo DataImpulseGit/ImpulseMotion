@@ -10,6 +10,7 @@
 
 import { sanitizeSheetView, type MoSheetView } from "@/lib/mo/sheet";
 import { describeMonthly, type MonthlyDoc } from "@/lib/mo/monthly";
+import { parseVia, type MoVia } from "@/lib/mo/consent";
 
 export type MoCardType = "kpis" | "table" | "chart" | "creatives" | "note" | "ask" | "file" | "action" | "frame" | "browser" | "monthly";
 export type MoTone = "good" | "bad" | "neutral";
@@ -129,6 +130,8 @@ export interface MoMessage {
   /** What was said (user), Mo's raw answer (assistant, the ```mo block included) or the action's label (action). */
   content: string;
   at: string;
+  /** User: how it was said (lib/mo/consent.ts: a « oui » heard by the microphone is not an agreement). Absent = typed. */
+  via?: MoVia;
   /** Assistant: the spoken sentence and the cards the turn produced. */
   say?: string;
   cardIds?: string[];
@@ -154,11 +157,13 @@ export function parseMoEntries(json: string | null | undefined): MoMessage[] {
     const r = m as Record<string, unknown>;
     if ((r.role !== "user" && r.role !== "assistant" && r.role !== "action") || typeof r.content !== "string") continue;
     const action = r.role === "action" ? sanitizeActionMeta(r.action) : null;
+    const via = r.role === "user" ? parseVia(r.via) : undefined;
     if (r.role === "action" && !action) continue;
     out.push({
       role: r.role,
       content: r.content,
       at: typeof r.at === "string" ? r.at : new Date(0).toISOString(),
+      ...(via ? { via } : {}),
       ...(typeof r.say === "string" ? { say: r.say } : {}),
       ...(Array.isArray(r.cardIds) ? { cardIds: r.cardIds.filter((x): x is string => typeof x === "string") } : {}),
       ...(typeof r.open === "string" ? { open: r.open } : {}),

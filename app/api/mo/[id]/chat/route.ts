@@ -1,6 +1,7 @@
 /**
  * POST /api/mo/[id]/chat → one turn of Mo on this board, detached (lib/ai-jobs).
- *   body { message, model?, effort?, account?, page? } → 202 { jobId }
+ *   body { message, via?, model?, effort?, account?, page? } → 202 { jobId }
+ *   `via` = how it was said (click | text | voice | conversation): kept with the message, read by lib/mo/consent.ts.
  *   `page` = the path the person is on (sent by the orb present on every page), so
  *   "ouvre l'analyse de ce client" resolves against the page.
  *
@@ -14,6 +15,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireStaff } from "@/lib/auth-helpers";
 import type { RelayChatBody, RelayEffort, RelayMessage, RelayModel } from "@/lib/relay-chat";
 import { runningJobCount, runningJobOf, startAiJob } from "@/lib/ai-jobs";
+import { parseVia } from "@/lib/mo/consent";
 import { describeCards } from "@/lib/mo/model";
 import { appendMoUserMessage, loadBoard, parseMoCards, parseMoMessages, postMoCards } from "@/lib/mo/thread";
 import { moBeltFor, moRelayBase, moTurnContext } from "@/lib/mo/turn";
@@ -29,22 +31,25 @@ const ACCOUNT_RE = /^[a-z0-9][a-z0-9-]{1,30}$/;
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const guard = await requireStaff();
   if ("error" in guard) return guard.error;
+  const t0 = Date.now();
   const { id } = await params;
-  const board = await loadBoard(id, guard.session.userId);
-  if (!board) return NextResponse.json({ error: "not found" }, { status: 404 });
-
-  const body = (await req.json().catch(() => ({}))) as { message?: unknown; model?: unknown; effort?: unknown; account?: unknown; page?: unknown; retried?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; model?: unknown; effort?: unknown; account?: unknown; page?: unknown; retried?: unknown };
   const page = typeof body.page === "string" && /^\/[A-Za-z0-9\-_./?=&%:+,]{0,300}$/.test(body.page) ? body.page : null;
   const message = typeof body.message === "string" ? body.message.trim().slice(0, MAX_MESSAGE_CHARS) : "";
   if (!message) return NextResponse.json({ error: "message requis" }, { status: 400 });
 
-  const running = await runningJobOf(board.id, guard.session.userId);
+  // Every read of the turn at once: each one is a round trip to the database, they used to queue one behind the other.
+  const [board, running, runningCount, ctx] = await Promise.all([
+    loadBoard(id, guard.session.userId),
+    runningJobOf(id, guard.session.userId),
+    runningJobCount(guard.session.userId),
+    moTurnContext(guard.session),
+  ]);
+  if (!board) return NextResponse.json({ error: "not found" }, { status: 404 });
   if (running) return NextResponse.json({ error: "Mo répond déjà. Attends la fin de sa réponse.", jobId: running.id }, { status: 409 });
-  if (await runningJobCount(guard.session.userId) >= MAX_RUNNING_JOBS_PER_USER) {
+  if (runningCount >= MAX_RUNNING_JOBS_PER_USER) {
     return NextResponse.json({ error: `${MAX_RUNNING_JOBS_PER_USER} réponses sont déjà en cours sur ton compte. Attends qu'une se termine.` }, { status: 429 });
   }
-
-  const ctx = await moTurnContext(guard.session);
 
   const cards = parseMoCards(board.cardsJson);
   const history = parseMoMessages(board.messagesJson).slice(-MAX_HISTORY);
@@ -67,7 +72,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (belt.name === "browser" && !hasBrowserCard) await postMoCards(board.id, [{ type: "browser", title: "Navigateur", subtitle: "Piloté par Mo · vous pouvez reprendre la main" }], at);
   const relayBody: RelayChatBody = { ...moRelayBase(ctx, guard.session, board.id, belt, { ...(model ? { model } : {}), ...(effort ? { effort } : {}), account }), messages: relayMessages };
 
-  await appendMoUserMessage(board.id, message, at);
+  // The message first (a tool that asks for the person's agreement reads it there), then the turn.
+  await appendMoUserMessage(board.id, message, at, parseVia(body.via));
+  const readyMs = Date.now() - t0;
   const started = await startAiJob({
     relayBody,
     surface: "mo",
@@ -79,5 +86,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if ("error" in started) return NextResponse.json({ error: started.error }, { status: 502 });
   // Measured (spec §6): the row is opened now (path model), closed with its total time when the job ends (lib/ai-jobs.ts); the browser adds the first-card time.
   const turnId = await recordMoTurn({ userId: guard.session.userId, boardId: board.id, path: "model", jobId: started.jobId, retried: body.retried === true });
+  console.log(`[mo/chat] ceinture=${belt.name} lectures=${readyMs} ms lancé=${Date.now() - t0} ms`);
   return NextResponse.json({ jobId: started.jobId, ...(turnId ? { turnId } : {}) }, { status: 202 });
 }
