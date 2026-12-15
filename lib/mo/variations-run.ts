@@ -16,12 +16,14 @@ import type { QuotaCheck } from "@/lib/quotas";
 import type { MoCard, MoCardSpec, MoCreative } from "@/lib/mo/model";
 import { isLibraryCard, shownItems } from "@/lib/mo/library";
 import {
-  AXES, RESULTS_MAX, applyVariationsEdit, axisProblem, batchUsd, buildVariationPrompt, fmtUsd, isRunning, isVariationsCard, onAxes, promptLeak, samePrice, scrub, startAxes,
+  AXES, RESULTS_MAX, applyVariationsEdit, axisProblem, batchUsd, buildVariationPrompt, fmtUsd, isRunning, isVariationsCard, onAxes, promptLeak, samePrice, scrub, startAxes, withoutProperNames,
   type AxisKey, type VariationBrand, type VariationSource, type VariationsCard, type VariationsDoc, type VariationsEdit,
 } from "@/lib/mo/variations";
 
 /** What the server knows of a visual, for the client chosen: whose it is, what must not leave. Null = no picture to start from. */
 export type SourceFacts = Pick<VariationSource, "kind" | "names" | "phrases">;
+/** `image`, for a visual of ours only: where the record that proves it shows its picture, or the address Meta has just given for it. */
+export type KnownSource = SourceFacts & { image?: string };
 export interface BrandKit { look: VariationBrand; brief: string; /** Asset ids of the brand's own pictures (logo, products). */ pictures: string[] }
 export interface MadeVisual { assetId: string; image: string; drive: string | null; /** Measured on the file. */ width?: number; height?: number }
 
@@ -33,13 +35,13 @@ export interface VariationDeps {
   clients(): Promise<ActClient[]>;
   journal(action: { kind: "variations"; clientId?: string; cardIds: string[]; label: string }, content?: string): Promise<void>;
   /** Whose visual it is, read from the database — never from the card alone. */
-  facts(item: MoCreative, client: ActClient | null): Promise<(SourceFacts & { /** The address Meta gives for it, when it was just checked. */ image?: string }) | null>;
+  facts(item: MoCreative, client: ActClient | null): Promise<KnownSource | null>;
   /** A library picture copied to our server; null when Meta's link is dead. */
   copyPicture(url: string): Promise<string | null>;
   /** Where a copied picture is shown from. */
   pictureUrl(cardId: string): string;
-  /** The source's picture as a data URI. */
-  picture(source: VariationSource): Promise<string | null>;
+  /** The source's picture as a data URI; for a visual of ours, the record's own (`verified` = `KnownSource.image`, read at the same moment). */
+  picture(source: VariationSource, verified?: string): Promise<string | null>;
   brandPicture(assetId: string): Promise<string | null>;
   brand(client: ActClient): Promise<BrandKit>;
   /** The engine a batch would use and its list price; null when unknown. `ratios` = what it delivers as asked. */
@@ -61,6 +63,26 @@ const cardOf = (cards: MoCard[], id: string): VariationsCard => { const c = card
 const withDoc = (card: MoCard, fn: (doc: VariationsDoc) => VariationsDoc): MoCard | null => (isVariationsCard(card) ? { ...card, variations: fn(card.variations) } : null);
 const sourceItem = (s: VariationSource): MoCreative => ({ name: s.name, metrics: {}, ...(s.names[0] ? { brand: s.names[s.names.length - 1] } : {}), ...(s.phrases[0] ? { note: s.phrases[0] } : {}), ...(s.image ? { image: s.image } : {}), ...(s.adId ? { adId: s.adId } : {}), ...(s.assetId ? { assetId: s.assetId } : {}), ...(s.templateId ? { templateId: s.templateId } : {}) });
 const factsOnly = ({ kind, names, phrases }: SourceFacts): SourceFacts => ({ kind, names, phrases });
+/** What the card shows of it: for a visual of ours, the picture that will be sent; for another brand's, a copy of the one on the card. */
+async function shownPicture(known: KnownSource, written: string | undefined, deps: VariationDeps): Promise<{ image?: string; file?: string }> {
+  const image = known.kind === "competitor" ? written : known.image;
+  const file = image && /^https:\/\//.test(image) ? await deps.copyPicture(image).catch(() => null) : null;
+  return { ...(image ? { image } : {}), ...(file ? { file } : {}) };
+}
+/** The form once whose visual it is, or the brand's pictures, were read again. */
+async function readAgain(card: VariationsCard, known: KnownSource, kit: BrandKit, ratio: string, deps: VariationDeps): Promise<Partial<VariationsDoc>> {
+  const was = card.variations.source;
+  const facts = factsOnly(known);
+  const price = await unitPrice(deps, facts.kind, kit.pictures.length, ratio);
+  const source: VariationSource = { ...was, ...facts, phrases: [...new Set([...facts.phrases, ...was.phrases])].slice(0, 24) };
+  if (facts.kind !== "competitor") {
+    const shown = await shownPicture(known, undefined, deps);
+    source.file = shown.file;
+    source.image = shown.file ? deps.pictureUrl(card.id) : shown.image;
+  }
+  // What was read is cleaned of the names of THIS source for the client chosen then: read again for another.
+  return { source, brand: kit.look, unitUsd: price?.usd ?? null, ...(facts.kind !== was.kind ? { reading: undefined } : {}) };
+}
 const clientOf = (card: VariationsCard, clients: ActClient[]): ActClient | null => (card.clientId ? cardClientOf({ clientId: card.clientId, title: "" }, clients) : null);
 
 /** The unit price shown: the engine the click would use now. Null (button off) rather than a guess. */
@@ -99,11 +121,9 @@ export async function openVariations(req: OpenRequest, deps: VariationDeps): Pro
     return { say: "La carte est déjà là : rien n'est lancé.", cardIds: [twin.id], card: shown };
   }
 
-  const { image: checked, ...facts } = known;
-  const remote = /^https:\/\//.test(item.image);
-  const [kit, file] = await Promise.all([client ? deps.brand(client) : null, remote ? deps.copyPicture(checked ?? item.image).catch(() => null) : null]);
+  const [kit, shown] = await Promise.all([client ? deps.brand(client) : null, shownPicture(known, item.image, deps)]);
   const source: VariationSource = {
-    ...facts, name: item.name, ...(file ? { file } : {}), image: item.image,
+    ...factsOnly(known), name: item.name, ...shown,
     ...(item.adId ? { adId: item.adId } : {}), ...(item.assetId ? { assetId: item.assetId } : {}), ...(item.templateId ? { templateId: item.templateId } : {}), ...(item.video ? { video: true as const } : {}),
   };
   const axes = startAxes({ n: req.n, style: req.style, values: req.axes }).map((a) => {
@@ -117,7 +137,7 @@ export async function openVariations(req: OpenRequest, deps: VariationDeps): Pro
   let card = await deps.placeCard(spec, besideCard(from));
   if (!card) throw new ActError("La carte n'a pas pu être posée.", 500);
   // Meta's link dies within days: the card shows our copy, reachable through the card itself.
-  if (file) { const id = card.id; card = (await deps.updateCard(id, (c) => withDoc(c, (d) => ({ ...d, source: { ...d.source, image: deps.pictureUrl(id) } })))) ?? card; }
+  if (shown.file) { const id = card.id; card = (await deps.updateCard(id, (c) => withDoc(c, (d) => ({ ...d, source: { ...d.source, image: deps.pictureUrl(id) } })))) ?? card; }
   const n = onAxes(doc).length;
   const say = !client ? "Pour quel client ? Choisis-le sur la carte, rien n'est lancé."
     : `${n} variations prêtes d'après « ${short(item.name, 40)} »${doc.unitUsd !== null ? `, ${fmtUsd(batchUsd(doc.unitUsd, n))}` : ""}. Rien n'est lancé avant ton clic sur Générer.`;
@@ -137,11 +157,7 @@ export async function editVariations(req: { cardId: string; edit: VariationsEdit
     if (!client) throw new ActError("Client inconnu.", 404);
     const [known, kit] = await Promise.all([deps.facts(sourceItem(card.variations.source), client), deps.brand(client)]);
     if (!known) throw new ActError("Je ne retrouve pas ce visuel.", 404);
-    const facts = factsOnly(known);
-    const price = await unitPrice(deps, facts.kind, kit.pictures.length, req.edit.ratio ?? card.variations.ratio);
-    patch = { source: { ...card.variations.source, ...facts, phrases: [...new Set([...facts.phrases, ...card.variations.source.phrases])].slice(0, 24) }, brand: kit.look, unitUsd: price?.usd ?? null };
-    // What was read is cleaned of the names of THIS source for the client chosen then: read again for another.
-    if (facts.kind !== card.variations.source.kind) patch.reading = undefined;
+    patch = await readAgain(card, known, kit, req.edit.ratio ?? card.variations.ratio, deps);
   }
   // The price was not known when the card opened: asked again with whatever is edited.
   if (client && patch.unitUsd === undefined && card.variations.unitUsd === null) patch.unitUsd = (await unitPrice(deps, card.variations.source.kind, card.variations.brand?.pictures ?? 0, req.edit.ratio ?? card.variations.ratio))?.usd ?? null;
@@ -163,9 +179,10 @@ async function readSource(card: VariationsCard, deps: VariationDeps, clientName:
   // Its sentences read in the picture join those of the ad: none may come back.
   const phrases = a ? [...new Set([...source.phrases, ...a.textZones.map((z) => z.text).filter(Boolean), a.cta].filter(Boolean))].slice(0, 24) : source.phrases;
   const safe = { names: source.names, phrases };
-  const structure = scrub(a?.structure, safe, clientName, 500);
-  const hook = scrub(a?.hook, safe, clientName, 200);
-  const style = scrub(a?.style, safe, clientName, 300);
+  const said = (text: string | undefined, max: number) => { const s = scrub(text, safe, clientName, max); return source.names.length ? s : withoutProperNames(s); };
+  const structure = said(a?.structure, 500);
+  const hook = said(a?.hook, 200);
+  const style = said(a?.style, 300);
   return { ...source, phrases, reading: structure || style ? { state: "done", at, ...(structure ? { structure } : {}), ...(hook ? { hook } : {}), ...(style ? { style } : {}) } : { state: "failed", at } };
 }
 
@@ -204,6 +221,14 @@ export async function generateVariations(req: { cardId: string; /** The batch an
   // Whose visual it is, read again now: a card cannot vouch for itself.
   const [found, kit] = await Promise.all([deps.facts(sourceItem(card.variations.source), client), deps.brand(client)]);
   if (!found) throw new ActError("Je ne retrouve pas ce visuel.", 404);
+  // What leaves is what the person had under the eyes: its side (ours, another brand's) or the pictures joined changed, they look first.
+  const side = (found.kind === "competitor") !== (card.variations.source.kind === "competitor");
+  if (side || (kit.look.images ?? []).join() !== (card.variations.brand?.images ?? []).join()) {
+    const patch = await readAgain(card, found, kit, card.variations.ratio, deps);
+    const updated = await deps.updateCard(card.id, (c) => withDoc(c, (d) => (isRunning(d, now(deps)) ? d : { ...d, ...patch })));
+    const why = !side ? `Les images de ${client.name} ont changé.` : found.kind === "competitor" ? `Je ne peux plus confirmer que ce visuel est à ${client.name} : je ne reprends que sa structure.` : `Ce visuel est bien à ${client.name} : je pars de son image.`;
+    return { say: `${why} Rien n'est lancé, regarde la carte et clique à nouveau.`, cardIds: [card.id], ...(updated ? { card: updated } : {}) };
+  }
   const facts = factsOnly(found);
   let doc: VariationsDoc = { ...card.variations, brand: kit.look, source: { ...card.variations.source, ...facts, phrases: [...new Set([...facts.phrases, ...card.variations.source.phrases])].slice(0, 24) } };
   const other = doc.source.kind === "competitor";
@@ -230,7 +255,7 @@ export async function generateVariations(req: { cardId: string; /** The batch an
   for (const a of axes) { const bad = axisProblem(a, doc.source, client.name); if (bad) throw new ActError(`${AXES[a.key].label} : ${bad}`, 400); }
 
   const brandPictures = (await Promise.all(kit.pictures.slice(0, 2).map((id) => deps.brandPicture(id).catch(() => null)))).filter((x): x is string => !!x);
-  const own = other ? null : await deps.picture(doc.source).catch(() => null);
+  const own = other ? null : await deps.picture(doc.source, found.image).catch(() => null);
   if (!other && !own) throw new ActError("L'image de départ n'est plus lisible : rien n'est lancé.", 404);
   // The brand's pictures did not load: the engine without pictures may not cost the same.
   if (other && kit.pictures.length && !brandPictures.length) {

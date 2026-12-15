@@ -172,7 +172,7 @@ export function parseNavIntent(text: string, clients: IntentClient[]): NavIntent
   if (!t || t.length > 140) return null;
   const verb = t.match(NAV_VERBS)?.[1];
   if (!verb) return null;
-  if (DATA_WORDS.test(t) || saysLibrary(t) || asksVariations(t) || parseMonthlyStart(text, clients)) return null;
+  if (DATA_WORDS.test(t) || saysLibrary(t) || asksVariations(t) || asksKeptVariations(t) || parseMonthlyStart(text, clients)) return null;
   const client = matchClientName(t, clients);
   // Remove the client's name to judge the rest of the sentence.
   const rest = client ? stripClientName(t, client) : t;
@@ -262,7 +262,7 @@ export function parseQuickIntent(text: string, clients: IntentClient[]): QuickRe
   if (!t || t.length > 160 || NOT_QUICK.test(t)) return null;
   // « les pubs du concurrent X pour <client> »: the competitor's ads, not the client's (parseFollowUpQuick).
   // « … dans la bibliothèque » is Meta's library, whoever is named; « les pubs de Greenweez et Naturalia » too.
-  if (/\bconcurren/.test(t) || saysLibrary(t) || asksVariations(t) || namesOtherBrand(text, t, clients)) return null;
+  if (/\bconcurren/.test(t) || saysLibrary(t) || asksVariations(t) || asksKeptVariations(t) || namesOtherBrand(text, t, clients)) return null;
   const client = matchClientName(t, clients);
   const rest = client ? t.replace(fold(client.name), " ").replace(/\s+/g, " ") : t;
   const period = PERIOD_WORDS.find(([re]) => re.test(rest));
@@ -429,12 +429,51 @@ const SKILLS_ASK = /^(?:(?:mo|dis moi|stp) )*(?:(?:montre|affiche|liste|donne|so
 const SKILLS_FILLER = /\b(?:de l agence|de l equipe|de hq|dans hq|sur hq|hq|disponibles?|tu as|as tu|on a|a t on|a l agence|avons nous|existent|il y a|y a t il|pour|sur|les?|la|des?|du|stp|s il te plait|merci|qui|parlent?|en ce moment)\b/g;
 
 const MAKE_VERBS = /\b(cree|crees|creer|creons|fais|fait|faire|faisons|genere|generes|generer|generons|propose|proposes|refais|refaire|sors|produis|ponds|imagine|decline|declines|decliner|encore|il m en faut|j en veux|je veux|donne|veux|decline)\b/;
-/** « Décline », « des variations » : more visuals from one that exists — unless it is a figure that varies. */
 const DECLINE = /\b(declines?|decliner|declinez|declinons|variations?|variantes?|declinaisons?)\b/;
-export function asksVariations(t: string): boolean {
+const DECLINE_VERB = /\b(declines?|decliner|declinez|declinons)\b/;
+/** The words of a variation, whatever is varied. For the guard of generate_creatives (lib/mo/consent-gate.ts), wider on purpose than `asksVariations`, which routes a sentence. */
+export function mentionsVariations(t: string): boolean {
   if (!DECLINE.test(t) || METRIC_WORDS.test(t) || /\b(pourquoi|explique|rapport|courbe|graphique|textes?|copys?|mails?)\b/.test(t)) return false;
-  return /\b(declines?|decliner|declinez|declinons)\b/.test(t) || MAKE_VERBS.test(t) || CREA_WORDS.test(t) || COUNT_WORDS.test(t) || /\b(lance|prepare|ouvre|montre|veux)\b/.test(t) || t.split(" ").length <= 4;
+  return DECLINE_VERB.test(t) || MAKE_VERBS.test(t) || CREA_WORDS.test(t) || COUNT_WORDS.test(t) || /\b(lance|prepare|ouvre|montre|veux)\b/.test(t) || t.split(" ").length <= 4;
 }
+/** « Des gardées » : the visuals kept in a fabrique, declined through its copies (factory_variations), not one visual. */
+const KEPT_ONES = /\bgardees\b|\b(?:les|des|nos|mes) (?:(?:visuels?|creas?|pubs?|statics?|images?) )?gardes\b/;
+export const asksKeptVariations = (t: string): boolean => KEPT_ONES.test(t) && (DECLINE.test(t) || LIKE_THIS.test(t));
+
+/** What is varied, split or written here is not a visual: a figure, a period, a plan, a page, a text. « Gros plan » and « pour la campagne de Noël » say how a visual looks. */
+const NOT_A_VISUAL = /\b(pourquoi|explique|rapports?|courbes?|graphiques?|tableaux?|textes?|copys?|mails?|emails?|budgets?|couts?|tarifs?|encheres?|frequences?|audiences?|ciblages?|strategies?|plans?|plannings?|calendriers?|decks?|slides?|presentations?|briefs?|landings?|pages?|sites?|campagnes?|jours?|semaines?|quinzaines?|mois|trimestres?|semestres?|annees?|hebdo|hebdomadaires?|mensuel(?:le)?s?|quotidien(?:ne)?s?|journalier(?:e)?s?|annuel(?:le)?s?|trimestriel(?:le)?s?|hier|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\b|\bpar (?!exemple\b|la\b|le\b|les\b)[a-z]/;
+const LOOKS = /\b(?:gros|premier|arriere|second) plans?\b|\bplans? (?:serres?|larges?|rapproches?|americains?)\b|\bpour (?:la |une |notre |cette |ma )?campagnes?\b|\bpar (?:jour|temps) (?:de|d)\b/g;
+const notAVisual = (t: string): boolean => { const u = t.replace(LOOKS, " "); return METRIC_WORDS.test(u) || NOT_A_VISUAL.test(u); };
+/** « Trois autres titres », « décline l'accroche » : sentences to write, unless a visual is named. */
+const WORDING = /\b(accroches?|titres?|hooks?|slogans?|baselines?)\b/;
+/** « La première variation » names a result already there. */
+const RANKED_VARIATION = /\b(?:premiere|deuxieme|seconde|troisieme|quatrieme|derniere)s? (?:variations?|variantes?|declinaisons?)\b|\b(?:variations?|variantes?) \d{1,2}\b/g;
+/** « Les créas de X et leurs variations » shows the créas. */
+const AND_VARIATIONS = /\b(?:et|avec) (?:toutes )?(?:leurs?|ses|les) (?:variations?|variantes?|declinaisons?)\b/g;
+/** « Fais-en », « j'en veux », « décline-la » : the visual at hand. */
+const IT = /\b(?:fais|fait|faire|faisons|cree|creer|genere|generer|sors|produis|donne|propose|prepare|imagine|refais|lance)(?: (?:m|moi|nous))? en\b|\b(?:j|m|t|il m|nous) en\b|\bdeclin(?:e|es|ez|ons|er) (?:la|le|les)(?= (?:en|pour|avec|sans|dans|sur|plus|moins|stp|s il|deux|trois|quatre|\d)\b|$)/;
+/** How a variation should look, or nothing: « en bleu nuit », « plus sobres », « Noël ». « Du budget », « de Naturalia », « sur 7 jours » say what varies. */
+const STYLE_TAIL = /^(?:$|(?:de|du) (?=(?:couleurs?|fonds?|styles?|ambiances?|decors?|cadrages?|lumieres?)\b)|sur (?:un )?fond\b|(?!(?:de|du|des|d|entre|sur|a|au|aux|est|sont|etait)\b))/;
+const BARE_ASK = /^(?:(?:mo|ok|stp|hello|salut|allez|alors|et|maintenant|encore|tu peux|peux tu|tu pourrais|pourrais tu|j aimerais|me|nous|moi|je veux|je voudrais|il me faut|il m en faut|fais|faire|cree|creer|genere|generer|sors|produis|ponds|donne|propose|prepare|imagine|lance) )*(?:(?:un|une|des|de|deux|trois|quatre|quelques|plusieurs|d autres|autres|nouvelles|petites|\d{1,2}) )*(?:variations?|variantes?|declinaisons?)\b ?(.*)$/;
+const BARE_DECLINE = /^(?:(?:mo|ok|stp|allez|alors|et|maintenant|tu peux|peux tu|me|nous|moi) )*declin(?:e|es|er|ez|ons)(?: moi| nous)?(?: (?:en|avec|sans|dans|plus|moins|pour|sur fond|stp)\b.*)?$/;
+
+/**
+ * « Fais-en des variations », « décline la 3 en bleu nuit » : more visuals from
+ * one that exists, and nothing else. This answer skips the model, so the
+ * sentence must aim at a visual: a créa, « en », « celle-là », a rank, or a
+ * bare « fais 3 variations en bleu nuit ». Everything else that varies or is
+ * split (a budget, a plan, weeks) keeps its own way.
+ */
+export function asksVariations(sentence: string): boolean {
+  const t = sentence.replace(AND_VARIATIONS, " ").replace(/\s+/g, " ").trim();
+  if (!DECLINE.test(t) || KEPT_ONES.test(t) || notAVisual(t)) return false;
+  if (!DECLINE.test(t.replace(RANKED_VARIATION, " "))) return false;
+  if (CREA_WORDS.test(t) || variationTarget(t)) return true;
+  if (WORDING.test(t)) return false;
+  return IT.test(t) || BARE_DECLINE.test(t) || STYLE_TAIL.test(t.match(BARE_ASK)?.[1] ?? "de");
+}
+/** « Trois autres », « d'autres versions plus sobres » : others of the visual at hand, not « trois autres titres ». */
+const OTHERS = /\bautres?(?: (?:versions?|propositions?|creas?|creatives?|pubs?|visuels?|images?|annonces?|comme|en|avec|sans|plus|moins|dans|pour|sur fond|stp)\b|$)/;
 const LIKE_THIS = /\b(comme ca|comme celle (la|ci)|comme celles (la|ci)|dans le meme esprit|du meme genre|dans le meme style|du meme style|similaires?|pareils?|pareilles?|variantes?|declinaisons?|la meme|les memes|dans cette veine|sur ce modele|sur cette base|a partir de (ca|celle (la|ci)|celles (la|ci))|qui font ca|comme (la|les) (premiere|deuxieme|derniere|precedente)s?)\b/;
 /** « Comme ça », « dans le même style » : from what is on screen, whatever the sentence around it. */
 export const asksLikeThis = (t: string): boolean => LIKE_THIS.test(t) && !METRIC_WORDS.test(t);
@@ -447,8 +486,10 @@ const EXTRA_PERIODS: Array<[RegExp, QuickPeriod, string]> = [[/\b(mois d avant|m
  * A follow-up the server resolves against the card at hand, without the
  * model: more visuals like these, a comparison with another period, the ads
  * of a brand or of a client's competitors. Null for anything else.
+ * `factory`: the card at hand holds the visuals of a fabrique — a persona, a
+ * season or a consigne said over it is for the fabrique, through the model.
  */
-export function parseFollowUpQuick(text: string, clients: IntentClient[]): QuickFollowUp | null {
+export function parseFollowUpQuick(text: string, clients: IntentClient[], at: { factory?: boolean } = {}): QuickFollowUp | null {
   const t = fold(text);
   const share = readMonthlyShare(text, t);
   if (share) return share;
@@ -476,21 +517,26 @@ export function parseFollowUpQuick(text: string, clients: IntentClient[]): Quick
   const like = LIKE_THIS.test(t);
   const count = t.match(COUNT_WORDS);
   const declines = asksVariations(t);
-  if (declines || (like && (makes || count)) || (makes && count && /\bautres?\b/.test(t))) {
-    if (/\b(chiffres?|metrics?|rapport|tableau)\b/.test(t)) return null;
+  // « La même chose », « une variante du plan » : alone, they do not say a visual.
+  const alike = like && !declines && !DECLINE.test(t) && (!/\bla meme chose\b/.test(t) || CREA_WORDS.test(t) || !!variationTarget(t));
+  const others = makes && !!count && (OTHERS.test(t) || (/\bautres?\b/.test(t) && IT.test(t)));
+  if (!KEPT_ONES.test(t) && (declines || ((alike && (makes || !!count) || others) && !notAVisual(t) && (!WORDING.test(t) || CREA_WORDS.test(t))))) {
     // Who for, then which one, then how many: « décline la deuxième en trois versions pour Naturalia ».
     const pour = t.match(/\s(?:pour|chez)\s+(.+)$/);
     const client = pour ? matchClientName(pour[1], clients) : null;
     const said = client ? t.slice(0, pour!.index).trim() : t;
     const target = variationTarget(said);
-    const bare = said.replace(ORDINAL_PHRASE, " ");
+    const bare = said.replace(ORDINAL_PHRASE, " ").replace(SOURCE_NAMED, " ");
     const many = bare.match(COUNT_WORDS);
     const num = many ? SMALL_NUMBERS[many[1]] : undefined;
     const n = Math.min(4, Math.max(1, num ?? (/\b(une|un|variante|la meme)\b/.test(bare) ? 1 : 2)));
     // What is left once the verb, the count, the visual and « comme ça » are removed is the style asked (« en jaune », « plus sobre »).
-    const style = bare.replace(new RegExp(MAKE_VERBS.source, "g"), " ").replace(new RegExp(LIKE_THIS.source, "g"), " ").replace(new RegExp(DECLINE.source, "g"), " ").replace(new RegExp(COUNT_WORDS.source, "g"), " ")
-      .replace(/\b(m en|moi|nous en|s il te plait|stp|mo|hello|salut|ok|ca|celle (la|ci)|celles (la|ci)|qui font|fais|en (des|de)|(cette|ce|la|le|les|des|de la|du|de|d) (creas?|pubs?|visuels?|images?|annonces?)|versions?|prepare|lance|tu peux|peux tu|je)\b/g, " ").replace(/\s+/g, " ").trim()
-      .replace(/^(?:(?:des|de|du|d|en|la|le|les|a partir) )*(?:des|de|du|d|en|la|le|les)$/, "");
+    const style = bare.replace(new RegExp(MAKE_VERBS.source, "g"), " ").replace(new RegExp(LIKE_THIS.source, "g"), " ").replace(new RegExp(DECLINE.source, "g"), " ")
+      // « Dans un décor » is not a count.
+      .replace(new RegExp(`\\b(dans|sur|avec|comme) (?:une?|deux|trois|quatre)\\b|${COUNT_WORDS.source}`, "g"), (m, look?: string) => (look ? m : " "))
+      .replace(/\b(m en|moi|nous en|s il te plait|stp|mo|hello|salut|ok|ca|celle (la|ci)|celles (la|ci)|qui font|fais|en (des|de)|(cette|ce|la|le|les|des|de la|du|de|d) (creas?|pubs?|visuels?|images?|annonces?)|versions?|prepare|lance|montre|affiche|ouvre|tu peux|peux tu|je)\b/g, " ").replace(/\s+/g, " ").trim()
+      .replace(/^(?:(?:des|de|du|d|la|le|les|l|et|a partir)(?: |$))+/, "").replace(/(?:(?:^| )(?:des|de|du|d|la|le|les|l|et|en|a|pour))+$/, "");
+    if (at.factory && !target && (style || pour)) return null;
     return { kind: "more_like_this", n, style: style.length >= 3 ? style : "", ...(target ? { target } : {}), ...(client ? { client } : {}), say: "Je prépare la carte des variations." };
   }
 
@@ -499,6 +545,8 @@ export function parseFollowUpQuick(text: string, clients: IntentClient[]): Quick
 }
 
 const ORDINAL_PHRASE = /\b(?:la|le|numero|n) \d{1,2}\b|\b(?:(?:de|a partir de|d apres|sur) )?(?:la|le|l|les|cette|ce)? ?(?:premiere?s?|deuxiemes?|secondes?|troisiemes?|quatriemes?|cinquiemes?|sixiemes?|septiemes?|huitiemes?|neuviemes?|dixiemes?|onziemes?|douziemes?|dernieres?)(?: (?:creas?|pubs?|visuels?|images?))?\b/g;
+/** « Du visuel A de Greenweez en bleu » : which visual it is, not how the next one looks. */
+const SOURCE_NAMED = /\b(?:de|du|des|d|sur) (?:(?:la|le|les|l|ce|cette|ces) )?(?:creas?|pubs?|visuels?|images?|annonces?)\b(?: (?!(?:en|avec|sans|plus|moins|dans|sur|ambiance|style|facon|version)\b)[a-z0-9]+)*/g;
 /** The visual a variation starts from, when the sentence names it; nothing for « comme ça ». */
 function variationTarget(t: string): FollowUpTarget | null {
   if (/\bdernieres?\b/.test(t)) return { which: "last", count: 1 };
@@ -622,7 +670,7 @@ export function parseFactoryIntent(text: string): FactoryIntent | null {
     return null;
   }
   if (/\b(ne|pas|jamais|attends|annule|arrete)\b/.test(t)) return null;
-  if (GENERATE_VERBS.test(t) && (VISUAL_WORDS.test(t) || /\b(go|c est parti)\b/.test(t)) && !/\b(comme ca|autres?|variantes?|pour [a-z]{3,})\b/.test(t)) {
+  if (GENERATE_VERBS.test(t) && (VISUAL_WORDS.test(t) || /\b(go|c est parti)\b/.test(t)) && !/\b(comme ca|autres?|variantes?|variations?|declinaisons?|gardees|pour [a-z]{3,})\b/.test(t)) {
     const m = t.match(/\b(\d{1,2}|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|quinze|vingt|trente|quarante)\s+(visuels?|images?|creas?|statics?|pubs?)\b/);
     const n = m ? numOf(m[1]) : null;
     return { kind: "factory_generate", n, say: n ? `Je lance ${n} visuels, une à trois minutes.` : "Je lance la génération, une à trois minutes." };

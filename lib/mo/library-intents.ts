@@ -53,6 +53,8 @@ const ASKS = /\b(?:montre|montres|affiche|cherche|cherches|regarde|sors|voir|voi
 /** A question to think about, not a search: the model's. */
 const THINK = /\b(?:pourquoi|explique|analyse|analyser|etudie|etudier|compare|comparer|resume|playbook|formats? recurrents?|inspire|decline|variations?|variantes?)\b/;
 const BRAND_ADS = /\b(?:pubs?|publicites?|annonces?|ads|campagnes?)\s+(?:actives?\s+|en cours\s+)?(?:de|du|des|d|chez)\s+(.+)$/;
+const BARE_ADS = /^(?:(?:mo|et|ok|stp) )*(?:(?:toutes )?les |des )?(?:pubs?|publicites?|annonces?|ads)\s+(?:actives?\s+|en cours\s+)?(?:de|d|chez)\s/;
+const NOT_A_BRAND = /^(?:noel|paques|halloween|black friday|rentree|soldes|ete|hiver|meta|facebook|instagram|google|tiktok|linkedin|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\b/;
 // « pubs du concurrent Greenweez pour Naturalia » (the chips Mo offers, lib/competitors-core.ts competitorChips): the brand and the client.
 const COMPETITOR_FOR = /\bconcurrents?\s+(.+)\s+(?:pour|de|du|d|chez)\s+(.+)$/;
 const COMPETITORS_OF = /\b(?:concurrents?|concurrence|competiteurs?|competition)\s+(?:de|du|des|d|chez|pour)\s+(.+)$/;
@@ -82,7 +84,9 @@ export function readLibraryAsk<C>(text: string, t: string, d: Deps<C>): LibraryA
   }
 
   let tail = rest.match(BRAND_ADS)?.[1] ?? "";
-  if (tail && !lib && !ASKS.test(rest)) return null;
+  // Without a verb, only a bare « les pubs de Greenweez » : a short name written as one, nothing after it.
+  const bare = !!tail && !lib && !ASKS.test(rest);
+  if (bare && !BARE_ADS.test(rest)) return null;
   if (!tail && lib) tail = `${rest} `.replace(FILLER, "").trim();
   tail = tail.replace(TAIL, " ").replace(/\s+/g, " ").trim();
   if (!tail || tail.split(" ").length > 16) return null;
@@ -92,6 +96,7 @@ export function readLibraryAsk<C>(text: string, t: string, d: Deps<C>): LibraryA
   if (pour && forClient) tail = pour[1];
   const brands = d.split(text, tail);
   if (!brands.length) return null;
+  if (bare && brands.some((b) => !/^[A-Z0-9À-Ý]/.test(b) || b.split(" ").length > 3 || NOT_A_BRAND.test(d.fold(b)))) return null;
   // A name that is a client's: its registry name, so « natu » finds Naturalia's ads.
   const clients = brands.map((b) => d.one(b));
   if (brands.length === 1 && clients[0] && !forClient) return lib ? ask([d.nameOf(clients[0])], clients[0], `Je cherche les pubs de ${d.nameOf(clients[0])} dans la bibliothèque Meta.`, true) : null;

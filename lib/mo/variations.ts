@@ -43,9 +43,9 @@ export const BATCH_LOST_MS = 6 * 60_000;
 export interface VariationSource {
   kind: "own" | "generated" | "competitor";
   name: string;
-  /** The picture on the card: ours, or (a library ad) the copy made when the card opened. */
+  /** The picture on the card: our record's, or (a library ad) the copy made when the card opened. Shown, never sent. */
   image?: string;
-  /** That copy, on the relay (Meta's links expire). */
+  /** That copy, on the relay (Meta's links expire). Read to describe another brand's visual; never sent to the engine. */
   file?: string;
   adId?: string;
   assetId?: string;
@@ -59,7 +59,7 @@ export interface VariationSource {
 }
 /** What was read of another brand's picture: how it is built, never what it says. */
 export interface VariationReading { state: "running" | "done" | "failed"; at: string; structure?: string; hook?: string; style?: string }
-export interface VariationBrand { known: boolean; colors: string[]; tone?: string; pictures: number; logo?: string }
+export interface VariationBrand { known: boolean; colors: string[]; tone?: string; pictures: number; /** Where each picture joined to the request is shown from: the person sees everything that leaves. */ images?: string[] }
 export interface VariationsDoc {
   source: VariationSource;
   axes: VariationAxis[];
@@ -151,6 +151,9 @@ export function scrub(text: string | undefined, source: Pick<VariationSource, "n
   return bare.split(/(?<=[.;!?])\s+|\n+/).map((s) => s.replace(/\s+/g, " ").replace(/\s+([.,;])/g, "$1").trim())
     .filter((s) => /[a-zà-ÿ]{3}/i.test(s) && !namesIn(s, source.names, clientName) && !reusesPhrase(s, source.phrases)).join(" ").slice(0, max);
 }
+
+/** For a visual whose brand nobody knows (no name to look for): the clauses that write a name of their own — a capital past the first word — go too. */
+export const withoutProperNames = (text: string): string => text.split(/(?<=[.;!?])\s+/).filter((s) => !/\S\s+[('’]?(?:[ldLD]['’])?[A-ZÀ-Ý][A-Za-zÀ-ÿ0-9]/.test(s)).join(" ");
 
 /** Why an axis cannot be sent as written; null when it can. Same sentence in the card and from the server. */
 export function axisProblem(axis: VariationAxis, source: VariationSource, clientName = ""): string | null {

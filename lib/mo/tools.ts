@@ -26,7 +26,7 @@ import { getAccountScope, type AccountScope } from "@/lib/scope";
 import { effectiveRole } from "@/lib/roles";
 import { listClientRegistry, type ClientRef } from "@/lib/clients/registry";
 import { ActError } from "@/lib/mo/act";
-import { asksVariations, fold, matchClientName, withClientAliases } from "@/lib/mo/intents";
+import { fold, matchClientName, mentionsVariations, withClientAliases } from "@/lib/mo/intents";
 import { brandBriefFromHq } from "@/lib/mo/brief";
 import type { MoVia } from "@/lib/mo/consent";
 import { askedVariations, publishConsent, spokenYesRefusal } from "@/lib/mo/consent-gate";
@@ -447,7 +447,7 @@ export async function brandBriefOf(client: Pick<ClientRef, "dashboardId" | "dash
 
 const VARIATIONS_ONLY = "Décliner un visuel (« variations », « comme ça », d'après une pub) passe par variations_open : la carte montre le prix et la personne clique sur Générer. Rien n'est lancé.";
 /** The words of a variation in what the model asks for; « color variations » in an English prompt is not one. */
-const wordsOfVariation = (prompt: string, labels: string): boolean => asksVariations(fold(labels)) || /\b(?:variantes?|declinaisons?|decline|variations? (?:de|du|d|of|sur|on))\b/.test(fold(prompt));
+const wordsOfVariation = (prompt: string, labels: string): boolean => mentionsVariations(fold(labels)) || /\b(?:variantes?|declinaisons?|decline|variations? (?:de|du|d|of|sur|on))\b/.test(fold(prompt));
 
 export async function generateCreatives(ctx: MoToolContext, a: Args): Promise<ToolResult> {
   const { client } = await resolveClient(ctx, a.client);

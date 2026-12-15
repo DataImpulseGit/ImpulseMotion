@@ -42,8 +42,10 @@ const POLL_MS = 6_000;
 
 export function useCreatives({ board, boardRef, selectedRef, setBoard, setError, say }: Page) {
   const [reading, setReading] = useState<{ cardId: string; brand: string } | null>(null);
-  /** Edits go up in order; false once one was refused: a batch never starts on a form the server does not have. */
-  const saves = useRef<Promise<boolean>>(Promise.resolve(true));
+  /** Edits go up in order, and a batch waits for them. */
+  const saves = useRef<Promise<unknown>>(Promise.resolve());
+  /** Cards with an edit the server refused or never got: the whole form goes up again before their batch, whatever was saved since. */
+  const unsaved = useRef(new Set<string>());
   const started = useRef(new Set<string>());
   const once = useRef(new Set<string>());
 
@@ -62,7 +64,7 @@ export function useCreatives({ board, boardRef, selectedRef, setBoard, setError,
     setError(null);
     if ("view" in op) {
       show(id, cardId, (c) => withLibraryView(c, op.view));
-      saves.current = saves.current.then(() => fetch(`/api/mo/${id}/act`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "library", cardId, ...op.view }) })).then((r) => r.ok).catch(() => false);
+      saves.current = saves.current.then(() => fetch(`/api/mo/${id}/act`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "library", cardId, ...op.view }) })).catch(() => undefined);
       return;
     }
     if ("read" in op) {
@@ -75,15 +77,14 @@ export function useCreatives({ board, boardRef, selectedRef, setBoard, setError,
       show(id, cardId, (c) => (isVariationsCard(c) ? { ...c, variations: applyVariationsEdit(c.variations, op.edit) } : c));
       // What was typed since is not in the answer: only its refusal matters — except the price, which was asked for.
       saves.current = saves.current.then(async () => {
-        if (price) { await post(id, { action: "variations_edit", cardId }); return true; }
+        if (price) { await post(id, { action: "variations_edit", cardId }); return; }
         const r = await fetch(`/api/mo/${id}/act`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "variations_edit", cardId, ...op.edit }) });
         if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as Answer).error ?? "La carte n'a pas pu être enregistrée.");
-        return true;
-      }).catch((e) => { fail(e); return false; });
+      }).catch((e) => { if (!price) unsaved.current.add(cardId); fail(e); });
       return;
     }
     if ("client" in op) {
-      saves.current = saves.current.then(() => post(id, { action: "variations_edit", cardId, clientId: op.client })).then(() => true).catch((e) => { fail(e); return false; });
+      saves.current = saves.current.then(() => post(id, { action: "variations_edit", cardId, clientId: op.client })).catch(fail);
       return;
     }
     if (started.current.has(cardId)) return;
@@ -91,8 +92,13 @@ export function useCreatives({ board, boardRef, selectedRef, setBoard, setError,
     const before = boardRef.current?.cards.find((c) => c.id === cardId);
     show(id, cardId, (c) => (isVariationsCard(c) ? { ...c, variations: { ...c.variations, run: { state: "running", at: new Date().toISOString(), n: c.variations.axes.filter((a) => a.on).length } } } : c));
     const back = () => show(id, cardId, (c) => (isVariationsCard(c) && isVariationsCard(before) ? { ...c, variations: { ...c.variations, run: before.variations.run } } : c));
-    void saves.current.then(async (ok) => {
-      if (!ok) { saves.current = Promise.resolve(true); throw new Error("La carte n'a pas pu être enregistrée : rien n'est lancé. Vérifie-la et clique à nouveau."); }
+    void saves.current.then(async () => {
+      const form = boardRef.current?.cards.find((c) => c.id === cardId);
+      if (unsaved.current.has(cardId) && isVariationsCard(form)) {
+        const r = await fetch(`/api/mo/${id}/act`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "variations_edit", cardId, axes: form.variations.axes, ratio: form.variations.ratio }) }).catch(() => null);
+        if (!r?.ok) throw new Error("La carte n'a pas pu être enregistrée : rien n'est lancé. Vérifie-la et clique à nouveau.");
+        unsaved.current.delete(cardId);
+      }
       const j = await post(id, { action: "variations_generate", cardId, ...op.generate });
       if (!j.card) back();
       if (j.say) say(j.say);

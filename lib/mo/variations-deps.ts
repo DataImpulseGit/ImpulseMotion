@@ -5,6 +5,8 @@
  * `sourceFacts` answers the question everything hangs on — whose picture is
  * this? — from our own records. What the card says (a name the model wrote, a
  * link) never makes a visual « ours »: without a record, it is another brand's.
+ * The picture follows the same rule (`sourcePicture`): for a visual of ours it
+ * is the one of the record that proved it, never the address on the card.
  */
 
 import { prisma } from "@/lib/prisma";
@@ -20,18 +22,25 @@ import { isHqContextFresh } from "@/lib/hq-client-context";
 import { sniffImageSize } from "@/lib/image-upgrade";
 import { platformAccountInScope, type AccountScope } from "@/lib/scope";
 import { checkGeneration, readQuotas, spentToday } from "@/lib/quotas";
-import { relayFalImage, relayFalModels, relayUpload } from "@/lib/studio";
+import { publicMediaUrl, relayFalImage, relayFalModels, relayUpload } from "@/lib/studio";
 import { brandBriefFromHq } from "@/lib/mo/brief";
 import { assetImage, authorName, creasFolder, fileVisual } from "@/lib/mo/filing";
 import { withClientAliases } from "@/lib/mo/intents";
 import type { MoCreative } from "@/lib/mo/model";
 import { appendMoAction, parseMoCards, placeMoCard, updateMoCard } from "@/lib/mo/thread";
 import { brandLook, type VariationSource } from "@/lib/mo/variations";
-import type { SourceFacts, VariationDeps } from "@/lib/mo/variations-run";
+import type { KnownSource, VariationDeps } from "@/lib/mo/variations-run";
 
 const warn = (what: string) => (e: unknown) => { console.error(`[mo/variations] ${what}`, e instanceof Error ? e.message : e); return null; };
 const texts = (...v: Array<string | null | undefined>) => v.map((s) => (s ?? "").trim().slice(0, 1500)).filter((s) => s.length > 1);
 const PLATFORM_AD = /^(meta|google|tiktok|linkedin):([A-Za-z0-9_-]{3,40})$/;
+
+/** Where our copy of a library / web picture is shown from (app/api/mo/[id]/source/[cardId]). */
+const COPY_PATH = /^\/api\/mo\/[^/]+\/source\//;
+/** A file dropped on Mo's board carries the board's id (lib/studio-assets.ts createBrandAsset): a capture as often as a logo, so nobody said it is the brand's. */
+export function droppedOnBoard(paramsJson: string | null | undefined): boolean {
+  try { return !!(JSON.parse(paramsJson || "{}") as { board?: unknown } | null)?.board; } catch { return true; }
+}
 
 /** The ids a visual carries, its own fields first, else its address in the application. */
 export function idsOf(item: Pick<MoCreative, "adId" | "assetId" | "templateId" | "image">): { assetId?: string; ad?: { platform?: string; adId: string }; libraryId?: string; templateId?: string } {
@@ -55,20 +64,21 @@ export const isOwnPage = (page: string, clientName: string): boolean => {
 };
 
 type Owner = { name: string; clientId: string; aliasIds?: string[] };
-export async function sourceFacts(item: MoCreative, client: Owner | null, scope: AccountScope): Promise<(SourceFacts & { image?: string }) | null> {
+export async function sourceFacts(item: MoCreative, client: Owner | null, scope: AccountScope): Promise<KnownSource | null> {
   const ids = idsOf(item);
   const mine = (id: string | null | undefined) => !!client && !!id && (client.clientId === id || !!client.aliasIds?.includes(id));
   if (ids.assetId) {
     const a = await prisma.creativeAsset.findFirst({ where: { id: ids.assetId, deletedAt: null }, select: { alertClientId: true, clientName: true, origin: true } });
     if (!a) return null;
-    if (!client || !a.alertClientId || mine(a.alertClientId)) return { kind: a.origin === "asset" ? "own" : "generated", names: [], phrases: [] };
+    // Filed under no client: nobody knows whose it is, so it is not this client's.
+    if (!client || mine(a.alertClientId)) return { kind: a.origin === "asset" ? "own" : "generated", names: [], phrases: [], image: assetImage(ids.assetId) };
     return { kind: "competitor", names: texts(a.clientName), phrases: [] };
   }
   if (ids.ad) {
     const ad = await adRow(ids.ad);
     if (!ad || !platformAccountInScope(scope, ad.platform, ad.accountId)) return null;
     const owner = await clientOfAccount(ad.platform, ad.accountId);
-    if (owner && (!client || mine(owner.id))) return { kind: "own", names: [], phrases: [] };
+    if (owner && (!client || mine(owner.id))) return { kind: "own", names: [], phrases: [], image: `/api/mo/ad-image/${ad.platform}/${ids.ad.adId}` };
     return { kind: "competitor", names: texts(owner?.name), phrases: texts(ad.title, ad.body) };
   }
   if (ids.libraryId) {
@@ -77,25 +87,32 @@ export async function sourceFacts(item: MoCreative, client: Owner | null, scope:
       // Said to be the client's: believed only when Meta's page for the client holds this very ad, under its name.
       const found = await searchAdLibrary({ q: client.name, country: "FR", limit: 60, active: true }).catch(() => null);
       const ad = found?.ads.find((x) => x.id === ids.libraryId && isOwnPage(x.pageName, client.name));
-      if (ad) return { kind: "own", names: [], phrases: [], ...(ad.imageUrl ? { image: ad.imageUrl } : {}) };
+      // Without the picture Meta gives for it, the one on the card is nobody's word: another brand's rules.
+      if (ad?.imageUrl) return { kind: "own", names: [], phrases: [], image: ad.imageUrl };
     }
     const t = await prisma.creativeTemplate.findFirst({ where: { sourceRef: `adlib:${ids.libraryId}` }, select: { brand: true, title: true, body: true } }).catch(() => null);
     return { kind: "competitor", // « Greenweez.com » is also « Greenweez » in a sentence.
     names: [...new Set(texts(page, page.replace(/\.[a-z]{2,4}$/i, ""), item.brand, t?.brand))], phrases: texts(item.note, t?.title, t?.body) };
   }
   if (ids.templateId) {
-    const t = await prisma.creativeTemplate.findFirst({ where: { id: ids.templateId, deletedAt: null }, select: { source: true, brand: true, title: true, body: true, alertClientId: true, clientName: true } });
+    const t = await prisma.creativeTemplate.findFirst({ where: { id: ids.templateId, deletedAt: null }, select: { source: true, brand: true, title: true, body: true, alertClientId: true, clientName: true, file: true, imageUrl: true } });
     if (!t) return null;
-    if (t.source === "own" && (!client || mine(t.alertClientId))) return { kind: "own", names: [], phrases: [] };
+    if (t.source === "own" && (!client || mine(t.alertClientId))) { const image = (t.file ? publicMediaUrl(t.file, 600) : null) ?? t.imageUrl; return { kind: "own", names: [], phrases: [], ...(image ? { image } : {}) }; }
     return { kind: "competitor", names: texts(t.brand, t.source === "own" ? t.clientName : ""), phrases: texts(t.title, t.body) };
   }
   // A picture from the web: nobody vouches for it.
-  return /^https:\/\//.test(item.image ?? "") ? { kind: "competitor", names: texts(item.brand), phrases: texts(item.note) } : null;
+  return /^https:\/\//.test(item.image ?? "") || COPY_PATH.test(item.image ?? "") ? { kind: "competitor", names: texts(item.brand), phrases: texts(item.note) } : null;
 }
 
-/** The source's picture, found by its identity; the copy made at opening comes first for what lives on Meta's side. */
-export async function sourcePicture(source: VariationSource): Promise<string | null> {
-  if (source.file) return mediaFileDataUri(source.file);
+/**
+ * The source's picture. Another brand's: the copy of what the card showed, only
+ * ever read to be described. Ours: it leaves for the engine, so it comes from the
+ * record `sourceFacts` recognised, or from `verified` (the address Meta has just
+ * given for a library ad) — never from the copy nor the address on the card,
+ * which a card written by the model can pair with someone else's id.
+ */
+export async function sourcePicture(source: VariationSource, verified?: string): Promise<string | null> {
+  if (source.kind === "competitor" && source.file) return mediaFileDataUri(source.file);
   const get = async (url: string | null | undefined) => { const g = url ? await fetchImageBytes(url) : null; return g ? toDataUri(g.buf, g.mediaType) : null; };
   const ids = idsOf(source);
   if (ids.assetId) {
@@ -113,7 +130,7 @@ export async function sourcePicture(source: VariationSource): Promise<string | n
     const t = await prisma.creativeTemplate.findFirst({ where: { id: ids.templateId, deletedAt: null }, select: { file: true, imageUrl: true } });
     return (t?.file ? await mediaFileDataUri(t.file) : null) ?? (await get(t?.imageUrl));
   }
-  return null;
+  return ids.libraryId && source.kind !== "competitor" ? get(verified) : null;
 }
 
 const TEXT_ENGINE = "fal-ai/nano-banana-2";
@@ -135,19 +152,21 @@ export function variationDeps(ctx: VariationContext): VariationDeps {
     copyPicture: async (url) => { const g = await fetchImageBytes(url); return g ? (await relayUpload(toDataUri(g.buf, g.mediaType))).file : null; },
     pictureUrl: (cardId) => `/api/mo/${ctx.boardId}/source/${cardId}`,
     picture: sourcePicture,
-    brandPicture: async (id) => { const a = await prisma.creativeAsset.findFirst({ where: { id, deletedAt: null, origin: "asset" }, select: { file: true } }); return a?.file ? mediaFileDataUri(a.file) : null; },
+    brandPicture: async (id) => { const a = await prisma.creativeAsset.findFirst({ where: { id, deletedAt: null, origin: "asset" }, select: { file: true, paramsJson: true } }); return a?.file && !droppedOnBoard(a.paramsJson) ? mediaFileDataUri(a.file) : null; },
     brand: async (client) => {
       const ref = ctx.clients.find((c) => c.id === client.id);
       const ids = [...new Set([client.dashboardId, ...(ref?.dashboardIds ?? [])].filter((v): v is string => !!v))];
-      const [rows, pictures] = await Promise.all([
+      const [rows, filed] = await Promise.all([
         ids.length ? prisma.dashboard.findMany({ where: { id: { in: ids }, hqContextMd: { not: null } }, select: { hqContextMd: true, hqContextAt: true }, orderBy: { hqContextAt: "desc" }, take: 3 }) : [],
-        prisma.creativeAsset.findMany({ where: { alertClientId: { in: [client.clientId, ...(client.aliasIds ?? [])] }, origin: "asset", kind: "image", status: "completed", deletedAt: null, file: { not: null } }, select: { id: true, prompt: true }, orderBy: { createdAt: "desc" }, take: 12 }),
+        prisma.creativeAsset.findMany({ where: { alertClientId: { in: [client.clientId, ...(client.aliasIds ?? [])] }, origin: "asset", kind: "image", status: "completed", deletedAt: null, file: { not: null }, NOT: { paramsJson: { contains: '"board":' } } }, select: { id: true, prompt: true, paramsJson: true }, orderBy: { createdAt: "desc" }, take: 12 }),
       ]);
+      // Joined without being asked: only what was added as an element of the brand (Studio), never what was dropped on a board.
+      const pictures = filed.filter((p) => !droppedOnBoard(p.paramsJson));
       const md = rows.find((d) => isHqContextFresh(d))?.hqContextMd;
       // The logo first when one is named so, then the latest pictures: two at most go with a request.
       const logo = pictures.find((p) => /\blogo/i.test(p.prompt));
       const used = [...(logo ? [logo] : []), ...pictures.filter((p) => p !== logo)].slice(0, 2).map((p) => p.id);
-      return { look: { known: !!md, ...brandLook(md), pictures: used.length, ...(logo ? { logo: assetImage(logo.id) } : {}) }, brief: brandBriefFromHq(md), pictures: used };
+      return { look: { known: !!md, ...brandLook(md), pictures: used.length, images: used.map(assetImage) }, brief: brandBriefFromHq(md), pictures: used };
     },
     engine: async (withPictures) => {
       const list = (await relayFalModels().catch(warn("prix du moteur")));

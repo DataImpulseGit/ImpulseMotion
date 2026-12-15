@@ -554,7 +554,7 @@ export function MoPage() {
     setAsk(null);
     // « Deux autres comme ça », « compare avec la semaine d'avant », « montre les pubs de La Fourche » : the server resolves them against the card at hand, without the model.
     const hqCard = quick || factory ? null : hqConfirmTarget(t, boardStateRef.current?.cards ?? [], via);
-    const fu: QuickFollowUp | null = quick || factory ? null : hqCard ? { kind: "hq_confirm", say: "Je l'enregistre dans HQ." } : parseFollowUpQuick(t, clientsRef.current);
+    const fu: QuickFollowUp | null = quick || factory ? null : hqCard ? { kind: "hq_confirm", say: "Je l'enregistre dans HQ." } : parseFollowUpQuick(t, clientsRef.current, { factory: !!targetCreativesCard()?.runId });
     const plan: QuickResult | QuickFollowUp | null = quick ?? fu;
     const hint = factory ? factory.card : fu?.kind === "more_like_this" ? targetCreativesCard() : fu?.kind === "compare" ? targetKpiCard() : null;
     const hintClient = hint ? cardClientOf(hint, clientsRef.current) : null;

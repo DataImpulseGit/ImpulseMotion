@@ -81,13 +81,18 @@ export function VariationsBody({ card, width, selected, busy, onOp, onAction, on
           ) : <p className="text-[11px] text-ui-fg2">Même marque, même produit : un point change par visuel.</p>}
           {client && (
             <div data-variations-brand className="flex flex-wrap items-center gap-1.5 text-[11px] text-ui-fg2">
-              {brand?.logo && (
-                // eslint-disable-next-line @next/next/no-img-element -- our own file, behind the session
-                <img src={brand.logo} alt="" className="h-5 max-w-16 object-contain" />
-              )}
               <span>Pour <span className="font-medium text-ui-fg">{client}</span></span>
               {brand?.colors.map((c) => <span key={c} title={c} className="h-3.5 w-3.5 rounded-full border border-ui-line" style={{ background: c }} />)}
               {brand?.tone && <span className="min-w-0 truncate" title={brand.tone}>· {brand.tone}</span>}
+            </div>
+          )}
+          {client && brand && !!brand.images?.length && (
+            <div data-variations-pictures className="flex flex-wrap items-center gap-1.5 text-[11px] text-ui-fg2">
+              <span>{other ? "Images envoyées :" : "Envoyées avec ce visuel :"}</span>
+              {brand.images.map((src, i) => (
+                // eslint-disable-next-line @next/next/no-img-element -- our own file, behind the session
+                <img key={src} src={src} alt={`Image de ${client} ${i + 1}`} title={`Élément de marque de ${client}`} className="h-9 w-9 rounded border border-ui-line bg-ui-raised object-contain" />
+              ))}
             </div>
           )}
           {client && brand && !brand.known && <p className="text-[11px] text-ui-fg2">Je n&apos;ai pas la charte de {client}{brand.pictures ? " : je m'appuie sur ses images." : " ni ses images : le résultat sera plus générique."}</p>}

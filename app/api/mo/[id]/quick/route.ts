@@ -90,7 +90,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // An « ask » (one element missing) is settled in the browser with chips: here it is not a quick ask.
   if (quick?.kind === "ask") return new NextResponse(null, { status: 204 });
   const hqCardId = quick ? null : hqConfirmTarget(message, cards, via);
-  const plan: Exclude<QuickResult, { kind: "ask" }> | QuickFollowUp | FactoryIntent | null = factoryCard && fx ? fx : quick ?? (hqCardId ? { kind: "hq_confirm", say: "" } : null) ?? parseFollowUpQuick(message, clients) ?? (fx && copiesTables.length ? fx : null);
+  const creatives = cards.filter((c): c is Extract<MoCard, { type: "creatives" }> => c.type === "creatives" && c.items.length > 0);
+  const atHand = hinted?.type === "creatives" && hinted.items.length ? hinted : freshest(creatives);
+  const plan: Exclude<QuickResult, { kind: "ask" }> | QuickFollowUp | FactoryIntent | null = factoryCard && fx ? fx : quick ?? (hqCardId ? { kind: "hq_confirm", say: "" } : null) ?? parseFollowUpQuick(message, clients, { factory: !!atHand?.runId }) ?? (fx && copiesTables.length ? fx : null);
   if (!plan) return new NextResponse(null, { status: 204 });
   const copiesCard = factoryCard ?? freshest(copiesTables);
 
@@ -217,9 +219,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
       case "more_like_this": {
         // Opens the Variations card, filled in. Nothing is generated from a sentence: its button does (lib/mo/variations-run.ts).
-        const creatives = cards.filter((c): c is Extract<MoCard, { type: "creatives" }> => c.type === "creatives" && c.items.length > 0);
         if (isVariationsCard(hinted) && !hinted.items.length) { shown = hinted.id; say = "La carte est déjà là : rien n'est lancé."; break; }
-        const card = hinted?.type === "creatives" && hinted.items.length ? hinted : freshest(creatives);
+        const card = atHand;
         if (!card) return NextResponse.json({ needs: "card", question: "Montre-moi d'abord le visuel à décliner." }, { status: 428, ...NO_STORE });
         const onScreen = shownItems(card);
         const hot = typeof body.item === "number" && onScreen.includes(body.item) ? body.item : null;

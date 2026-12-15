@@ -44,6 +44,11 @@ describe("S3.1 — les phrases de la bibliothèque", () => {
     expect(follow("les vidéos de Naturalia dans la bibliothèque")).toMatchObject({ own: true, media: "video", brands: ["Naturalia"] });
     expect(follow("montre les pubs de Greenweez")).not.toHaveProperty("media");
   });
+  it("sans verbe : la marque qui n'est pas un client part en direct, le reste non", () => {
+    expect(follow("Les pubs de Greenweez")).toMatchObject({ kind: "competitor_ads", brands: ["Greenweez"], client: null });
+    expect(follow("les pubs vidéo de Greenweez en ligne depuis plus de 30 jours")).toMatchObject({ brands: ["Greenweez"], media: "video", minDays: 30 });
+    for (const s of ["les pubs de Naturalia", "les pubs de Noël", "les pubs de Greenweez sont mieux faites", "les pubs de la semaine", "les pubs de greenweez sont bien"]) expect(follow(s), s).toBeNull();
+  });
   it("chercher une marque dans la bibliothèque, pour un client", () => {
     expect(follow("cherche Biocoop dans la bibliothèque")).toMatchObject({ brands: ["Biocoop"], client: null });
     expect(follow("montre les pubs de Greenweez pour Naturalia")).toMatchObject({ brands: ["Greenweez"], client: { id: "c1" } });
