@@ -66,8 +66,10 @@ export async function moTurnContext(session: MoSession): Promise<MoTurnContext> 
 /**
  * Two stable tool belts, each with its own relay session, so a turn always
  * RESUMES (the relay drops a session whose server list changed):
- *   - « mo » (default): Mo's own tools only — warehouse, generation, Drive, publication, Ad Library.
- *   - « wide »: the same plus the live ads platforms, HQ, the staff belt, the sandbox and the client
+ *   - « mo » (default): Mo's own tools only — warehouse, generation, Drive, publication, Ad Library, and
+ *     HQ (hq_skill, hq_search, hq_read, hq_write: server/hq-mo.mjs). A question about the agency's memory
+ *     or a skill stays here: the wide belt starts eleven servers on another, cold, process.
+ *   - « wide »: the same plus the live ads platforms, the staff belt, the sandbox and the client
  *     warehouses, when the sentence clearly asks for them.
  */
 export function moBeltFor(message: string, dataScope: boolean, opts: { browserCard?: boolean } = {}): { name: "mo" | "wide" | "browser"; servers: string[] } {
@@ -76,13 +78,16 @@ export function moBeltFor(message: string, dataScope: boolean, opts: { browserCa
   if (moBrowserOpen() && (asksForBrowser(message) || (opts.browserCard === true && /\b(continue|vas-y|c'est bon|je suis connecte|connecte|clique|ouvre|va sur|remplis|cree|creer|lance|campagne|ensemble|annonce|budget|suivant|reprends|recommence|ferme)\b/.test(message.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase())))) return { name: "browser", servers: [MO_SERVER, BROWSER_SERVER] };
   const t = message.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
   const live = /\b(en direct|temps reel|insights?|ga4|analytics|trafic|sessions?|audiences?|ciblages?|encheres?|placements?|frequence|statuts?|google ads|tiktok|adset|ensembles? de pub|pixel|evenements? de conversion|catalogue)\b/.test(t);
-  const hq = /\b(hq|contexte|historique|objectifs?|brief|memoire|persona|strategie)\b/.test(t);
+  // « Le fichier du brief dans HQ », « les scripts du skill » : files of HQ, not of the sandbox.
+  const hqNamed = /\b(hq|skills?|memoire de l'agence)\b/.test(t);
   const staff = /\b(sheet|sheets|tableur|excel|feuille|notion|merchant|magento|drive|gmail|agenda|calendar|web|internet|cherche sur)\b/.test(t);
-  const sandbox = /\b(calcul|python|script|graphique avance|fichier|csv|sandbox)\b/.test(t);
+  const sandbox = /\b(calcul|python|graphique avance|csv|sandbox)\b/.test(t) || (!hqNamed && /\b(script|fichier)\b/.test(t));
   const data = dataScope && /\b(commandes?|entrepot|dataset|datasets|ventes? en base|panier|clients? finaux)\b/.test(t);
-  if (!live && !hq && !staff && !sandbox && !data) return { name: "mo", servers: [MO_SERVER] };
-  const servers = new Set<string>([MO_SERVER, ...MCP_SERVER_WHITELIST, TIKTOK_SERVER, HQ_SERVER, ...STAFF_MCP_SERVERS, SANDBOX_SERVER]);
+  if (!live && !staff && !sandbox && !data) return { name: "mo", servers: [MO_SERVER] };
+  const servers = new Set<string>([MO_SERVER, ...MCP_SERVER_WHITELIST, TIKTOK_SERVER, ...STAFF_MCP_SERVERS, SANDBOX_SERVER]);
   if (dataScope) servers.add(CLIENT_DATA_SERVER);
+  // HQ goes through Mo's own tools: the direct server would write without the person's agreement.
+  servers.delete(HQ_SERVER);
   return { name: "wide", servers: [...servers] };
 }
 

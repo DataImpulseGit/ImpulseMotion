@@ -1,6 +1,6 @@
 /**
  * POST /api/mo/[id]/act → one deterministic action on the board (no model):
- *   verdict | creative_metrics | open_editor | drive | competitor_ads | publish_prepare | publish_confirm | upload | sheet
+ *   verdict | creative_metrics | open_editor | drive | competitor_ads | publish_prepare | publish_confirm | upload | sheet | hq_confirm | hq_cancel
  * (lib/mo/act.ts). Staff only, board owned by the caller. Each action is
  * journaled as a « action » line of the board. Answers { say, cardIds, card?,
  * open?, needs?, hq? } or { error } with the status the action chose
@@ -22,6 +22,7 @@ import { createBrandAsset, setAssetFeedback } from "@/lib/studio-assets";
 import { ActError, MO_TABLES_ROOT_FOLDER, parseActRequest, runMoAct, type ActDeps } from "@/lib/mo/act";
 import { appendMoAction, loadBoard, parseMoCards, placeMoCard, rewriteMoCard } from "@/lib/mo/thread";
 import { competitorAds, creativeMetrics, keepTemplate, metaPublishAd, metaTargets, MoToolError, type MoToolContext } from "@/lib/mo/tools";
+import { HqWriteError, cancelHqWrite, confirmHqWrite, hqWriteDeps } from "@/lib/mo/hq-write";
 import { withClientAliases } from "@/lib/mo/intents";
 import { recordMoTurn } from "@/lib/mo/turns";
 
@@ -96,6 +97,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const up = await uploadToFolder(folder.id, { name: monthlyDeckName(doc), mimeType: PPTX_MIME, data: deck.pptx, convertTo: GOOGLE_SLIDES_MIME });
       return { link: up.webViewLink ?? `https://docs.google.com/presentation/d/${up.id}/edit`, slides: deck.slides, missingVisuals: deck.missingVisuals };
     },
+    hqConfirm: (cardId, digest) => confirmHqWrite(hqWriteDeps(ctx), { cardId, clicked: { digest } }),
+    hqCancel: (cardId) => cancelHqWrite(hqWriteDeps(ctx), cardId),
   };
 
   const t0 = Date.now();
@@ -107,8 +110,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const turnId = result.needs ? null : await recordMoTurn({ userId: guard.session.userId, boardId: board.id, path: "act", kind: parsed.action, totalMs, firstCardMs: result.cardIds.length ? totalMs : null });
     return NextResponse.json({ ...result, ...(turnId ? { turnId } : {}) }, NO_STORE);
   } catch (e) {
-    const status = e instanceof ActError || e instanceof MoToolError ? e.status : 500;
-    const message = e instanceof ActError || e instanceof MoToolError ? e.message : "L'action a échoué.";
+    const known = e instanceof ActError || e instanceof MoToolError || e instanceof HqWriteError;
+    const status = known ? e.status : 500;
+    const message = known ? e.message : "L'action a échoué.";
     if (status >= 500) console.error(`[mo/act] ${parsed.action} failed`, e);
     else console.log(`[mo/act] ${parsed.action} ${status} ${Date.now() - t0} ms`);
     return NextResponse.json({ error: message }, { status, ...NO_STORE });

@@ -57,7 +57,12 @@ interface MoCardBase {
   linkLabel?: string;
   /** The fabrique de statics this card belongs to (copies to validate, visuals generated): what « valide 1 à 5 » acts on. */
   runId?: string;
+  /** Something Mo prepared to write in HQ: written only once the person agreed to this very content (lib/mo/hq-write.ts). Never written by the model. */
+  hqDraft?: MoHqDraft;
 }
+
+/** A call to HQ, frozen as it was shown. `digest` ties the agreement to its content. */
+export interface MoHqDraft { tool: string; args: Record<string, unknown>; digest: string; status: "to_confirm" | "writing" | "done" | "failed" | "cancelled"; preparedAt: string; doneAt?: string; error?: string }
 
 /** A publication prepared by Mo (Pilotage draft): confirmed by a click, never sent otherwise. */
 export interface MoPublishAction {
@@ -111,7 +116,7 @@ export type MoCardPayload =
 export type MoCard = MoCardBase & MoCardPayload;
 
 /** What the model writes for one card (before it gets an id and a place). */
-export type MoCardSpec = { title: string; subtitle?: string; ref?: string; clientId?: string; clientName?: string; runId?: string } & MoCardPayload;
+export type MoCardSpec = { title: string; subtitle?: string; ref?: string; clientId?: string; clientName?: string; runId?: string; hqDraft?: MoHqDraft } & MoCardPayload;
 
 /** A card already on the board rewritten by the model: same id and place, new content (and title when given). */
 export type MoCardUpdate = { id: string; title?: string; subtitle?: string } & (MoCardPayload | { type?: undefined });
@@ -120,8 +125,8 @@ export type MoCardUpdate = { id: string; title?: string; subtitle?: string } & (
 export interface MoCardPatch { x?: number; y?: number; w?: number; h?: number; z?: number; minimized?: boolean; removed?: boolean; /** Joins a frame (its id) or leaves it (null). */ frame?: string | null }
 
 /** What the consultant did on the board without the model (journal, lib/mo/act.ts). */
-export type MoActionKind = "verdict" | "creative_metrics" | "open_editor" | "drive" | "competitor_ads" | "publish_prepare" | "publish_confirm" | "upload" | "sheet" | "monthly";
-export const MO_ACTION_KINDS: readonly MoActionKind[] = ["verdict", "creative_metrics", "open_editor", "drive", "competitor_ads", "publish_prepare", "publish_confirm", "upload", "sheet", "monthly"];
+export type MoActionKind = "verdict" | "creative_metrics" | "open_editor" | "drive" | "competitor_ads" | "publish_prepare" | "publish_confirm" | "upload" | "sheet" | "monthly" | "hq";
+export const MO_ACTION_KINDS: readonly MoActionKind[] = ["verdict", "creative_metrics", "open_editor", "drive", "competitor_ads", "publish_prepare", "publish_confirm", "upload", "sheet", "monthly", "hq"];
 export interface MoActionMeta { kind: MoActionKind; clientId?: string; cardIds: string[]; label: string; at: string }
 
 export interface MoMessage {
@@ -535,7 +540,7 @@ export function describeCards(cards: MoCard[]): string {
       case "table": return ` — colonnes : ${c.columns.join(", ")} (${c.rows.length} lignes)`;
       case "kpis": return ` — ${c.items.map((k) => `${k.label} ${k.value}`).join(", ")}`;
       case "chart": return ` — ${c.series.map((s) => s.name).join(", ")} sur ${c.x.length} points`;
-      case "note": return "";
+      case "note": return c.hqDraft ? ` — écriture HQ ${c.hqDraft.status === "to_confirm" ? "préparée, PAS ENCORE écrite : attend l'accord (hq_write confirm=true card=cet id)" : c.hqDraft.status === "done" ? "enregistrée" : c.hqDraft.status === "writing" ? "en cours" : "non enregistrée"}` : "";
       case "ask": return ` — question : ${c.question} (${c.options.join(" / ")})`;
       case "file": return ` — fichier ${c.name}${c.assetId ? ` [asset ${c.assetId}]` : ""}${c.link ? " (dans le Drive)" : ""}`;
       case "action": return ` — publication ${c.status === "sent" ? "envoyée (PAUSED)" : c.status === "failed" ? "en échec" : "à confirmer par la personne"} : ${c.adset} [asset ${c.assetId}]`;

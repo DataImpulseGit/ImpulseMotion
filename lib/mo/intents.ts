@@ -384,7 +384,15 @@ export type QuickFollowUp =
   /** « Compare avec la semaine d'avant » : the figures of the named period beside the KPI card at hand. */
   | { kind: "compare"; period: QuickPeriod | "previous"; periodLabel: string; client: IntentClient | null; say: string }
   /** « Montre les pubs de La Fourche », « les concurrents de Naturalia » : the Meta Ad Library (brands named, or the client's known competitors). */
-  | { kind: "competitor_ads"; brands: string[]; client: IntentClient | null; say: string };
+  | { kind: "competitor_ads"; brands: string[]; client: IntentClient | null; say: string }
+  /** « Quels skills a l'agence ? », « liste les skills monthly » : the list the relay already holds. `query` = what is left of the sentence. */
+  | { kind: "hq_skills"; query: string; say: string }
+  /** « Oui » to the one write in HQ that waits on the board (lib/mo/hq-draft.ts decides, not the sentence alone). */
+  | { kind: "hq_confirm"; say: string };
+
+/** A list of skills is asked for, not the use of one (« applique le skill… » is the model's). */
+const SKILLS_ASK = /^(?:(?:mo|dis moi|stp) )*(?:(?:montre|affiche|liste|donne|sors|fais voir)(?: moi)?|quels? (?:sont|est)|quels?|on a quoi comme|c est quoi|tu as quoi comme|il y a quoi comme)(?: (?:la liste|les?|des?|tous|toutes|nos|mes|tes))* skills?\b(.*)$/;
+const SKILLS_FILLER = /\b(?:de l agence|de l equipe|de hq|dans hq|sur hq|hq|disponibles?|tu as|as tu|on a|a t on|a l agence|avons nous|existent|il y a|y a t il|pour|sur|les?|la|des?|du|stp|s il te plait|merci|qui|parlent?|en ce moment)\b/g;
 
 const MAKE_VERBS = /\b(cree|crees|creer|creons|fais|fait|faire|faisons|genere|generes|generer|generons|propose|proposes|refais|refaire|sors|produis|ponds|imagine|decline|declines|decliner|encore|il m en faut|j en veux|je veux|donne)\b/;
 const LIKE_THIS = /\b(comme ca|comme celle (la|ci)|comme celles (la|ci)|dans le meme esprit|du meme genre|dans le meme style|du meme style|similaires?|pareils?|pareilles?|variantes?|declinaisons?|la meme|les memes|dans cette veine|sur ce modele|sur cette base|a partir de (ca|celle (la|ci)|celles (la|ci))|qui font ca|comme (la|les) (premiere|deuxieme|derniere|precedente)s?)\b/;
@@ -406,6 +414,13 @@ export function parseFollowUpQuick(text: string, clients: IntentClient[]): Quick
   const t = fold(text);
   if (!t || t.length > 140) return null;
   const words = t.split(" ").filter(Boolean);
+
+  const skills = t.match(SKILLS_ASK);
+  if (skills) {
+    const query = skills[1].replace(SKILLS_FILLER, " ").replace(/\s+/g, " ").trim();
+    // More than a topic of two words: a question about skills, the model's.
+    return query.split(" ").length <= 2 && !/\b(applique|lis|cree|modifie|ameliore|pourquoi|comment|et)\b/.test(t) ? { kind: "hq_skills", query, say: "" } : null;
+  }
 
   // Comparison with another period (figures only: a creatives comparison is the model's).
   if (COMPARE_WORDS.test(t) && !CREA_WORDS.test(t) && !/\b(pourquoi|explique|google|tiktok)\b/.test(t)) {
@@ -505,6 +520,8 @@ export function ghostTitle(text: string, quick: QuickResult | QuickFollowUp | nu
   if (quick && quick.kind === "more_like_this") return `${quick.n} visuel${quick.n > 1 ? "s" : ""} en préparation`;
   if (quick && quick.kind === "compare") return `Chiffres · ${quick.periodLabel}`;
   if (quick && quick.kind === "competitor_ads") return quick.brands.length ? `Pubs ${quick.brands.join(" et ")}` : `Concurrents de ${quick.client?.name ?? "…"}`;
+  if (quick && quick.kind === "hq_confirm") return "HQ";
+  if (quick && quick.kind === "hq_skills") return "Skills de l'agence";
   const clean = text.replace(/\s+/g, " ").trim().replace(/^(hello|salut|bonjour|hey|ok)\s+mo[,\s]*/i, "").replace(/^mo[,\s]+/i, "");
   const short = clean.length > 60 ? clean.slice(0, 59).trimEnd() + "…" : clean;
   return short ? short.charAt(0).toUpperCase() + short.slice(1) : "En cours";

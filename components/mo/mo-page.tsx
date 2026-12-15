@@ -28,6 +28,7 @@ import { pageTitle, type MoPages } from "@/lib/mo/pages";
 import { localDay, type JournalEntry } from "@/lib/mo/journal";
 import type { CreativeAction } from "@/components/mo/card-actions";
 import { Composer, type ComposerAsk, type ComposerHandle } from "@/components/mo/composer";
+import { hqConfirmTarget } from "@/lib/mo/hq-draft";
 import { warmMoBoard } from "@/components/mo/warm";
 import { createBoardWatch, LIVE_POLL_MS, oneAtATime } from "@/lib/mo/live-cards";
 import { WaveCanvas, type WaveMood } from "@/components/mo/wave-canvas";
@@ -459,13 +460,14 @@ export function MoPage() {
     }
     setAsk(null);
     // « Deux autres comme ça », « compare avec la semaine d'avant », « montre les pubs de La Fourche » : the server resolves them against the card at hand, without the model.
-    const fu: QuickFollowUp | null = quick || factory ? null : parseFollowUpQuick(t, clientsRef.current);
+    const hqCard = quick || factory ? null : hqConfirmTarget(t, boardStateRef.current?.cards ?? []);
+    const fu: QuickFollowUp | null = quick || factory ? null : hqCard ? { kind: "hq_confirm", say: "Je l'enregistre dans HQ." } : parseFollowUpQuick(t, clientsRef.current);
     const plan: QuickResult | QuickFollowUp | null = quick ?? fu;
     const hint = factory ? factory.card : fu?.kind === "more_like_this" ? targetCreativesCard() : fu?.kind === "compare" ? targetKpiCard() : null;
     const hintClient = hint ? cardClientOf(hint, clientsRef.current) : null;
     setBoard((b) => (b ? { ...b, messages: [...b.messages, { role: "user", content: t, at: new Date().toISOString() }] } : b));
     // The copies table is rewritten in place: no ghost for a fabrique step.
-    if (!factory) placeGhost(t, plan, hintClient);
+    if (!factory && !hqCard) placeGhost(t, plan, hintClient);
     // « Les créas de Cours Legendre cette semaine », « le CPA de Naturalia ce mois-ci » : the app runs the tool itself, no model, 3 seconds.
     if (plan || factory) {
       const turn = startTurn("quick");
@@ -828,6 +830,8 @@ export function MoPage() {
       .catch(() => setError("Le monthly n'a pas pu être enregistré."));
   }, [act]);
 
+  /** A write prepared for HQ: the click is the agreement to what the card shows. */
+  const onHqDraft = useCallback((cardId: string, digest: string | null) => { void act(digest ? { action: "hq_confirm", cardId, digest } : { action: "hq_cancel", cardId }, { cardId, key: "hq" }); }, [act]);
   const onConfirmPublish = useCallback((cardId: string, edits: PublishEdits) => { void act({ action: "publish_confirm", cardId, ...edits }, { cardId, key: "confirm" }); }, [act]);
   /** « Google Sheet » in a card's header (or S on the selected card): its rows exported, the link lands on the card. */
   const onCardAction = useCallback((cardId: string, action: WholeCardAction) => { if (action === "sheet") void act({ action: "sheet", cardId }, { cardId, key: "sheet" }); }, [act]);
@@ -1066,7 +1070,7 @@ export function MoPage() {
           <MoCardView key={c.id} card={c} fresh={fresh.has(c.id)} delayMs={(freshOrder.get(c.id) ?? 0) * 60} selected={selected.has(c.id)} refTitle={c.ref ? titles.get(c.ref) ?? null : null} getK={getK}
             onMove={onMove} onMoveEnd={onMoveEnd} onResizeStart={onResizeStart} onResize={onResize} onResizeEnd={onResizeEnd}
             onFront={onFront} onSelect={onSelect} onToggle={onToggle} onClose={onClose} onFocusRef={onFocusRef} onHoverRef={onHoverRef} onAnswer={onAnswer}
-            onItemAction={onItemAction} onItemHover={onItemHover} onConfirmPublish={onConfirmPublish} onTableEdit={onTableEdit} onMonthly={onMonthly} onCardAction={onCardAction} busy={acting?.cardId === c.id ? acting.key : null} />
+            onItemAction={onItemAction} onItemHover={onItemHover} onConfirmPublish={onConfirmPublish} onTableEdit={onTableEdit} onMonthly={onMonthly} onHqDraft={onHqDraft} onCardAction={onCardAction} busy={acting?.cardId === c.id ? acting.key : null} />
         ))}
         {ghost && <MoGhostCard ghost={ghost} onRetry={() => { setGhost(null); void send(ghost.text); }} onClose={() => setGhost(null)} />}
         {uploads.map((up) => <MoUploadCard key={up.id} up={up} onClose={() => { if (up.preview) URL.revokeObjectURL(up.preview); setUploads((u) => u.filter((x) => x.id !== up.id)); }} />)}

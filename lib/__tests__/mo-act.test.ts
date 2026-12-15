@@ -118,6 +118,8 @@ function fakeDeps(cards: MoCard[], over: Partial<ActDeps> = {}) {
     sheetFolder: vi.fn(async (dashboardId: string | null) => ({ id: dashboardId ? `tables_${dashboardId}` : "root_tables" })),
     createSheet: vi.fn(async () => ({ id: "sheet1", webViewLink: "https://docs.google.com/spreadsheets/d/sheet1/edit" })),
     publishMonthly: vi.fn(async () => ({ link: "https://docs.google.com/presentation/d/deck1/edit", slides: 9, missingVisuals: 0 })),
+    hqConfirm: vi.fn(async (cardId: string) => ({ card: store.cards.find((c) => c.id === cardId)!, say: "C'est enregistré dans HQ." })),
+    hqCancel: vi.fn(async (cardId: string) => ({ card: store.cards.find((c) => c.id === cardId)!, say: "Annulé, rien n'a été écrit dans HQ." })),
     ...over,
   };
   return { deps, store };

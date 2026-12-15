@@ -8,7 +8,8 @@
  * pubs de La Fourche » / « les concurrents de X » (Ad Library). Mo's sentence
  * is templated. One read of the board, one write (lib/mo/thread.ts
  * storeMoQuickTurn); the answer carries the whole board so the browser shows
- * the cards without a second round trip.
+ * the cards without a second round trip. « Quels skills a l'agence ? » is the
+ * list the relay holds (server/hq-mo.mjs).
  *   → 200 { say, cardIds, cards, messages, turnId, rewritten? }
  *   → 204                        not a quick ask after all (the browser then goes the normal way)
  *   → 409                        Mo is already answering on this board
@@ -34,6 +35,8 @@ import { competitorChips } from "@/lib/competitors-core";
 import { newCardId, type MoCard, type MoCardSpec } from "@/lib/mo/model";
 import type { LayoutItem } from "@/lib/mo/frames";
 import { loadBoard, parseMoCards, storeMoQuickTurn } from "@/lib/mo/thread";
+import { hqConfirmTarget } from "@/lib/mo/hq-draft";
+import { HqWriteError, confirmHqWrite, hqWriteDeps, moHqRelay } from "@/lib/mo/hq-write";
 import { recordMoTurn } from "@/lib/mo/turns";
 import { MoToolError, runMoTool, periodRange, type MoToolContext } from "@/lib/mo/tools";
 
@@ -79,7 +82,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const quick = factoryCard ? null : parseQuickIntent(message, clients);
   // An « ask » (one element missing) is settled in the browser with chips: here it is not a quick ask.
   if (quick?.kind === "ask") return new NextResponse(null, { status: 204 });
-  const plan: QuickIntent | QuickFollowUp | FactoryIntent | null = factoryCard && fx ? fx : quick ?? parseFollowUpQuick(message, clients) ?? (fx && copiesTables.length ? fx : null);
+  const hqCardId = quick ? null : hqConfirmTarget(message, cards, via);
+  const plan: QuickIntent | QuickFollowUp | FactoryIntent | null = factoryCard && fx ? fx : quick ?? (hqCardId ? { kind: "hq_confirm", say: "" } : null) ?? parseFollowUpQuick(message, clients) ?? (fx && copiesTables.length ? fx : null);
   if (!plan) return new NextResponse(null, { status: 204 });
   const copiesCard = factoryCard ?? freshest(copiesTables);
 
@@ -169,6 +173,22 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         break;
       }
 
+      case "hq_confirm": {
+        if (!hqCardId) return new NextResponse(null, { status: 204 });
+        // The draft is claimed and rewritten on the board: it is read again before the turn is stored.
+        touched = true;
+        say = (await confirmHqWrite(hqWriteDeps(ctx), { cardId: hqCardId, said: ctx.said })).say;
+        break;
+      }
+
+      case "hq_skills": {
+        const { result } = await moHqRelay<Array<{ slug: string; summary: string }>>({ userId: ctx.userId, boardId: ctx.boardId }, "skills", plan.query ? { query: plan.query } : {});
+        const n = result.length;
+        say = n ? `Voilà ${n > 1 ? `les ${n} skills` : "le skill"}${plan.query ? ` sur « ${plan.query} »` : " de l'agence"}.` : `Je ne trouve pas de skill${plan.query ? ` sur « ${plan.query} »` : ""} dans HQ.`;
+        if (n) specs = [{ type: "table", title: plan.query ? `Skills · ${plan.query}` : "Skills de l'agence", subtitle: "HQ", columns: ["Skill", "À quoi il sert"], rows: result.map((s) => [s.slug, s.summary || "—"]) }];
+        break;
+      }
+
       case "more_like_this": {
         const creatives = cards.filter((c): c is Extract<MoCard, { type: "creatives" }> => c.type === "creatives" && c.items.length > 0);
         const card = hinted?.type === "creatives" && hinted.items.length ? hinted : freshest(creatives);
@@ -225,8 +245,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }
     }
   } catch (e) {
-    const msg = e instanceof MoToolError ? e.message : "l'entrepôt n'a pas répondu";
-    if (!(e instanceof MoToolError)) console.error(`[mo/quick] ${plan.kind} failed`, e);
+    const msg = e instanceof MoToolError || e instanceof HqWriteError ? e.message : "l'entrepôt n'a pas répondu";
+    if (!(e instanceof MoToolError || e instanceof HqWriteError)) console.error(`[mo/quick] ${plan.kind} failed`, e);
     say = `Je n'ai pas pu : ${msg}`;
     specs = [];
   }

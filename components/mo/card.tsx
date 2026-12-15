@@ -14,6 +14,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Globe, Presentation } from "lucide-react";
 import { MoBrowserBody } from "@/components/mo/browser-body";
 import { SheetTable } from "@/components/mo/sheet-table";
+import { HqDraftBody } from "@/components/mo/hq-draft";
 import { CREATIVE_DRAG_TYPE, MonthlyCardBody, type MonthlyOp } from "@/components/mo/monthly-card";
 import type { SheetEdit } from "@/lib/mo/sheet";
 import { ArrowDownRight, ArrowUpRight, BarChart3, Check, ChevronDown, ChevronUp, ExternalLink, FileSpreadsheet, FileText, FileUp, Frame, HardDrive, Image as ImageIcon, LayoutGrid, Link2, Loader2, MessageCircleQuestion, Minus, Rocket, RotateCcw, Send, StickyNote, Table2, TrendingUp, X } from "lucide-react";
@@ -68,6 +69,8 @@ export interface MoCardViewProps {
   onTableEdit?: (id: string, edit: SheetEdit) => void;
   /** The monthly workshop: an edit, a creative dropped in, the publication (components/mo/monthly-card.tsx). */
   onMonthly?: (id: string, op: MonthlyOp) => void;
+  /** A write prepared for HQ: confirmed (digest of what is shown), or dropped (null). */
+  onHqDraft?: (id: string, digest: string | null) => void;
   /** « Google Sheet » in the header of a table / KPI / creatives card (or S on the selected card). */
   onCardAction?: (id: string, action: WholeCardAction) => void;
   busy?: CardBusy;
@@ -97,7 +100,7 @@ export function Handle({ dir, cls, cursor, cardId, getK, onStart, onResize, onEn
   return <div data-handle={dir} data-card-id={cardId} className={`absolute z-10 ${cls} ${cursor} touch-none`} {...drag} />;
 }
 
-export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, selected, refTitle, getK, onMove, onMoveEnd, onResizeStart, onResize, onResizeEnd, onFront, onSelect, onToggle, onClose, onFocusRef, onHoverRef, onAnswer, onItemAction, onItemHover, onConfirmPublish, onTableEdit, onMonthly, onCardAction, busy = null }: MoCardViewProps) {
+export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, selected, refTitle, getK, onMove, onMoveEnd, onResizeStart, onResize, onResizeEnd, onFront, onSelect, onToggle, onClose, onFocusRef, onHoverRef, onAnswer, onItemAction, onItemHover, onConfirmPublish, onTableEdit, onMonthly, onHqDraft, onCardAction, busy = null }: MoCardViewProps) {
   const el = useRef<HTMLDivElement>(null);
   const Icon = ICONS[card.type] ?? BarChart3;
   const h = card.minimized ? MIN_HEADER_H : card.h ?? CARD_SIZES[card.type].h;
@@ -168,7 +171,8 @@ export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, s
               onItemAction={onItemAction ? (i, a) => onItemAction(card.id, i, a) : undefined} onItemHover={onItemHover ? (i) => onItemHover(card.id, i) : undefined}
               onConfirmPublish={onConfirmPublish ? (edits) => onConfirmPublish(card.id, edits) : undefined}
               onTableEdit={onTableEdit ? (edit) => onTableEdit(card.id, edit) : undefined}
-              onMonthly={onMonthly ? (op) => onMonthly(card.id, op) : undefined} />
+              onMonthly={onMonthly ? (op) => onMonthly(card.id, op) : undefined}
+              onHqDraft={onHqDraft ? (digest) => onHqDraft(card.id, digest) : undefined} />
           </div>
           <div className="flex items-center gap-2 px-3.5 py-1.5 border-t border-ui-line text-[10px] text-ui-muted select-none">
             <span className="truncate" title={card.subtitle ?? ""}>{card.subtitle || "Source non précisée"}</span>
@@ -268,14 +272,14 @@ function relativeTime(iso: string): string {
   return new Date(t).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
 }
 
-function CardBody({ card, width, selected, busy, onAnswer, onItemAction, onItemHover, onConfirmPublish, onTableEdit, onMonthly }: { card: MoCard; width: number; selected: boolean; busy: CardBusy; onAnswer?: (option: string) => void; onItemAction?: (index: number, action: CreativeAction) => void; onItemHover?: (index: number | null) => void; onConfirmPublish?: (edits: PublishEdits) => void; onTableEdit?: (edit: SheetEdit) => void; onMonthly?: (op: MonthlyOp) => void }) {
+function CardBody({ card, width, selected, busy, onAnswer, onItemAction, onItemHover, onConfirmPublish, onTableEdit, onMonthly, onHqDraft }: { card: MoCard; width: number; selected: boolean; busy: CardBusy; onAnswer?: (option: string) => void; onItemAction?: (index: number, action: CreativeAction) => void; onItemHover?: (index: number | null) => void; onConfirmPublish?: (edits: PublishEdits) => void; onTableEdit?: (edit: SheetEdit) => void; onMonthly?: (op: MonthlyOp) => void; onHqDraft?: (digest: string | null) => void }) {
   switch (card.type) {
     case "ask": return <Ask question={card.question} options={card.options} onAnswer={onAnswer} />;
     case "kpis": return <Kpis items={card.items} width={width} />;
     case "table": return <SheetTable card={card} active={selected} onEdit={onTableEdit} />;
     case "chart": return <Chart kind={card.kind} series={card.series} unit={card.unit} labels={card.x} width={width} />;
     case "creatives": return <Creatives cardId={card.id} items={card.items} width={width} selected={selected} busy={busy} onAction={onItemAction} onHover={onItemHover} />;
-    case "note": return <AiMarkdown content={card.markdown} filesBase={null} className="prose-xs" />;
+    case "note": return card.hqDraft ? <HqDraftBody draft={card.hqDraft} busy={busy === "hq"} onConfirm={onHqDraft} onCancel={onHqDraft ? () => onHqDraft(null) : undefined} /> : <AiMarkdown content={card.markdown} filesBase={null} className="prose-xs" />;
     case "file": return <FileBody card={card} />;
     case "action": return <PublishBody card={card} busy={busy === "confirm"} onConfirm={onConfirmPublish} />;
     // Frames are drawn by MoFrameView (components/mo/frame.tsx), never as a card body.

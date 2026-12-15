@@ -505,7 +505,7 @@ function moHqBlock(sessionKey) {
   if (moIndexPins.size > 200) moIndexPins.delete(moIndexPins.keys().next().value);
   return block;
 }
-const HQ_MO_OPS = { search: hqMo.search, skill: hqMo.skill, read: hqMo.read, check: hqMo.check, write: hqMo.write };
+const HQ_MO_OPS = { search: hqMo.search, skill: hqMo.skill, read: hqMo.read, check: hqMo.check, write: hqMo.write, skills: hqMo.skills };
 const MO_ID_RE = /^[A-Za-z0-9_-]{6,60}$/;
 
 // Notion de l'agence : serveur MCP n8n (workflow « Notion_MCP_Server »,

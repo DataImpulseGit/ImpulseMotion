@@ -11,6 +11,7 @@
  *   meta_publish_ad    a new Meta ad from a generated visual: a Pilotage action, prepared then sent on an explicit « oui » (created PAUSED, journaled in HQ)
  *   competitor_ads     the ads a brand runs right now (Meta Ad Library, public page read by the relay), posted as a card
  *   keep_template      one of them kept as a template (swipe file) of the client, analysed by the AI
+ *   hq_write           a write in HQ, prepared as a card then confirmed by the person (lib/mo/hq-write.ts)
  *   brand_playbook / factory_propose / factory_approve / factory_generate   the fabrique de statics (lib/mo/factory-tools.ts)
  *
  * Every tool takes `client` = a name said out loud or an id; it is resolved
@@ -46,13 +47,14 @@ import { analyseTemplate } from "@/lib/creas/analysis";
 import { ownAdTemplateSource } from "@/lib/creas/templates";
 import { dataUriToRelayImage } from "@/lib/creas/media";
 import { relayUpload } from "@/lib/studio";
+import { HqWriteError, confirmHqWrite, hqWriteDeps, prepareHqWrite } from "@/lib/mo/hq-write";
 import type { MoCard, MoCardSpec } from "@/lib/mo/model";
 import { creativeFigures, MONTHLY_BADGES, MONTHLY_LISTS, PLATFORM_LABELS, applyMonthlyEdit, capitalize, describeMonthly, lastCompleteMonth, monthLabel, monthRange, monthlyChecks, parseMonth, sanitizeMonthlyDoc, type MonthlyCreative, type MonthlyDoc, type MonthlyKpi, type MonthlyListKey, type MonthlySection, type MonthlyTable } from "@/lib/mo/monthly";
 import { parseDisplayNumber } from "@/lib/sheet-values";
 import type { Playbook, PlaybookCandidate } from "@/lib/creas/playbook-doc";
 import { brandPlaybook, factoryApprove, factoryGenerate, factoryPropose, factoryPublish, factoryVariations, type FactoryToolDeps } from "@/lib/mo/factory-tools";
 
-export const MO_TOOL_NAMES = ["creatives", "metrics", "creative_metrics", "generate_creatives", "meta_targets", "meta_publish_ad", "competitor_ads", "keep_template", "brand_playbook", "factory_propose", "factory_approve", "factory_generate", "factory_variations", "factory_publish", "table_format", "monthly_start", "monthly_write"] as const;
+export const MO_TOOL_NAMES = ["creatives", "metrics", "creative_metrics", "generate_creatives", "meta_targets", "meta_publish_ad", "competitor_ads", "keep_template", "brand_playbook", "factory_propose", "factory_approve", "factory_generate", "factory_variations", "factory_publish", "table_format", "monthly_start", "monthly_write", "hq_write"] as const;
 export type MoToolName = (typeof MO_TOOL_NAMES)[number];
 
 export interface MoToolContext {
@@ -814,6 +816,7 @@ export async function runMoTool(ctx: MoToolContext, tool: string, args: unknown)
     case "table_format": return tableFormat(ctx, a);
     case "monthly_start": return monthlyStart(ctx, a);
     case "monthly_write": return monthlyWrite(ctx, a);
+    case "hq_write": return hqWrite(ctx, a);
     case "brand_playbook": return brandPlaybook(factoryDeps(ctx), a);
     case "factory_propose": return factoryPropose(factoryDeps(ctx), a);
     case "factory_approve": return factoryApprove(factoryDeps(ctx), a);
@@ -905,6 +908,37 @@ export async function monthlyStart(ctx: MoToolContext, a: Args): Promise<ToolRes
     ...(missing.length ? { missing: `Chiffres non lus pour : ${missing.join(", ")} (dis-le).` } : {}),
     next: "Demande à la personne le CONTEXTE du mois (ce qui a changé : budget, lancements, offres, incidents) et les next steps du mois précédent, puis rédige avec monthly_write. Elle peut glisser d'autres créas depuis une carte de créas, donner un verdict à chacune, et publier en Google Slides depuis la carte.",
   };
+}
+
+/** Writes in HQ: `confirm` alone never writes, the agreement is read from the board (lib/mo/hq-write.ts). */
+export async function hqWrite(ctx: MoToolContext, a: Args): Promise<ToolResult> {
+  const tool = str(a.tool, 60);
+  const args = a.args && typeof a.args === "object" && !Array.isArray(a.args) ? { ...(a.args as Args) } : undefined;
+  try {
+    if (a.confirm === true) {
+      const cardId = str(a.card, 24);
+      if (!cardId) throw new MoToolError("Quelle carte ? Donne l'id de la carte préparée (card).");
+      const r = await confirmHqWrite(hqWriteDeps(ctx), { cardId, ...(ctx.said ? { said: ctx.said } : {}), expect: { ...(tool ? { tool } : {}), ...(args ? { args } : {}) } });
+      return { updated_card: r.card.id, written: true, say_hint: r.say };
+    }
+    if (!tool || !args) throw new MoToolError("Donne tool et args (le texte complet à écrire).");
+    let client = str(a.client) ? (await resolveClient(ctx, a.client)).client : null;
+    if (tool === "hq_project_journal_append") {
+      if (client && !client.hqSlug) throw new MoToolError(`${client.name} n'a pas de dossier HQ rattaché (page HQ des administrateurs).`, 404);
+      if (client) {
+        // The folder is the client's, not a name the model would have guessed.
+        if (args.project !== undefined && args.project !== client.hqSlug) throw new MoToolError(`Le dossier HQ de ${client.name} est « ${client.hqSlug} », pas « ${str(args.project, 80)} ».`);
+        args.project = client.hqSlug;
+      } else if (typeof args.project === "string") {
+        const session = await sessionOf(ctx);
+        client = (ctx.registry?.clients ?? await listClientRegistry(await getAccountScope(session))).find((c) => c.hqSlug === args.project) ?? null;
+      }
+    }
+    return await prepareHqWrite(hqWriteDeps(ctx), { tool, args, ...(client ? { client: { id: client.id, name: client.name } } : {}) });
+  } catch (e) {
+    if (e instanceof HqWriteError) throw new MoToolError(e.message, e.status);
+    throw e;
+  }
 }
 
 const LIST_ARGS: Record<string, MonthlyListKey> = { previous: "previous", done: "done", todo: "todo", learnings: "learnings", next_steps: "nextSteps", budget: "budget" };

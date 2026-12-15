@@ -42,7 +42,10 @@ export type ActRequest =
   /** The monthly workshop (lib/mo/monthly.ts): a text, a verdict, a creative removed — or one dropped in from a creatives card (`from`). */
   | { action: "monthly"; cardId: string; edit: MonthlyEdit; from?: { cardId: string; item: number; section: string; at?: number } }
   /** « Publier en Google Slides » : the deck of a monthly card, in the client's Drive. */
-  | { action: "monthly_publish"; cardId: string };
+  | { action: "monthly_publish"; cardId: string }
+  /** « Confirmer » / « Annuler » on a card prepared for HQ (lib/mo/hq-write.ts); `digest` = the content the person had under the eyes. */
+  | { action: "hq_confirm"; cardId: string; digest: string }
+  | { action: "hq_cancel"; cardId: string };
 
 const CARD_ID_RE = /^[a-z0-9]{3,24}$/i;
 const CLIENT_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
@@ -116,6 +119,12 @@ export function parseActRequest(body: unknown): ActRequest | { error: string } {
       const cardId = str(b.cardId, 24);
       return CARD_ID_RE.test(cardId) ? { action: "monthly_publish", cardId } : { error: "Carte inconnue." };
     }
+    case "hq_confirm": {
+      const bad = needCard(); if (bad) return bad;
+      const digest = str(b.digest, 64);
+      return /^[a-f0-9]{32}$/.test(digest) ? { action: "hq_confirm", cardId, digest } : { error: "Écriture illisible : recharge le tableau." };
+    }
+    case "hq_cancel": return needCard() ?? { action: "hq_cancel", cardId };
     case "table": {
       const cardId = str(b.cardId, 24);
       if (!CARD_ID_RE.test(cardId)) return { error: "Carte inconnue." };
@@ -347,6 +356,9 @@ export interface ActDeps {
   createSheet(folderId: string, name: string, columns: string[], rows: SheetCell[][], look?: { styles?: XlsxStyles; autoFilter?: boolean }): Promise<{ id: string; webViewLink: string | null }>;
   /** lib/mo/monthly-deck + Drive: the deck of a monthly, built and uploaded as Google Slides into the client's « Monthly » folder (or « Mo – Monthly » under the root). */
   publishMonthly(doc: MonthlyDoc, dashboardId: string | null): Promise<{ link: string; slides: number; missingVisuals: number }>;
+  /** lib/mo/hq-write: the click is the agreement. */
+  hqConfirm(cardId: string, digest: string): Promise<{ card: MoCard; say: string }>;
+  hqCancel(cardId: string): Promise<{ card: MoCard; say: string }>;
 }
 
 export interface ActResult {
@@ -374,6 +386,10 @@ const creativesCard = (card: MoCard | undefined, index: number): { card: Extract
 
 /** Runs one action for the caller; throws ActError (message for the person, HTTP status). */
 export async function runMoAct(req: ActRequest, deps: ActDeps, who: string): Promise<ActResult> {
+  if (req.action === "hq_confirm" || req.action === "hq_cancel") {
+    const r = req.action === "hq_confirm" ? await deps.hqConfirm(req.cardId, req.digest) : await deps.hqCancel(req.cardId);
+    return { say: r.say, cardIds: [r.card.id], card: r.card };
+  }
   const cards = await deps.loadCards();
   const clients = await deps.clients();
   const find = (id: string) => cards.find((c) => c.id === id);

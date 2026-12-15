@@ -352,5 +352,14 @@ export function createHqMo({ call, listTools, company, needsSignIn = () => false
     } catch (e) { throw failure(e); }
   }
 
-  return { promptBlock, refreshIndex, search, skill, read, check, write, skills: () => index.skills.map(({ slug, summary }) => ({ slug, summary })), state: () => ({ skills: index.skills.length, indexedAt: index.at || null, tools: tools.schemas.size, needsSignIn: needsSignIn() }) };
+  /** The skills of the agency, for a card (no model): all of them, or the ones that match. */
+  async function skills({ query } = {}) {
+    if (!index.skills.length) await refreshIndex();
+    if (!index.skills.length) throw new Error(downMessage() ?? "HQ indisponible : la liste des skills n'a pas pu être lue.");
+    const q = foldText(query ?? "");
+    const list = q ? index.skills.filter((s) => q.split(" ").every((w) => foldText(`${s.slug} ${s.summary}`).includes(w))) : index.skills;
+    return list.map(({ slug, summary }) => ({ slug, summary }));
+  }
+
+  return { promptBlock, refreshIndex, search, skill, read, check, write, skills, state: () => ({ skills: index.skills.length, indexedAt: index.at || null, tools: tools.schemas.size, needsSignIn: needsSignIn() }) };
 }
