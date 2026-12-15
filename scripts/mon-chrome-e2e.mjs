@@ -99,11 +99,16 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const PORT = server.address().port;
 
 const ext = path.join(WORK, "extension"); fs.cpSync(path.join(ROOT, "extension"), ext, { recursive: true });
+// Another extension, like a password manager: it puts a frame of its own in the page when asked.
+const foreign = path.join(WORK, "autre"); fs.mkdirSync(foreign);
+fs.writeFileSync(path.join(foreign, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Autre", version: "1", content_scripts: [{ matches: ["https://ads.google.com/*"], js: ["c.js"] }], web_accessible_resources: [{ resources: ["f.html"], matches: ["<all_urls>"] }] }));
+fs.writeFileSync(path.join(foreign, "c.js"), `addEventListener("autre",()=>{const f=document.createElement("iframe");f.id="autre";f.src=chrome.runtime.getURL("f.html");document.body.append(f)});addEventListener("autre-fin",()=>document.getElementById("autre")?.remove());`);
+fs.writeFileSync(path.join(foreign, "f.html"), "autre");
 const xvfb = spawn("/usr/bin/Xvfb", [DISPLAY, "-screen", "0", "1400x950x24", "-nolisten", "tcp"], { stdio: "ignore" }); await sleep(800);
 let browser = null;
 try {
   browser = await puppeteer.launch({
-    executablePath: CHROMIUM, headless: false, defaultViewport: null, userDataDir: path.join(WORK, "profile"), enableExtensions: [ext], acceptInsecureCerts: true, env: { ...process.env, DISPLAY },
+    executablePath: CHROMIUM, headless: false, defaultViewport: null, userDataDir: path.join(WORK, "profile"), enableExtensions: [ext, foreign], acceptInsecureCerts: true, env: { ...process.env, DISPLAY },
     args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--ignore-certificate-errors", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--window-size=1300,900", `--host-resolver-rules=MAP * 127.0.0.1:${PORT}`],
   });
   console.log(await browser.version());
@@ -133,7 +138,7 @@ try {
   const shown = await p1.evaluate(() => document.body.innerText);
   check("la fenêtre dit le site et la personne", /Google Ads · ads\.google\.com/.test(shown) && /Connecté à Mo : Testeuse/.test(shown), shown);
   await p1.screenshot({ path: path.join(SHOTS, "popup.png") }).catch(() => undefined);
-  await p1.click("#main");
+  await p1.click("#second");
   await mo.waitForFunction(() => window.state?.phase === "live", { timeout: 20_000 }).catch(() => undefined);
   check("partage en direct", await mo.evaluate(() => state?.phase) === "live", JSON.stringify(await mo.evaluate(() => state)));
   await ads.bringToFront(); await sleep(1500);
@@ -300,7 +305,7 @@ try {
   console.log(`cibles encore attachées (puppeteer compris) : ${attached}`);
 
   // Shared again, then the Mo page is closed.
-  await ads.bringToFront(); await ads.goto("https://ads.google.com/cadres", { waitUntil: "load" }); const p2 = await popup(); await p2.click("#main"); await mo.waitForFunction(() => window.state?.phase === "live", { timeout: 20_000 }); await sleep(500);
+  await ads.bringToFront(); await ads.goto("https://ads.google.com/cadres", { waitUntil: "load" }); const p2 = await popup(); await p2.click("#second"); await mo.waitForFunction(() => window.state?.phase === "live", { timeout: 20_000 }); await sleep(500);
   // These frames were there before the sharing: Chrome gave them nothing by itself.
   await sleep(9000);
   for (const [what, id] of [["dans un cadre hors liste, même site", "#nid"], ["dans un cadre hors liste, autre site", "#nid2"], ["18e de la page", "#f18"]]) {
@@ -321,8 +326,8 @@ try {
   const waitFor = (re) => card.waitForFunction((s) => new RegExp(s).test(document.body.innerText), { timeout: 8000 }, re.source).then(() => true, () => false);
   await card.goto("https://impulsemotion.ai/carte?sans"); check("carte : 4 étapes sans l'extension", await waitFor(/Relie ton Chrome à Mo/) && (await card.evaluate(() => document.querySelectorAll("ol > li").length)) === 4); await snapCard("installer-clair");
   await card.goto("https://impulsemotion.ai/carte?sans&sombre"); await waitFor(/Relie ton Chrome/); await snapCard("installer-sombre");
-  await card.goto("https://impulsemotion.ai/carte"); check("carte : passe seule au choix de l'onglet", await waitFor(/Choisis l'onglet à partager/)); await snapCard("choisir");
-  await ads.bringToFront(); const p3 = await popup(); await p3.click("#main");
+  await card.goto("https://impulsemotion.ai/carte"); check("carte : passe seule au choix de l'onglet", await waitFor(/Autorise Mo dans ton Chrome/)); await snapCard("choisir");
+  await ads.bringToFront(); const p3 = await popup(); await p3.click("#second");
   check("carte : en direct", await waitFor(/Google Ads/) && await card.waitForFunction(() => document.querySelector("img")?.naturalWidth > 100, { timeout: 15_000 }).then(() => true, () => false), await says()); await snapCard("direct");
   snap = await act("snapshot"); await act("type", { index: idx(/Nom de la campagne/), text: "Noël 2026" });
   check("carte : dernière action, sans la valeur", await waitFor(/Mo a rempli « Nom de la campagne »/) && !(await says()).includes("Noël 2026 ·")); 
@@ -335,6 +340,31 @@ try {
   check("côte à côte : deux fenêtres, onglet visible", await worker.evaluate(async () => (await chrome.windows.getAll()).length) >= 2 && !(await says()).includes("arrière-plan"), await says());
   snap = await act("snapshot"); check("côte à côte : Mo travaille encore", (await act("click", { index: idx(/« Suivant »/) })).clicked === "Suivant");
   await card.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.innerText.includes("Arrêter")).click()); check("carte : arrêtée", await waitFor(/Partage arrêté/)); await snapCard("arrete");
+
+  // The whole Chrome, said once.
+  const p4 = await popup(); await p4.screenshot({ path: path.join(SHOTS, "popup-tout.png") }).catch(() => undefined); await p4.click("#main");
+  check("tout Chrome : la carte le dit", await waitFor(/Ton Chrome est relié/), await says()); await snapCard("relie");
+  await refused("tout Chrome : rien d'ouvert, dit clairement", act("snapshot"), /open AVEC l'adresse/);
+  await refused("tout Chrome : Gmail refusé", act("open", { url: "https://mail.google.com" }), /liste/);
+  const tabs = async () => (await browser.pages()).map((p) => p.url());
+  const n0 = (await tabs()).length; const tOpen = Date.now(); snap = await act("open", { url: "https://ads.google.com/aw/overview" });
+  console.log(`ouverture : ${Date.now() - tOpen} ms`);
+  check("tout Chrome : Mo ouvre la page lui-même", snap.elements.length > 3 && (await tabs()).length === n0 + 1, JSON.stringify(await tabs()));
+  check("tout Chrome : la carte la montre", await waitFor(/Google Ads/) && await card.waitForFunction(() => document.querySelector("img")?.naturalWidth > 100, { timeout: 15_000 }).then(() => true, () => false));
+  const mine = (await browser.pages()).find((p) => p.url().endsWith("/aw/overview"));
+  await mine.evaluate(() => dispatchEvent(new Event("autre"))); await sleep(2500);
+  console.log("cadre d'une autre extension →", JSON.stringify(await card.evaluate(() => document.body.innerText.slice(0, 200))));
+  await act("snapshot").then(() => console.log("encore relié"), (e) => console.log("perdu :", e.message));
+  await mine.evaluate(() => dispatchEvent(new Event("autre-fin"))); await sleep(500);
+  snap = await act("open", { url: "https://ads.google.com/aw/overview" }); check("tout Chrome : reprend après l'autre extension", snap.elements.length > 3);
+  await card.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.innerText.includes("Arrêter")).click()); await waitFor(/Ton Chrome est relié/);
+  await refused("tout Chrome : arrêté, rien ne se rouvre tout de suite", act("open", { url: "https://ads.google.com/aw/overview" }), /vient d'arrêter/);
+  const n1 = (await tabs()).length; await card.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.innerText.trim() === "Google Ads").click());
+  check("tout Chrome : le bouton reprend l'onglet déjà ouvert", await waitFor(/Je prends la main/) && (await tabs()).length === n1, await says());
+  await mine.close(); check("tout Chrome : onglet fermé, toujours relié", await waitFor(/Ton Chrome est relié/), await says());
+  await card.reload(); check("tout Chrome : page de Mo rechargée, relié sans un clic", await waitFor(/Ton Chrome est relié/), await says());
+  await card.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.innerText.includes("Ne plus autoriser")).click());
+  check("tout Chrome : retiré", await waitFor(/Autorise Mo dans ton Chrome/), await says()); await refused("tout Chrome : retiré, plus rien", act("open", { url: "https://ads.google.com/aw/overview" }), /n'est plus partagé/);
 } catch (e) { failed++; console.error("ARRÊT", e); } finally {
   await browser?.close().catch(() => undefined); xvfb.kill("SIGTERM"); server.close(); server.closeAllConnections?.();
   if (SHOTS !== WORK) fs.rmSync(WORK, { recursive: true, force: true });

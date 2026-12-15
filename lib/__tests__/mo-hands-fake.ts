@@ -4,7 +4,7 @@ import type { HandsEngine, HandsFrame, RawHand } from "@/lib/mo/hands";
 const BASE: Record<number, [number, number]> = { 0: [0, 0], 1: [0.25, -0.2], 2: [0.45, -0.4], 3: [0.6, -0.6], 5: [0.25, -0.95], 9: [0, -1], 13: [-0.2, -0.93], 17: [-0.4, -0.82] };
 const FINGERS = [[5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]];
 export const ASPECT = 4 / 3;
-export interface Pose { /** Where the cursor of this hand is (picture heights, mirrored). */ x: number; y: number; size?: number; gap?: number; pose?: "point" | "palm" | "fist"; side?: "Left" | "Right"; back?: boolean }
+export interface Pose { /** Where the cursor of this hand is (picture heights, mirrored). */ x: number; y: number; size?: number; gap?: number; pose?: "point" | "palm" | "fist" | "up" | "down"; side?: "Left" | "Right"; back?: boolean }
 
 export function hand({ x, y, size = 0.2, gap = 0.8, pose = "point", side = "Right", back = false }: Pose): RawHand {
   const p: Array<[number, number]> = Array.from({ length: 21 }, () => [0, 0]);
@@ -14,6 +14,12 @@ export function hand({ x, y, size = 0.2, gap = 0.8, pose = "point", side = "Righ
   if (pose === "palm") p[4] = [0.95, -0.7];
   else if (pose === "fist") p[4] = [p[8][0] + gap, p[8][1]];
   else { p[4] = [0.55 - gap / 2, -1.25]; p[8] = [0.55 + gap / 2, -1.25]; }
+  if (pose === "up" || pose === "down") {
+    // The fist on its side, the knuckles piled up, the thumb out.
+    for (const [f, y] of [[FINGERS[0], -0.3], [FINGERS[1], -0.1], [FINGERS[2], 0.1], [FINGERS[3], 0.3]] as const) { p[f[0]] = [0.95, y]; p[f[1]] = [1.2, y]; p[f[2]] = [1.05, y]; p[f[3]] = [0.85, y]; }
+    p[1] = [0.25, -0.15]; p[2] = [0.5, -0.35]; p[3] = [0.6, -0.65]; p[4] = [0.65, -0.95];
+    if (pose === "down") for (const q of p) q[1] = -q[1];
+  }
   const turn = (side === "Left") !== back ? -1 : 1;
   const q = p.map(([a, b]) => [a * turn, b]);
   const mx = (q[4][0] + q[8][0]) / 2, my = (q[4][1] + q[8][1]) / 2;

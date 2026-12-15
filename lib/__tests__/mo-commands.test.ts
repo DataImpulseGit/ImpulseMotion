@@ -3,6 +3,7 @@ import { parseBoardCommands, runBoardCommands, heardAs, type BoardCommand, type 
 import { withClientAliases } from "@/lib/mo/intents";
 import type { MoCard } from "@/lib/mo/model";
 import { fakeBoard } from "./mo-board-fake";
+import { MAX_SIZE } from "@/lib/mo/geometry";
 
 const clients = withClientAliases([{ id: "nat", name: "Naturalia" }, { id: "cl", name: "Cours Legendre" }, { id: "lpev", name: "LPEV" }, { id: "fou", name: "La Fourche" }]);
 const card = (id: string, type: MoCard["type"], title: string, at: string, over: Partial<MoCard> = {}): MoCard => ({ id, type, title, at, turn: 0, x: 0, y: 0, w: 400, h: 300, items: [], columns: [], rows: [], markdown: "", series: [], ...over }) as unknown as MoCard;
@@ -30,6 +31,7 @@ const short = (c: BoardCommand): string => {
     case "move_to": return `move_to ${c.spot.x ?? "."} ${c.spot.y ?? "."} ${at(c.target)}`;
     case "move_by": return `move_by ${c.x} ${c.y} ${at(c.target)}`;
     case "arrange": return `arrange ${c.layout}`;
+    case "grid": return `grid ${c.by === "across" ? "across" : "cols" in c.by ? `${c.by.cols} cols` : `${c.by.rows} rows`} ${at(c.target)}`;
     case "select": return `select ${at(c.target)}`;
     case "close": return `close ${at(c.target)}`;
     case "rail": return `rail ${c.side} ${c.open ? "open" : "close"}`;
@@ -199,7 +201,7 @@ describe("l'exécution", () => {
   });
   it("à la butée, c'est écrit", () => {
     const { b, say } = setup();
-    b.patch("g", { w: 1600 });
+    b.patch("g", { w: MAX_SIZE.w });
     expect(say("élargis")).toMatchObject({ note: "C'est déjà le maximum.", undoable: false });
   });
   it("plein écran et menus passent par la même API", () => {

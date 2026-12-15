@@ -218,7 +218,7 @@ export async function updateMoCards(boardId: string, patch: Array<MoCardPatch & 
     const min = MIN_SIZES[c.type] ?? { w: 240, h: 120 };
     const max = isFrame(c) ? MAX_FRAME_SIZE : MAX_SIZE;
     const frame = p.frame === null ? { frame: undefined } : typeof p.frame === "string" && frameIds.has(p.frame) && !removedFrames.has(p.frame) && p.frame !== c.id && !isFrame(c) ? { frame: p.frame } : freed;
-    return [{ ...c, x: num(p.x, c.x, -50_000, 50_000), y: num(p.y, c.y, -50_000, 50_000), w: num(p.w, c.w, min.w, max.w), h: num(p.h, c.h ?? 300, min.h, max.h), ...(typeof p.z === "number" ? { z: num(p.z, c.z ?? 0, 0, 1_000_000_000) } : {}), ...(typeof p.minimized === "boolean" ? { minimized: p.minimized } : {}), ...frame } as MoCard];
+    return [{ ...c, x: num(p.x, c.x, -50_000, 50_000), y: num(p.y, c.y, -50_000, 50_000), w: num(p.w, c.w, min.w, max.w), h: num(p.h, c.h ?? 300, min.h, max.h), ...(typeof p.z === "number" ? { z: num(p.z, c.z ?? 0, 0, 1_000_000_000) } : {}), ...(typeof p.minimized === "boolean" ? { minimized: p.minimized } : {}), ...(c.type === "creatives" && p.cols !== undefined ? { cols: typeof p.cols === "number" ? num(p.cols, 3, 1, 12) : undefined } : {}), ...frame } as MoCard];
   }).map((c) => { if (c.frame === undefined) { const { frame: _f, ...rest } = c; void _f; return rest as MoCard; } return c; });
   await prisma.moBoard.update({ where: { id: boardId }, data: { cardsJson: JSON.stringify(cards) } });
   return cards;

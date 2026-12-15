@@ -14,7 +14,7 @@ import type { MoCard } from "@/lib/mo/model";
 export const TUTORIAL_STEPS = [
   { id: "palm", title: "Montre ta paume", text: "Main ouverte vers la caméra, sans bouger." },
   { id: "move", title: "Pince et déplace", text: "Vise la carte, joins le pouce et l'index, pose-la dans le cadre." },
-  { id: "zoom", title: "Zoome avec le poing", text: "Ferme le poing et lève-le pour zoomer. Baisse-le pour dézoomer. Ouvre la main pour finir." },
+  { id: "zoom", title: "Zoome avec le pouce", text: "Pouce levé : ça zoome. Pouce baissé : ça dézoome. Tant que tu le tiens." },
   { id: "stretch", title: "Étire la carte", text: "Tiens la carte d'une main. De l'autre, pince et tire sur le côté. Recommence vers le bas." },
   { id: "mouse", title: "Reprends la souris", text: "Bouge ta souris ou appuie sur une touche : tu as la main tout de suite." },
 ] as const;
@@ -86,7 +86,7 @@ export class HandsTutorial {
     if (this.current === "palm") return "Tourne ta paume vers la caméra, les doigts bien tendus, et ne bouge plus.";
     if (f?.phase !== "active") return "Montre d'abord ta paume, main ouverte, sans bouger.";
     if (this.current === "move") return f.held ? "Garde les doigts joints jusqu'au cadre, puis ouvre-les." : "Joins vraiment le pouce et l'index.";
-    if (this.current === "zoom") return f.status === "zoom" ? "Garde le poing fermé et lève-le d'une main de haut." : "Ouvre la main, puis ferme tous les doigts, poing face à la caméra.";
+    if (this.current === "zoom") return f.status === "zoom" ? "Garde le pouce levé, ça continue de zoomer." : "Ferme les quatre doigts et lève bien le pouce, vers le haut.";
     if (hands < 2) return "Tes deux mains doivent être visibles.";
     return "Pince d'abord la carte, puis l'autre main un instant après.";
   }

@@ -129,10 +129,11 @@ export function attachBridge(ws, userId, { pingMs = PING_MS, idleMs = IDLE_MS } 
   const before = bridges.get(userId);
   if (before) drop(before, "remplacé", { tell: "replaced" });
   /** @type {Bridge} */
-  const b = { userId, ws, state: { url: "", allowed: false, why: "site", human: false }, elements: [], waiting: new Map(), nextId: 1, chain: Promise.resolve(), lastAt: Date.now(), startedAt: Date.now(), acts: 0, timer: null, closed: false, watchers: new Set(), right: null };
+  const b = { userId, ws, state: { url: "", allowed: false, why: "site", human: false, all: false, tab: true }, elements: [], waiting: new Map(), nextId: 1, chain: Promise.resolve(), lastAt: Date.now(), startedAt: Date.now(), acts: 0, timer: null, closed: false, watchers: new Set(), right: null };
   bridges.set(userId, b); lost.delete(userId);
   b.timer = setInterval(() => {
-    if (Date.now() - b.lastAt > idleMs) { drop(b, "inactif", { tell: "idle" }); return; }
+    // The whole Chrome given: the extension lets the idle tab go by itself, the link may wait.
+    if (!b.state.all && Date.now() - b.lastAt > idleMs) { drop(b, "inactif", { tell: "idle" }); return; }
     try { ws.send('{"t":"ping"}'); } catch { drop(b, "lien perdu"); }
   }, pingMs);
   b.timer.unref?.();
@@ -143,7 +144,8 @@ export function attachBridge(ws, userId, { pingMs = PING_MS, idleMs = IDLE_MS } 
     if (m.t === "state") {
       const human = m.human === true;
       if (human !== b.state.human) b.lastAt = Date.now();
-      b.state = { url: plainUrl(m.url), allowed: m.allowed === true, why: str(m.why, 10), human };
+      if ((m.tab !== false) !== b.state.tab) { b.lastAt = Date.now(); b.elements = []; }
+      b.state = { url: plainUrl(m.url), allowed: m.allowed === true, why: str(m.why, 10), human, all: m.all === true, tab: m.tab !== false };
       tellWatchers(b);
     } else if (m.t === "bye") drop(b, str(m.why, 20).replace(/[^a-z]/g, "") || "arrêté");
     else if (m.t === "res" && b.waiting.has(m.id)) { const w = b.waiting.get(m.id); b.waiting.delete(m.id); w.done(m); }
@@ -186,17 +188,21 @@ function ask(b, action, args, ms, signal = null) {
     if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
   });
 }
-const STATUS = { human: 423, reserved: 403, secret: 403, unreadable: 403, site: 403, key: 400, changed: 409, played: 409, stopped: 409, dialog: 409, timeout: 504, closed: 410 };
+const STATUS = { human: 423, reserved: 403, secret: 403, unreadable: 403, site: 403, key: 400, changed: 409, played: 409, stopped: 409, dialog: 409, notab: 409, busy: 409, attach: 409, timeout: 504, closed: 410 };
 
 const ACTIONS = new Set(["open", "snapshot", "look", "click", "type", "press", "scroll", "wait", "screenshot"]);
 const hold = (v) => { if (!v.ok) throw new BrowserError(v.message, STATUS[v.code] ?? 400, { code: v.code, label: v.label }); };
 /** Who holds the hand, and where the tab is: asked before each thing sent. */
-function ready(b) {
+function ready(b, opening = false) {
   if (b.closed) throw new BrowserError(LOST_MESSAGE, 410, { code: "closed" });
   if (b.state.human) throw new BrowserError("La personne a la main dans son onglet : dis-le-lui en une phrase et arrête-toi. Tu reprendras quand elle dira « Mo, continue » ou cliquera « Rendre la main à Mo ».", 423, { code: "human" });
+  // The whole Chrome is given and no page is open, or the one open is off the list: only an address can follow.
+  if (b.state.all && opening) return;
+  if (b.state.all && !b.state.tab) throw new BrowserError(NO_PAGE, 409, { code: "notab" });
   const site = b.state.allowed ? siteVerdict(b.state.url) : { ok: false, why: b.state.why };
   if (!site.ok) throw new BrowserError(SITE_REFUSAL[site.why] ?? SITE_REFUSAL.site, 403, { code: "site" });
 }
+const NO_PAGE = "Le Chrome de la personne est relié et tu as le droit d'y ouvrir une page, mais aucune n'est ouverte : appelle open AVEC l'adresse de la plateforme demandée (Meta : https://adsmanager.facebook.com/adsmanager/manage/campaigns · Google Ads : https://ads.google.com/aw/overview · TikTok : https://ads.tiktok.com/i18n/dashboard).";
 const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
 /**
@@ -221,7 +227,8 @@ export function bridgeAct(userId, action, args = {}, { guard = () => true, signa
 const UNTOUCHED = new Set(["reserved", "secret", "unreadable", "changed", "stopped", "dialog"]);
 
 async function perform(b, action, args, { guard, signal, board }) {
-  const go = (when) => { ready(b); if (signal?.aborted || !guard(when)) throw new BrowserError("Demande arrêtée : rien n'a été fait.", 409, { code: "stopped" }); };
+  const opening = action === "open" && !!args.url;
+  const go = (when) => { ready(b, opening); if (signal?.aborted || !guard(when)) throw new BrowserError("Demande arrêtée : rien n'a été fait.", 409, { code: "stopped" }); };
   go("check");
   b.lastAt = Date.now(); b.acts++;
   const known = typeof args.key === "string" && (action === "click" || action === "type") ? b.elements.findIndex((e) => e.key && e.key === args.key) : -1;

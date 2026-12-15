@@ -47,6 +47,8 @@ export type WholeCardAction = "sheet";
 export interface PublishEdits { primaryText: string; headline: string; linkUrl: string }
 
 export interface MoCardViewProps {
+  /** What the content needs (px), when the card does not have the right size for it. */
+  onFit?: (id: string, need: { w?: number; h?: number }) => void;
   card: MoCard;
   fresh: boolean;
   /** Entrance delay (ms) when fresh: staggers a turn's cards. */
@@ -111,7 +113,11 @@ export function Handle({ dir, cls, cursor, cardId, getK, onStart, onResize, onEn
   return <div data-handle={dir} data-card-id={cardId} className={`absolute z-10 ${cls} ${cursor} touch-none`} {...drag} />;
 }
 
-export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, selected, refTitle, getK, onMove, onMoveEnd, onResizeStart, onResize, onResizeEnd, onFront, onSelect, onToggle, onClose, onFocusRef, onHoverRef, onAnswer, onItemAction, onItemHover, onConfirmPublish, onTableEdit, onMonthly, onCreative, onHqDraft, onCardAction, busy = null }: MoCardViewProps) {
+/** These draw themselves in the room they are given. */
+const WIDEST_SHEET = 1800;
+const FILLS: ReadonlySet<MoCard["type"]> = new Set(["table", "chart", "browser"]);
+
+export const MoCardView = memo(function MoCardView({ onFit, card, fresh, delayMs = 0, selected, refTitle, getK, onMove, onMoveEnd, onResizeStart, onResize, onResizeEnd, onFront, onSelect, onToggle, onClose, onFocusRef, onHoverRef, onAnswer, onItemAction, onItemHover, onConfirmPublish, onTableEdit, onMonthly, onCreative, onHqDraft, onCardAction, busy = null }: MoCardViewProps) {
   const el = useRef<HTMLDivElement>(null);
   const Icon = ICONS[card.type] ?? BarChart3;
   const h = card.minimized ? MIN_HEADER_H : card.h ?? CARD_SIZES[card.type].h;
@@ -130,6 +136,35 @@ export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, s
   // Width shown to the body while a resize is in progress (the state follows a frame later).
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
   const width = liveWidth ?? card.w;
+
+  // No scrolling inside a card: it takes the size of what it holds (the hands could not scroll it).
+  const body = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null);
+  const still = liveWidth === null && !card.minimized && card.type !== "browser";
+  useEffect(() => {
+    const b = body.current, i = inner.current, shell = el.current;
+    if (!still || !b || !i || !shell || !onFit) return;
+    let raf = 0; const asked = { w: 0 };
+    const measure = () => {
+      raf = 0;
+      const pad = getComputedStyle(b), around = shell.offsetHeight - b.clientHeight + parseFloat(pad.paddingTop) + parseFloat(pad.paddingBottom);
+      const sheet = i.querySelector<HTMLElement>("[data-mo-sheet]");
+      const now = shell.offsetHeight, over = sheet ? sheet.scrollWidth - sheet.clientWidth : 0;
+      if (sheet && over > 8 && asked.w < shell.offsetWidth + over) {
+        // As wide as its longest lines, once; its height is measured again after that.
+        const t = sheet.querySelector("table")!, was = t.style.width;
+        t.style.width = "max-content"; const full = t.offsetWidth; t.style.width = was;
+        asked.w = shell.offsetWidth + Math.max(over, Math.min(WIDEST_SHEET, full + 24) - sheet.clientWidth);
+        onFit(card.id, { w: asked.w }); return;
+      }
+      const need = sheet ? now + sheet.scrollHeight - sheet.clientHeight : FILLS.has(card.type) ? Math.max(now, around + i.scrollHeight) : around + i.offsetHeight;
+      // Visuals fit exactly; the others keep the room they were given.
+      if (need > now + 1 || (card.type === "creatives" && need < now - 24)) onFit(card.id, { h: need });
+    };
+    const ask = () => { if (!raf) raf = requestAnimationFrame(measure); };
+    const seen = new ResizeObserver(ask); seen.observe(i); seen.observe(shell); ask();
+    const table = i.querySelector("[data-mo-sheet] table"); if (table) seen.observe(table);
+    return () => { seen.disconnect(); cancelAnimationFrame(raf); };
+  }, [still, card.id, card.type, onFit]);
 
   const drag = useCardDrag(
     getK,
@@ -177,7 +212,8 @@ export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, s
       {!card.minimized && (
         <>
           {/* A browser card holds a frame, not text: nothing in it is selectable (a drag would paint the whole frame blue). */}
-          <div className={`flex-1 min-h-0 mo-scroll touch-auto cursor-auto ${card.type === "browser" ? "overflow-hidden p-1.5 select-none" : card.type === "table" ? "overflow-hidden p-2" : "overflow-auto px-3.5 py-3 select-text"}`}>
+          <div className={`flex-1 min-h-0 mo-scroll touch-auto cursor-auto ${card.type === "browser" ? "overflow-hidden p-1.5 select-none" : card.type === "table" ? "overflow-hidden p-2" : "overflow-hidden px-3.5 py-3 select-text"}`} ref={body}>
+            <div ref={inner} className={FILLS.has(card.type) ? "h-full" : undefined}>
             <CardGuard card={card}>
             <CardBody card={card} width={width} selected={selected} busy={busy} onAnswer={onAnswer ? (opt) => onAnswer(card.id, opt) : undefined}
               onItemAction={onItemAction ? (i, a) => onItemAction(card.id, i, a) : undefined} onItemHover={onItemHover ? (i) => onItemHover(card.id, i) : undefined}
@@ -187,6 +223,7 @@ export const MoCardView = memo(function MoCardView({ card, fresh, delayMs = 0, s
               onCreative={onCreative ? (op) => onCreative(card.id, op) : undefined}
               onHqDraft={onHqDraft ? (digest) => onHqDraft(card.id, digest) : undefined} />
             </CardGuard>
+            </div>
           </div>
           <div className="flex items-center gap-2 px-3.5 py-1.5 border-t border-ui-line text-[10px] text-ui-muted select-none">
             <span className="truncate" title={card.subtitle ?? ""}>{card.subtitle || "Source non précisée"}</span>
@@ -303,7 +340,7 @@ function CardBody({ card, width, selected, busy, onAnswer, onItemAction, onItemH
     case "creatives":
       if (isLibraryCard(card)) return <LibraryBody card={card} width={width} selected={selected} busy={busy} onOp={onCreative} onAction={onItemAction} onHover={onItemHover} />;
       if (isVariationsCard(card)) return <VariationsBody card={card} width={width} selected={selected} busy={busy} onOp={onCreative} onAction={onItemAction} onHover={onItemHover} />;
-      return <Creatives cardId={card.id} items={card.items} width={width} selected={selected} busy={busy} onAction={onItemAction} onHover={onItemHover} />;
+      return <Creatives cardId={card.id} items={card.items} cols={card.cols} width={width} selected={selected} busy={busy} onAction={onItemAction} onHover={onItemHover} />;
     case "note": return card.mailDraft ? <MailDraftBody mail={card.mailDraft} /> : card.hqDraft ? <HqDraftBody draft={card.hqDraft} busy={busy === "hq"} onConfirm={onHqDraft} onCancel={onHqDraft ? () => onHqDraft(null) : undefined} /> : <AiMarkdown content={card.markdown} filesBase={null} className="prose-xs" />;
     case "file": return <FileBody card={card} onVariations={onItemAction ? () => onItemAction(0, "variations") : undefined} />;
     case "action": return <PublishBody card={card} busy={busy === "confirm"} onConfirm={onConfirmPublish} />;

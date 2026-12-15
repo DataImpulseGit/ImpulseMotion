@@ -37,7 +37,7 @@ function Install({ update, onSpare }: { update: boolean; onSpare: () => void }) 
     <Center>
       <div>
         <h3 className="text-[15px] font-medium">{update ? "L'extension a une nouvelle version" : "Relie ton Chrome à Mo"}</h3>
-        <p className="mt-1 text-[12px] text-ui-fg2">{update ? "Télécharge-la, remplace l'ancien dossier, puis clique sur la flèche ronde de l'extension dans chrome://extensions." : "Mo voit un seul onglet, celui que tu choisis. Il t'aide à remplir, tu gardes le dernier clic."}</p>
+        <p className="mt-1 text-[12px] text-ui-fg2">{update ? "Télécharge-la, remplace l'ancien dossier, puis clique sur la flèche ronde de l'extension dans chrome://extensions." : "Une seule fois. Ensuite Mo ouvre lui-même Meta, Google Ads ou TikTok dans ton Chrome, et tu gardes le dernier clic."}</p>
       </div>
       <ol className="flex flex-col gap-3">
         <Step n={1}><span>Télécharge l&apos;extension.</span><a href={EXTENSION_ARCHIVE} download className={MAIN}><Download className="h-3.5 w-3.5" /> Télécharger</a></Step>
@@ -57,14 +57,29 @@ function ChooseTab({ state, onSpare }: { state: ChromeState; onSpare: () => void
     <Center>
       {state.why && <p className="rounded-lg border border-amber-300/40 bg-amber-500/10 px-3 py-2 text-[12px]" role="status">{state.why}</p>}
       <div>
-        <h3 className="text-[15px] font-medium">Choisis l&apos;onglet à partager</h3>
-        <p className="mt-1 text-[12px] text-ui-fg2">Va sur l&apos;onglet, clique sur l&apos;icône Mo en haut à droite de Chrome, puis sur « Partager cet onglet ».</p>
+        <h3 className="text-[15px] font-medium">Autorise Mo dans ton Chrome</h3>
+        <p className="mt-1 text-[12px] text-ui-fg2">Clique sur l&apos;icône Mo en haut à droite de Chrome, puis sur « Autoriser Mo ». Une seule fois : ensuite, dis « ouvre Meta » et il ouvre la page.</p>
       </div>
       <div className="flex flex-wrap gap-2">
         {SHARE_SITES.map((s) => <a key={s.url} href={s.url} target="_blank" rel="noreferrer" className={BTN}><ExternalLink className="h-3.5 w-3.5" /> Ouvrir {s.name}</a>)}
       </div>
       <p className="flex items-center gap-2 text-[12px] text-ui-muted">{connecting ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Liaison avec ton onglet…</> : "Quand il travaille, Mo lit le texte de cet onglet. Tes autres onglets, tes mots de passe et tes cookies ne quittent pas ton ordinateur."}</p>
       {!connecting && <button type="button" className={`${LINK} self-start`} onClick={onSpare}>Navigateur de secours</button>}
+    </Center>
+  );
+}
+
+/** The whole Chrome is given: a sentence, or a button, opens the page. */
+function Ready({ state }: { state: ChromeState }) {
+  return (
+    <Center>
+      {state.why && <p className="rounded-lg border border-amber-300/40 bg-amber-500/10 px-3 py-2 text-[12px]" role="status">{state.why}</p>}
+      <div>
+        <h3 className="flex items-center gap-2 text-[15px] font-medium"><span className="h-2 w-2 rounded-full bg-emerald-400" /> Ton Chrome est relié</h3>
+        <p className="mt-1 text-[12px] text-ui-fg2">Dis « ouvre Meta », ou demande directement ce que tu veux faire.</p>
+      </div>
+      <div className="flex flex-wrap gap-2">{SHARE_SITES.map((s) => <button key={s.url} type="button" className={BTN} onClick={() => myChrome.open(s.url)}><ExternalLink className="h-3.5 w-3.5" /> {s.name}</button>)}</div>
+      <button type="button" className={`${LINK} self-start`} onClick={() => myChrome.revoke()}>Ne plus autoriser Mo dans ce Chrome</button>
     </Center>
   );
 }
@@ -153,6 +168,7 @@ export function MoBrowserBody({ selected }: { selected: boolean }) {
   const openSpare = () => setSpare(true);
   switch (state.phase) {
     case "live": return <Live state={state} />;
+    case "ready": return <Ready state={state} />;
     case "checking": return <Center><p className="flex items-center justify-center gap-2 text-[12px] text-ui-muted"><Loader2 className="h-4 w-4 animate-spin" /> Je cherche ton Chrome…</p></Center>;
     case "missing": case "outdated": return <Install update={state.phase === "outdated"} onSpare={openSpare} />;
     case "elsewhere": return <Center><p>Mon Chrome est ouvert dans une autre fenêtre de Mo.</p><button type="button" className={`${MAIN} self-start`} onClick={() => myChrome.useHere()}><MousePointerClick className="h-3.5 w-3.5" /> Utiliser ici</button></Center>;

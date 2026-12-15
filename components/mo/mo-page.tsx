@@ -17,6 +17,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSession } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Briefcase, ChevronDown, ChevronUp, Columns3, Expand, FileOutput, Frame as FrameIcon, LayoutGrid, Maximize2, Minimize, Rows3, Scan, Search, Volume2, VolumeX, X } from "lucide-react";
 import { Board, type BoardHandle } from "@/components/mo/board";
@@ -238,6 +239,9 @@ export function MoPage() {
     return j.board;
   }, [loadBoard, router, speech, setQueued]);
   const layOutRef = useRef<(layout: MoLayout) => void>(() => undefined);
+  /** A card just laid is looked at, at once: chosen, whole, as large as it can be. Once more if its content makes it grow right after. */
+  const lookRef = useRef<(ids: string[]) => void>(() => undefined);
+  const lookedAt = useRef<{ ids: string[]; until: number } | null>(null);
   const followRef = useRef<((jobId: string, boardId: string) => void) | null>(null);
   /** What was moved or closed on the page left is saved there, and can no longer be undone here (set below). */
   const leavePage = useRef<() => void>(() => undefined);
@@ -287,10 +291,10 @@ export function MoPage() {
       const change = boardChange(cardsAtStart.current, j.board.cards);
       speech.end(last.say, { shown: change.shown || !!last.open || !!last.layout, question: change.question });
     }
-    const rects = j.board.cards.filter((c) => ids.has(c.id)).map(rectOfCard);
     // Moved as asked once the cards of this turn are on the board: like any order, « Annuler » takes it back.
-    if (last?.layout && outcome !== "failed") window.setTimeout(() => { if (!elsewhere()) layOutRef.current(last.layout!); }, 120);
-    else if (rects.length) window.setTimeout(() => boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }), 60);
+    const laid = j.board.cards.filter((c) => ids.has(c.id) && !isFrame(c)).map((c) => c.id);
+    if (last?.layout && outcome !== "failed") window.setTimeout(() => { if (elsewhere()) return; layOutRef.current(last.layout!); if (laid.length && !last.layout!.focus) lookRef.current(laid); }, 120);
+    else if (laid.length) window.setTimeout(() => { if (!elsewhere()) lookRef.current(laid); }, 60);
     setJournalTick((t) => t + 1);
     // Mo was asked to open a page: the board stays (reopened from the rail), the page comes up once the sentence is said.
     if (last?.open && !last.cardIds?.length) window.setTimeout(() => router.push(last.open!), 900);
@@ -318,8 +322,8 @@ export function MoPage() {
         setGhost(null);
         firstCardLanded();
         setFresh((f) => new Set([...f, ...added.map((c) => c.id)]));
-        const rects = added.map((c) => ({ x: c.x, y: c.y, w: c.w, h: c.h ?? CARD_SIZES[c.type].h }));
-        window.setTimeout(() => boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }), 60);
+        const laid = added.filter((c) => !isFrame(c)).map((c) => c.id);
+        if (laid.length) window.setTimeout(() => lookRef.current(laid), 60);
       });
     });
     // Fallback only (a card laid in the background, an event lost): the stream above is what brings the cards.
@@ -459,7 +463,8 @@ export function MoPage() {
       if (left === null) return;
       t = left;
       // « Je prends la main », « arrête mon Chrome » : about the shared tab (lib/mo/my-chrome.ts), even while Mo works in it.
-      const tabOrder = myChrome.order(t, via === "conversation");
+      // Opened without a model only where it can be watched: its card is on the board.
+      const tabOrder = (myChrome.getState().phase !== "ready" || (boardStateRef.current?.cards ?? []).some((c) => c.type === "browser")) && myChrome.order(t, via === "conversation");
       if (tabOrder) { setLastSaid({ you: t, mo: tabOrder }); return; }
       const handsOrder = handsOrderRef.current(t);
       if (handsOrder) { setLastSaid({ you: t, mo: handsOrder }); return; }
@@ -604,8 +609,8 @@ export function MoPage() {
           setFresh(ids);
           // No card came back: the ghost says why, with a retry.
           setGhost((g) => (g && g.state === "pending" ? (ids.size ? null : { ...g, state: "error", message: j.say }) : g));
-          const rects = cards.filter((c) => ids.has(c.id)).map(rectOfCard);
-          if (rects.length) window.setTimeout(() => boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }), 60);
+          const laid = cards.filter((c) => ids.has(c.id) && !isFrame(c)).map((c) => c.id);
+          if (laid.length) window.setTimeout(() => lookRef.current(laid), 60);
           void listBoards();
           setJournalTick((k) => k + 1);
           return;
@@ -824,6 +829,7 @@ export function MoPage() {
     return true;
   };
   const onClose = useCallback((id: string) => api.close([id]), [api]);
+  const onFit = useCallback((id: string, need: { w?: number; h?: number }) => { api.fitContent(id, need); const l = lookedAt.current; if (l && Date.now() < l.until && l.ids.includes(id)) api.show(l.ids); }, [api]);
   /** The hands over the board, read by the camera (components/mo/hands): off until asked for. */
   const hands = useHands({ api, stageRef, onFront, say: space.say, blocked: !!menu || palette.open || conversation.intro });
   handsOrderRef.current = hands.order;
@@ -987,7 +993,12 @@ export function MoPage() {
 
   /** « Ranger » : frame by frame (each sized to its cards), then the free cards by turn — masonry, one line (`row`) or one column (`column`). */
   const arrange = useCallback((layout: ArrangeLayout = "grid") => api.arrange(layout), [api]);
+  // « Mon Chrome » is linked as long as Mo is open, its card shown or not: « ouvre Meta » works at once.
+  const myName = useSession().data?.user?.name ?? "";
+  useEffect(() => myChrome.subscribe(() => undefined), []);
+  useEffect(() => { myChrome.setName(myName); }, [myName]);
   useEffect(() => { layOutRef.current = (layout) => { api.layOut(layout); }; }, [api]);
+  useEffect(() => { lookRef.current = (ids) => { lookedAt.current = { ids, until: Date.now() + 1500 }; setSelected(new Set(ids)); api.show(ids); }; }, [api]);
   const fitAll = api.fitAll;
   const fitFresh = useCallback(() => { const b = boardStateRef.current; const rects = (b?.cards ?? []).filter((c) => fresh.has(c.id)).map(rectOf); if (rects.length) boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }); else fitAll(); }, [fresh, fitAll]);
 
@@ -1191,7 +1202,7 @@ export function MoPage() {
         <MoClients value={clientNames}>
         {sortedCards.map((c) => (
           <MoCardView key={c.id} card={c} fresh={fresh.has(c.id)} delayMs={(freshOrder.get(c.id) ?? 0) * 60} selected={selected.has(c.id)} refTitle={c.ref ? titles.get(c.ref) ?? null : null} getK={getK}
-            onMove={onMove} onMoveEnd={onMoveEnd} onResizeStart={onResizeStart} onResize={onResize} onResizeEnd={onResizeEnd}
+            onFit={onFit} onMove={onMove} onMoveEnd={onMoveEnd} onResizeStart={onResizeStart} onResize={onResize} onResizeEnd={onResizeEnd}
             onFront={onFront} onSelect={onSelect} onToggle={onToggle} onClose={onClose} onFocusRef={onFocusRef} onHoverRef={onHoverRef} onAnswer={onAnswer}
             onItemAction={onItemAction} onItemHover={onItemHover} onConfirmPublish={onConfirmPublish} onTableEdit={onTableEdit} onMonthly={onMonthly} onCreative={creatives.onOp} onHqDraft={onHqDraft} onCardAction={onCardAction} busy={acting?.cardId === c.id ? acting.key : creatives.busyOf(c.id)} />
         ))}

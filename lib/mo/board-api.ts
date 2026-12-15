@@ -11,7 +11,8 @@
  * is saved when it is let go.
  */
 
-import { CARD_SIZES, COL_GAP, ROW_GAP, type MoCard, type MoCardPatch } from "@/lib/mo/model";
+import { creativesGrid } from "@/lib/mo/card-edit";
+import { CARD_SIZES, COL_GAP, ROW_GAP, creativesHeight, type MoCard, type MoCardPatch } from "@/lib/mo/model";
 import { FRAME_FOLDED_H, FRAME_HEADER, frameChildren, frameForMovedCard, grownFrame, isFrame, moveFrameChildren, type ArrangeLayout, type MoFrame } from "@/lib/mo/frames";
 import { layoutChanges } from "@/lib/mo/board-layout";
 import type { MoLayout } from "@/lib/mo/layout-spec";
@@ -58,6 +59,19 @@ export function viewShowing(v: View, size: Size, r: Rect): View {
   return Math.abs(dx) < 1 && Math.abs(dy) < 1 ? v : { ...v, x: v.x + dx * v.k, y: v.y + dy * v.k };
 }
 
+const READABLE = 0.55;
+/** What an answer brought: whole, between the bar above and what Mo says below, at most a little larger than life. */
+export function shownView(rects: Rect[], size: Size): View | null {
+  const above = 64, below = 210, h = Math.max(200, size.h - above - below);
+  const v = fitView(rects, size.w, h, 24, MIN_K, 1.25);
+  if (!v) return null;
+  if (v.k >= READABLE) return { ...v, y: v.y + above };
+  // Too tall to be read whole: its top, at a size that can be read (the hand or the mouse slides down the board).
+  const x0 = Math.min(...rects.map((r) => r.x)), x1 = Math.max(...rects.map((r) => r.x + r.w)), y0 = Math.min(...rects.map((r) => r.y));
+  const k = Math.max(v.k, Math.min(READABLE, (size.w - 48) / (x1 - x0)));
+  return { k, x: size.w / 2 - ((x0 + x1) / 2) * k, y: above + 24 - y0 * k };
+}
+
 /** Every card across the width (or the height) of the screen; the other axis starts at the top (left) when it does not fit. */
 export function viewAcross(rects: Rect[], size: Size, axis: "x" | "y"): View | null {
   if (!rects.length) return null;
@@ -98,8 +112,8 @@ const fullRect = (c: MoCard): Rect => ({ x: c.x, y: c.y, w: c.w, h: c.h ?? CARD_
 const withChanges = (cards: MoCard[], changes: Changes): MoCard[] => cards.map((c) => { const p = changes.get(c.id); return p ? patched(c, p) : c; });
 /** The card once the patch is applied (`frame: null` = out of its frame). */
 export function patched(c: MoCard, p: MoCardPatch): MoCard {
-  const { frame, removed: _r, ...rest } = p; void _r;
-  return { ...c, ...rest, ...(frame === undefined ? {} : { frame: frame ?? undefined }) } as MoCard;
+  const { frame, removed: _r, cols, ...rest } = p; void _r;
+  return { ...c, ...rest, ...(cols === undefined ? {} : { cols: cols ?? undefined }), ...(frame === undefined ? {} : { frame: frame ?? undefined }) } as MoCard;
 }
 
 export type Amount = { factor: number } | { size: number };
@@ -297,6 +311,12 @@ export interface BoardApi {
   /** Every card across the width or the height of the screen. */
   fitAcross(axis: "x" | "y"): void;
   // Space
+  /** The card takes the size its content needs (no scrolling in a card); its neighbours make room. Not a step of « Annuler ». */
+  fitContent(id: string, need: { w?: number; h?: number }): void;
+  /** So many visuals side by side. */
+  setCols(ids: string[], cols: { cols: number } | { rows: number }): boolean;
+  /** The cards just laid, whole and as large as they can be, above the composer. */
+  show(ids: string[]): void;
   arrange(layout?: ArrangeLayout): void;
   /** The cards laid as Mo was asked; false when nothing moves. */
   layOut(layout: MoLayout): boolean;
@@ -343,7 +363,7 @@ export function createBoardApi(host: BoardHost): BoardApi {
     if (s.view) into.view = into.view ? { before: into.view.before, after: s.view.after, side: into.view.side && s.view.side } : s.view;
     into.selection ??= s.selection; into.rails ??= s.rails; into.big ??= s.big; if (s.closed) into.closed = [...(into.closed ?? []), ...s.closed];
   };
-  const placeOf = (c: MoCard): MoCardPatch => ({ x: c.x, y: c.y, w: c.w, ...(c.h !== undefined ? { h: c.h } : {}), minimized: !!c.minimized, frame: c.frame ?? null });
+  const placeOf = (c: MoCard): MoCardPatch => ({ ...(c.type === "creatives" ? { cols: c.cols ?? null } : {}), x: c.x, y: c.y, w: c.w, ...(c.h !== undefined ? { h: c.h } : {}), minimized: !!c.minimized, frame: c.frame ?? null });
   const commit = (changes: Changes, opts: { glide?: boolean; nudge?: string; show?: string[] } = {}) => {
     if (!changes.size) return false;
     const places = new Map(host.cards().filter((c) => changes.has(c.id)).map((c) => [c.id, placeOf(c)]));
@@ -489,7 +509,40 @@ export function createBoardApi(host: BoardHost): BoardApi {
       }
       api.together(() => { commit(changes); api.fitAll(); });
     },
-    layOut(layout) { const changes = layoutChanges(host.cards(), layout); if (!changes.size) return false; api.together(() => { commit(changes); api.fitAll(); }); return true; },
+    layOut(layout) {
+      const asked = !!(layout.arrange || layout.rows || layout.resize), changes = asked ? layoutChanges(host.cards(), layout) : new Map<string, MoCardPatch>();
+      const focus = (layout.focus ?? []).filter((id) => host.cards().some((c) => c.id === id));
+      if (!changes.size && !focus.length) return false;
+      api.together(() => { commit(changes); if (focus.length) { host.select(focus); api.show(focus); } else api.fitAll(); });
+      return true;
+    },
+    show(ids) { const s = host.size(); goTo(shownView(rectsOf(ids), s)); },
+    fitContent(id, need) {
+      let cards = host.cards(); const all: Changes = new Map();
+      for (const axis of ["x", "y"] as const) {
+        const size = axis === "x" ? need.w : need.h; if (size === undefined) continue;
+        const r = resizedCards(cards, id, axis, { size: Math.ceil(size / GRID) * GRID });
+        for (const [cid, p] of r.changes) all.set(cid, { ...all.get(cid), ...p });
+        cards = withChanges(cards, r.changes);
+      }
+      if (all.size) host.place(all, { glide: false });
+    },
+    setCols(ids, wanted) {
+      let cards = host.cards(); const all: Changes = new Map();
+      for (const id of ids) {
+        const c = cards.find((x) => x.id === id);
+        if (c?.type !== "creatives" || c.library || c.variations) continue;
+        const g = creativesGrid(c.items, "cols" in wanted ? wanted.cols : Math.ceil(c.items.length / wanted.rows)), h = creativesHeight(c.items, g.w, g.cols);
+        if (c.cols === g.cols && c.w === g.w) continue;
+        all.set(id, { ...all.get(id), cols: g.cols }); cards = withChanges(cards, new Map([[id, { cols: g.cols }]]));
+        for (const [axis, size] of [["x", g.w], ["y", Math.ceil(h / GRID) * GRID]] as const) {
+          const r = resizedCards(cards, id, axis, { size });
+          for (const [cid, p] of r.changes) all.set(cid, { ...all.get(cid), ...p });
+          cards = withChanges(cards, r.changes);
+        }
+      }
+      return commit(all, { show: ids });
+    },
     rails: () => host.rails(),
     setRail(side, open) {
       const was = host.rails();

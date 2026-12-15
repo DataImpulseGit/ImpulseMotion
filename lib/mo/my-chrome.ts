@@ -11,7 +11,7 @@
 
 /** Fixed by the public key of extension/manifest.json (a test keeps them equal). */
 export const EXTENSION_ID = "iimeeeocclhedlolkpanpppliinigohn";
-export const EXTENSION_VERSION = "1.0.0";
+export const EXTENSION_VERSION = "1.1.0";
 export const MON_CHROME_PROTOCOL = 1;
 export const EXTENSION_ARCHIVE = "/mo/mon-chrome.zip";
 export const EXTENSION_FOLDER = "mo-mon-chrome";
@@ -25,8 +25,10 @@ export const SHARE_SITES = [
 
 export interface ChromeEntry { text: string; at: number }
 export interface ChromeState {
-  /** checking: first answer awaited · missing / outdated: to install · none: nothing shared · live: one tab shared. */
-  phase: "checking" | "unsupported" | "wrong-address" | "missing" | "outdated" | "elsewhere" | "none" | "connecting" | "live";
+  /** checking: first answer awaited · missing / outdated: to install · none: nothing shared · ready: the whole Chrome given, no page open yet · live: one tab shared. */
+  phase: "checking" | "unsupported" | "wrong-address" | "missing" | "outdated" | "elsewhere" | "none" | "connecting" | "ready" | "live";
+  /** The person gave the whole Chrome once (popup): Mo opens the pages of the platforms by itself. */
+  all?: boolean;
   /** Why the last sharing ended. */
   why?: string;
   site?: string; title?: string; url?: string;
@@ -51,7 +53,7 @@ export interface ChromeLinkPorts {
   later(fn: () => void, ms: number): () => void;
 }
 
-const PHASES: ReadonlySet<string> = new Set(["elsewhere", "none", "connecting", "live"]);
+const PHASES: ReadonlySet<string> = new Set(["elsewhere", "none", "connecting", "ready", "live"]);
 const text = (v: unknown, max = 200) => (typeof v === "string" ? v.slice(0, max) : undefined);
 const entry = (v: unknown): ChromeEntry | null => { const e = v as ChromeEntry | null; return e && typeof e.text === "string" && typeof e.at === "number" ? { text: e.text.slice(0, 160), at: e.at } : null; };
 /** What the extension says of the sharing, taken field by field. */
@@ -59,7 +61,7 @@ export function readChromeState(raw: unknown): ChromeState {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const phase = (PHASES.has(String(r.phase)) ? r.phase : "none") as ChromeState["phase"];
   return {
-    phase, why: text(r.why), site: text(r.site, 60), title: text(r.title, 120), url: text(r.url), allowed: r.allowed === true, human: r.human === true, hidden: r.hidden === true,
+    phase, all: r.all === true, why: text(r.why), site: text(r.site, 60), title: text(r.title, 120), url: text(r.url), allowed: r.allowed === true, human: r.human === true, hidden: r.hidden === true,
     working: text(r.working, 120), yours: text(r.yours, 90) ?? null, last: entry(r.last), entries: Array.isArray(r.entries) ? r.entries.map(entry).filter((e): e is ChromeEntry => !!e).slice(0, 20) : [],
   };
 }
@@ -119,11 +121,11 @@ export class ChromeLink {
         if (!a?.ok) { absent(); return; }
         this.looking = false;
         if (a.protocol !== MON_CHROME_PROTOCOL || olderThan(String(a.version ?? "0"), EXTENSION_VERSION)) { if (this.state.phase !== "outdated") this.set({ phase: "outdated" }); this.retry(); return; }
-        this.open(runtime);
+        this.connect(runtime);
       });
     } catch { absent(); }
   }
-  private open(runtime: ExtensionRuntime) {
+  private connect(runtime: ExtensionRuntime) {
     const port = runtime.connect(EXTENSION_ID, { name: "mo" });
     this.port = port;
     port.onMessage.addListener((msg) => { if (this.port === port) void this.receive(port, msg as { t?: string } & Record<string, unknown>); });
@@ -160,6 +162,9 @@ export class ChromeLink {
   hand(human: boolean) { return this.post({ t: "hand", human }); }
   stop() { return this.post({ t: "stop" }); }
   focusTab() { return this.post({ t: "focus" }); }
+  /** Opens a platform without any model (whole Chrome given, nothing open). */
+  open(url: string) { return this.post({ t: "open", url }); }
+  revoke() { return this.post({ t: "revoke" }); }
   useHere() { return this.post({ t: "claim" }); }
   sideBySide(screen: { left: number; top: number; width: number; height: number }) { return this.post({ t: "side", screen }); }
   /**
@@ -169,6 +174,7 @@ export class ChromeLink {
    * « Je te rends la main » says it by itself.
    */
   order(said: string, overheard = false): string | null {
+    if (this.state.phase === "ready") { const site = parseOpenSite(said); return site && this.open(site.url) ? `J'ouvre ${site.name} dans ton Chrome.` : null; }
     if (this.state.phase !== "live") return null;
     const o = parseChromeOrder(said);
     if (o === "stop") { this.stop(); return "Partage arrêté."; }
@@ -185,6 +191,18 @@ const GIVE = new RegExp(`^${ADDRESS}(?:(?:tu peux )?(?:continue[rsz]?|poursui[st
 const HANDED = new RegExp(`^${ADDRESS}je te (?:rends|redonne|laisse) la main\\b`);
 const NAMED = /\b(?:mo|mot|maux)\b/;
 const STOP = new RegExp(`^${ADDRESS}(?:arrete|stoppe?|coupe|ferme|deconnecte|termine)(?: (?:de partager|le partage(?: de)?|la recopie(?: de)?))?(?: (?:mon|le|l) (?:chrome|onglet|partage))?(?: (?:mo|merci|stp))?$`);
+const OPEN_VERB = "(?:ouvre[sz]?|ouvrir|montre[rsz]?|affiche[rsz]?|lance[rsz]?|va|aller?|emmene)(?: ?moi)?";
+const OPEN_SITE = new RegExp(`^${ADDRESS}(?:(?:non|alors|est ce que tu peux|tu peux|peux tu|je veux que tu|je voudrais que tu|il faut que tu) )*(?:me |m )?${OPEN_VERB} (?:(?:sur|dans|la|le|l|mon|mes|une|page|compte|interface|de) )*(meta(?: ads)?(?: manager)?|facebook(?: ads)?(?: manager)?|ads manager|business manager|google ads|tiktok(?: ads)?|google analytics|analytics|tag manager|google tag manager|merchant center)(?: (?:dans|sur) (?:(?:mon|le|google|ton) )*chrome)?(?: (?:stp|s il te plait|merci|mo))*$`);
+const SITE_OF: Array<[RegExp, { name: string; url: string }]> = [
+  [/business/, { name: "Meta Business", url: "https://business.facebook.com/latest/home" }], [/meta|facebook|^ads manager/, { name: "Meta Ads", url: SHARE_SITES[0].url }],
+  [/google ads/, { name: "Google Ads", url: SHARE_SITES[1].url }], [/tiktok/, { name: "TikTok Ads", url: SHARE_SITES[2].url }],
+  [/analytics/, { name: "Google Analytics", url: "https://analytics.google.com/" }], [/tag manager/, { name: "Tag Manager", url: "https://tagmanager.google.com/" }], [/merchant/, { name: "Merchant Center", url: "https://merchants.google.com/" }],
+];
+/** « Montre-moi Meta dans Google Chrome »: the platform alone. With anything more (a client, a campaign), it goes to Mo. */
+export function parseOpenSite(said: string): { name: string; url: string } | null {
+  const what = OPEN_SITE.exec(foldText(said).replace(/\btik tok\b/g, "tiktok"))?.[1];
+  return what ? SITE_OF.find(([re]) => re.test(what))![1] : null;
+}
 /** give: « Mo, continue … », the rest of the sentence being the request. Null: a sentence like another. */
 export function parseChromeOrder(said: string): "take" | "give" | "stop" | null {
   const t = foldText(said);

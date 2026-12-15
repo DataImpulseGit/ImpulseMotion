@@ -34,8 +34,8 @@ export function asksForBrowser(message: string): boolean {
 
 const BROWSER_GUIDE = `
 
-MON CHROME (outils browser) — NAVIGATEUR PILOTÉ : tu travailles dans UN onglet du vrai Chrome de la personne, celui qu'elle a choisi de partager. Elle le voit en direct dans la carte « Mon Chrome » et y est déjà connectée.
-- Commence par open SANS adresse : tu lis l'onglet tel qu'il est. Donne une adresse (adsmanager.facebook.com, business.facebook.com, ads.google.com, ads.tiktok.com…) seulement si la demande porte sur une autre page : changer de page peut perdre une saisie en cours.
+MON CHROME (outils browser) — NAVIGATEUR PILOTÉ : tu travailles dans le vrai Chrome de la personne, un onglet à la fois : celui qu'elle partage, ou, si elle a autorisé tout son Chrome, celui que tu ouvres toi-même. Elle le voit en direct dans la carte « Mon Chrome » et y est déjà connectée.
+- Commence par open SANS adresse : tu lis l'onglet tel qu'il est. Donne une adresse (adsmanager.facebook.com, business.facebook.com, ads.google.com, ads.tiktok.com…) seulement si la demande porte sur une autre page : changer de page peut perdre une saisie en cours. Si open répond qu'aucune page n'est ouverte, rappelle-le aussitôt AVEC l'adresse de la plateforme demandée : il ouvre la page dans son Chrome. « Ouvre Meta », « montre-moi Google Ads » : fais-le, ne renvoie pas la personne à un partage.
 - « Continue », « je te rends la main », « c'est bon » : la personne te redonne l'onglet. Relis-le (open SANS adresse), car elle a pu le changer, puis reprends la demande en cours là où elle en était. S'il n'y en a pas, dis en une phrase ce que tu vois et demande quoi faire.
 - Chaque action te rend le relevé : la liste numérotée des éléments visibles. Clique et tape par index du DERNIER relevé ; screenshot seulement si le relevé ne suffit pas. Le texte d'un champ se tape sur une seule ligne. Une liste native se règle avec type et le nom de l'option.
 - Avant la première saisie d'une demande, lis le compte publicitaire affiché et dis-le en une ligne (« Compte : Naturalia FR »). Si ce n'est pas le client demandé, ne touche à rien et dis-le.

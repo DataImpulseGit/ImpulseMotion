@@ -13,6 +13,7 @@ import { describeMonthly, type MonthlyDoc } from "@/lib/mo/monthly";
 import { shownItems, type MoLibrary } from "@/lib/mo/library";
 import { describeVariations, isVariationsCard, type VariationsDoc } from "@/lib/mo/variations";
 import { parseVia, type MoVia } from "@/lib/mo/consent";
+import { creativeCols, editedCard, sanitizeEdit, type MoCardEdit } from "@/lib/mo/card-edit";
 import { sanitizeLayout, type MoLayout } from "@/lib/mo/layout-spec";
 import { isEmptyMail, type MoMailDraft } from "@/lib/mo/mail";
 
@@ -109,7 +110,7 @@ export type MoCardPayload =
   | { type: "table"; columns: string[]; rows: string[][]; align?: Array<"left" | "right">; sheet?: MoSheetView }
   | { type: "chart"; kind: "line" | "bar"; /** Under the points. Never « x »: that is where the card is on the board. */ labels: string[]; series: MoSeries[]; unit?: string }
   /** Visuals; `library` = read in the Meta Ad Library (lib/mo/library.ts), with its brands, ages and filters. */
-  | { type: "creatives"; items: MoCreative[]; library?: MoLibrary; /** The Variations form (lib/mo/variations.ts): `items` are the visuals made from it. Laid by the application, never written by the model. */ variations?: VariationsDoc }
+  | { type: "creatives"; items: MoCreative[]; /** Side by side, when asked (else by the width). */ cols?: number; library?: MoLibrary; /** The Variations form (lib/mo/variations.ts): `items` are the visuals made from it. Laid by the application, never written by the model. */ variations?: VariationsDoc }
   | { type: "note"; markdown: string }
   /** Mo hesitates between readings: a question and 2-4 options to click (the click is the next message). */
   | { type: "ask"; question: string; options: string[] }
@@ -130,10 +131,10 @@ export type MoCard = MoCardBase & MoCardPayload;
 export type MoCardSpec = { title: string; subtitle?: string; ref?: string; clientId?: string; clientName?: string; runId?: string; hqDraft?: MoHqDraft; mailDraft?: MoMailDraft } & MoCardPayload;
 
 /** A card already on the board rewritten by the model: same id and place, new content (and title when given). */
-export type MoCardUpdate = { id: string; title?: string; subtitle?: string } & (MoCardPayload | { type?: undefined });
+export type MoCardUpdate = { id: string; title?: string; subtitle?: string; /** Its inside changed without being rewritten (lib/mo/card-edit.ts). */ edit?: MoCardEdit } & (MoCardPayload | { type?: undefined });
 
 /** Geometry patch sent by the browser. */
-export interface MoCardPatch { x?: number; y?: number; w?: number; h?: number; z?: number; minimized?: boolean; removed?: boolean; /** Joins a frame (its id) or leaves it (null). */ frame?: string | null }
+export interface MoCardPatch { x?: number; y?: number; w?: number; h?: number; z?: number; minimized?: boolean; removed?: boolean; /** Creatives: so many side by side (null = by the width). */ cols?: number | null; /** Joins a frame (its id) or leaves it (null). */ frame?: string | null }
 
 /** What the consultant did on the board without the model (journal, lib/mo/act.ts). */
 export type MoActionKind = "verdict" | "creative_metrics" | "open_editor" | "drive" | "competitor_ads" | "publish_prepare" | "publish_confirm" | "upload" | "sheet" | "monthly" | "hq" | "variations";
@@ -245,9 +246,9 @@ export const CARD_SIZES: Record<MoCardType, { w: number; h: number }> = {
  * (mirrors the grid of components/mo/card.tsx: 1-3 columns by width, 4:5
  * images, name, metrics two per line, optional note). Other types: default.
  */
-export function creativesHeight(items: MoCreative[], w: number): number {
+export function creativesHeight(items: MoCreative[], w: number, wanted?: number): number {
   const n = Math.max(1, items.length);
-  const cols = w < 420 ? 1 : w < 560 ? 2 : 3;
+  const cols = creativeCols(w, wanted);
   const colW = (w - 30 - (cols - 1) * 10) / cols;
   const metricRows = Math.ceil(Math.max(0, ...items.map((it) => Object.keys(it.metrics ?? {}).length)) / 2);
   const hasNote = items.some((it) => !!it.note);
@@ -266,13 +267,13 @@ function libraryHeight(lib: MoLibrary, w: number): number {
 }
 
 /** Size of a new card: the default of its type, a creatives card as tall as its visuals need. */
-export function cardSizeOf(spec: { type: MoCardType; items?: unknown; library?: MoLibrary; variations?: VariationsDoc }, w?: number): { w: number; h: number } {
+export function cardSizeOf(spec: { type: MoCardType; items?: unknown; cols?: number; library?: MoLibrary; variations?: VariationsDoc }, w?: number): { w: number; h: number } {
   const def = CARD_SIZES[spec.type];
   const width = w ?? def.w;
   // A library card: whole rows of its first visuals, under one heading per brand (and the filters).
   if (spec.type === "creatives" && spec.variations) return { w: width, h: 700 };
   if (spec.type === "creatives" && spec.library) return { w: width, h: libraryHeight(spec.library, width) };
-  if (spec.type === "creatives" && Array.isArray(spec.items)) return { w: width, h: creativesHeight(spec.items as MoCreative[], width) };
+  if (spec.type === "creatives" && Array.isArray(spec.items)) return { w: width, h: creativesHeight(spec.items as MoCreative[], width, spec.cols) };
   return { w: width, h: def.h };
 }
 
@@ -478,8 +479,9 @@ function sanitizeUpdate(raw: unknown): MoCardUpdate | null {
     return { id, ...(typeof r.title === "string" && title !== "·" ? { title } : {}), ...(subtitle ? { subtitle } : {}), ...payload } as MoCardUpdate;
   }
   const title = str(r.title, MAX_TITLE); const subtitle = str(r.subtitle, 160);
-  if (!title && !subtitle) return null;
-  return { id, ...(title ? { title } : {}), ...(subtitle ? { subtitle } : {}) };
+  const edit = sanitizeEdit(r.edit);
+  if (!title && !subtitle && !edit) return null;
+  return { id, ...(edit ? { edit } : {}), ...(title ? { title } : {}), ...(subtitle ? { subtitle } : {}) };
 }
 
 /** The cards of the board after the model's updates and removals (geometry kept; an unknown id is ignored). Returns the ids actually touched. */
@@ -494,7 +496,7 @@ export function applyCardUpdates(cards: MoCard[], answer: Pick<MoAnswer, "update
     // What the person reads before publishing is the server's, title included: the model may only take the card away.
     if (!u || c.type === "action") { out.push(c); continue; }
     touched.push(c.id);
-    const { id: _id, title, subtitle, ...rest } = u; void _id;
+    const { id: _id, title, subtitle, edit, ...rest } = u; void _id;
     const base = { id: c.id, x: c.x, y: c.y, w: c.w, ...(c.h ? { h: c.h } : {}), ...(c.z !== undefined ? { z: c.z } : {}), ...(c.ref ? { ref: c.ref } : {}), ...(c.clientId ? { clientId: c.clientId } : {}), ...(c.clientName ? { clientName: c.clientName } : {}), ...(c.frame ? { frame: c.frame } : {}), ...(c.link ? { link: c.link, ...(c.linkLabel ? { linkLabel: c.linkLabel } : {}) } : {}), minimized: false, turn, at, title: title ?? c.title, ...(subtitle ? { subtitle } : c.subtitle ? { subtitle: c.subtitle } : {}) };
     // The Variations form and its visuals are the person's and the application's: the model may only rename the card.
     if ("type" in rest && rest.type && !isVariationsCard(c)) {
@@ -504,7 +506,8 @@ export function applyCardUpdates(cards: MoCard[], answer: Pick<MoAnswer, "update
       out.push({ ...base, ...rest, w: size.w, ...(size.h ? { h: size.h } : {}) } as MoCard);
     } else {
       const { x: _x, y: _y, w: _w, h: _h, z: _z, ref: _r, minimized: _m, turn: _t, at: _a, title: _ti, subtitle: _su, id: _i, clientId: _ci, clientName: _cn, frame: _f, link: _l, linkLabel: _ll, ...payload } = c; void [_x, _y, _w, _h, _z, _r, _m, _t, _a, _ti, _su, _i, _ci, _cn, _f, _l, _ll];
-      out.push({ ...base, ...payload } as MoCard);
+      const next = edit ? editedCard({ ...base, ...payload } as MoCard, edit) : ({ ...base, ...payload } as MoCard);
+      out.push(next.type === "creatives" && edit ? ({ ...next, h: cardSizeOf(next, next.w).h } as MoCard) : next);
     }
   }
   return { cards: out, touched };

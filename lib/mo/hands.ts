@@ -22,10 +22,10 @@ export const HAND_DEFAULTS = {
   /** The index tip nearer than this (× wrist–knuckle) is folded: a fist, not a pinch. */
   fistAt: 1.2,
   /**
-   * The zoom of one hand: the fist closed on the board (all fingers folded), raised to zoom in, lowered to zoom out.
-   * `gripAt`: the three other fingers folded. One hand of height (`gripGain`) doubles the zoom, after a small dead travel.
+   * The zoom of one hand: the thumb up zooms in, down zooms out, for as long as it is shown. Nothing to move, nothing to time.
+   * `thumbOut`: how far (hand sizes) the tip of the thumb goes past every finger. Doublings a second: slow at first, then faster.
    */
-  gripAt: 1.35, gripMs: 130, gripOffMs: 120, gripDead: 0.12, gripGain: 1, gripPalmMs: 1500,
+  gripAt: 1.4, thumbOut: 0.18, thumbMs: 170, thumbOffMs: 140, thumbSlow: 0.35, thumbFast: 1.1, thumbRampMs: 1200, gripPalmMs: 1500,
   /** The card aimed at is the one under the cursor this long before the fingers met. */
   aimBackMs: 80,
   /**
@@ -104,8 +104,8 @@ export interface HandRead {
   /** Thumb–index gap over the size of the hand. */
   gap: number;
   fist: boolean;
-  /** The whole hand closed, not only the index. */
-  grip: boolean;
+  /** The thumb alone, the fingers closed: 1 = up, -1 = down. */
+  thumb: 1 | -1 | 0;
   /** Open, straight, turned to the camera. */
   palm: boolean;
   points: P2[];
@@ -125,6 +125,14 @@ export function readHand(raw: RawHand, aspect: number): HandRead | null {
   if (!(size > 0.01) || !(palmLength > 0)) return null;
   const reach = (tip: number, base: number) => d3(w[tip], w[0]) / (d3(w[base], w[0]) || 1);
   const gap = d3(w[4], w[8]) / palmLength;
+  const thumbOf = (): 1 | -1 | 0 => {
+    if (![[8, 5], [12, 9], [16, 13], [20, 17]].every(([tip, base]) => reach(tip, base) < D.gripAt)) return 0;
+    const tip = points[4], root = points[2], rise = root.y - tip.y;
+    if (Math.abs(rise) < 1.2 * Math.abs(tip.x - root.x)) return 0;
+    // Past everything else of the hand: a thumb lying on the fist is not raised.
+    const ys = points.filter((_, i) => i === 0 || i > 4).map((p) => p.y), out = D.thumbOut * size;
+    return rise > 0 && tip.y < Math.min(...ys) - out ? 1 : rise < 0 && tip.y > Math.max(...ys) + out ? -1 : 0;
+  };
   // Which way the palm looks: the turn from the index to the little finger, seen from the wrist, read by side.
   const a = raw.image[5], b = raw.image[17], o = raw.image[0];
   const turn = (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
@@ -133,7 +141,7 @@ export function readHand(raw: RawHand, aspect: number): HandRead | null {
     at: { x: (points[4].x + points[8].x) / 2, y: (points[4].y + points[8].y) / 2 },
     center: points[9], size, gap, points,
     fist: reach(8, 5) < D.fistAt,
-    grip: reach(8, 5) < D.fistAt && [[12, 9], [16, 13], [20, 17]].every(([tip, base]) => reach(tip, base) < D.gripAt),
+    thumb: thumbOf(),
     palm: facing && gap > D.palmOpenAt && [[8, 5], [12, 9], [16, 13], [20, 17]].every(([tip, base]) => reach(tip, base) > D.straightAt),
   };
 }
@@ -252,7 +260,7 @@ export const HANDS_STATUS: Record<HandsStatus, { text: string; tone: HandsTone }
   active: { text: "Mains actives", tone: "pos" },
   held: { text: "Carte saisie", tone: "accent" },
   pan: { text: "Déplacement du tableau", tone: "accent" },
-  zoom: { text: "Zoom · monte ou descends", tone: "accent" },
+  zoom: { text: "Zoom · garde le pouce", tone: "accent" },
   width: { text: "Largeur", tone: "accent" },
   height: { text: "Hauteur", tone: "accent" },
   paused: { text: "En pause · paume pour reprendre", tone: "warn" },
@@ -324,8 +332,8 @@ class Track {
   prevFree: P2 = { x: 0, y: 0 }; prevCur: P2 = { x: 0, y: 0 };
   trail: Array<P2 & { t: number }> = [];
   palmSince: { t: number; at: P2 } | null = null;
-  /** The fist: closed since, opened since; `gripFree` = the hand was seen open first. */
-  gripSince: number | null = null; gripOff: number | null = null; gripFree = false;
+  /** The thumb: shown since, gone since. */
+  thumbSince: number | null = null; thumbGone: number | null = null;
   private fx = new OneEuro(); private fy = new OneEuro();
   private placed = false;
   constructor(public read: HandRead, readonly bornAt: number, public seenAt: number) {}
@@ -345,7 +353,7 @@ class Track {
   }
   /** Where the cursor was at that time. */
   was(t: number): P2 { return [...this.trail].reverse().find((p) => p.t <= t) ?? this.trail[0] ?? this.cur; }
-  forget() { this.placed = false; this.pinch.disarm(); this.palmSince = null; this.gripSince = null; this.gripFree = false; }
+  forget() { this.placed = false; this.pinch.disarm(); this.palmSince = null; this.thumbSince = null; }
 }
 
 type Gesture =
@@ -353,8 +361,8 @@ type Gesture =
   | { kind: "hold"; a: Track; card: string; grab: Grab; selected: boolean; stretched: boolean }
   | { kind: "stretch"; a: Track; b: Track; hold: Extract<Gesture, { kind: "hold" }>; from: P2; axis: "x" | "y" | null; dir: HandleDir; folded: boolean; value: number }
   | { kind: "pan"; a: Track }
-  /** One fist: its height is the zoom. */
-  | { kind: "lift"; a: Track; y: number; size: number; k: number; at: P2; filter: OneEuro }
+  /** One thumb: the zoom goes on while it is shown. */
+  | { kind: "thumb"; a: Track; way: 1 | -1; since: number; last: number; at: P2 }
   | { kind: "zoom"; a: Track; b: Track; gap: number; k: number; at: P2; filter: OneEuro };
 
 export class HandsEngine {
@@ -385,7 +393,7 @@ export class HandsEngine {
     if (g?.kind === "hold") this.lay(g);
     else if (g?.kind === "stretch") this.lay(g.hold);
     else if (g?.kind === "pan" || g?.kind === "zoom") { this.board.settle(); this.hooks.done(g.kind); }
-    else if (g?.kind === "lift") { this.board.settle(); this.hooks.done("zoom"); }
+    else if (g?.kind === "thumb") { this.board.settle(); this.hooks.done("zoom"); }
     for (const tr of this.tracks) tr.pinch.disarm();
   }
   /** The camera goes off. */
@@ -407,7 +415,7 @@ export class HandsEngine {
       for (const tr of this.tracks) if (tr.seenAt === t) tr.point(t, this.toBoard(tr.read.at, size), size, (gaps.get(tr) ?? 0) > D.lostJumpMs);
       for (const tr of [...this.tracks]) {
         if (tr.seenAt !== t) continue;
-        if (this.watchGrip(t, tr, size)) continue;
+        if (this.watchThumb(t, tr, size)) continue;
         const e = tr.pinch.step(t, tr.read, t >= this.restUntil && !(this.dark && t - tr.bornAt < D.steadyMs));
         if (e === "close") this.onClose(tr); else if (e === "open") this.onOpen(t, tr);
       }
@@ -471,27 +479,26 @@ export class HandsEngine {
     }
     return best;
   }
-  /** The fist taken, held, let go. True while this hand is busy with it: its fingers pinch nothing then. */
-  private watchGrip(t: number, tr: Track, size: Size): boolean {
-    const g = this.g;
-    if (g?.kind === "lift" && g.a === tr) {
-      if (tr.read.grip) { tr.gripOff = null; return true; }
-      tr.gripOff ??= t;
-      if (t - tr.gripOff < D.gripOffMs) return true;
-      this.release(); this.restUntil = t + D.restMs; tr.gripOff = null; tr.gripSince = null; tr.gripFree = true;
-      // The hand that opens after a fist shows its palm: that is not « pause ».
+  /** The thumb shown, held, gone. True while this hand is busy with it: its fingers pinch nothing then. */
+  private watchThumb(t: number, tr: Track, size: Size): boolean {
+    const g = this.g, way = tr.read.thumb;
+    if (g?.kind === "thumb" && g.a === tr) {
+      if (way === g.way) { tr.thumbGone = null; return true; }
+      tr.thumbGone ??= t;
+      if (t - tr.thumbGone < D.thumbOffMs) return true;
+      this.release(); tr.thumbGone = null; tr.thumbSince = null; this.restUntil = t + D.restMs;
+      // The hand that opens then shows its palm: that is not « pause ».
       this.palmAfter = t + D.gripPalmMs;
       return true;
     }
-    if (!tr.read.grip) { tr.gripSince = null; tr.gripFree = true; return false; }
-    if (!tr.gripFree || t < this.restUntil || (this.dark && t - tr.bornAt < D.steadyMs)) return false;
-    // The fingers brush on their way to the fist: a pinch that has not moved anything yet gives way.
+    if (!way) { tr.thumbSince = null; return false; }
+    // The fingers brush on their way: a pinch that has not moved anything yet gives way. A card held is not let go.
     if (g && !(g.kind === "press" && g.a === tr)) return false;
-    tr.gripSince ??= t;
-    if (t - tr.gripSince < D.gripMs) return false;
-    tr.pinch.disarm(); tr.gripFree = false; tr.gripOff = null;
-    const at = tr.was(tr.gripSince - D.aimBackMs);
-    this.g = { kind: "lift", a: tr, y: tr.read.center.y, size: tr.read.size, k: this.board.view().k, at: { x: clamp(at.x, 0, size.w), y: clamp(at.y, 0, size.h) }, filter: new OneEuro(D.zoomCutoff) };
+    tr.thumbSince ??= t;
+    if (t - tr.thumbSince < D.thumbMs) return false;
+    tr.pinch.disarm(); tr.thumbGone = null;
+    const at = tr.was(tr.thumbSince - D.aimBackMs);
+    this.g = { kind: "thumb", a: tr, way, since: t, last: t, at: { x: clamp(at.x, 0, size.w), y: clamp(at.y, 0, size.h) } };
     return true;
   }
   private toBoard(p: P2, size: Size): P2 { const z = this.zone!; return { x: ((p.x - z.x) / z.w) * size.w, y: ((p.y - z.y) / z.h) * size.h }; }
@@ -504,7 +511,7 @@ export class HandsEngine {
       this.g = { kind: "press", a: tr, card: this.board.cardAt(w.x, w.y, D.nearPx), from: tr.cur };
       return;
     }
-    if (g.a === tr || g.kind === "zoom" || g.kind === "lift" || g.kind === "stretch") return;
+    if (g.a === tr || g.kind === "zoom" || g.kind === "thumb" || g.kind === "stretch") return;
     const together = tr.pinch.metAt - g.a.pinch.metAt < D.togetherMs;
     const hold = together ? null : g.kind === "hold" ? g : g.kind === "press" && g.card ? this.hold(g.a, g.card) : null;
     if (hold) {
@@ -579,11 +586,11 @@ export class HandsEngine {
         g.value = g.axis === "x" ? r.w : r.h;
         return sizeLabel(g.axis, g.value);
       }
-      case "lift": {
-        if (g.a.seenAt === t && g.a.read.grip) {
-          const unit = size.w / D.zone, up = g.filter.next(t, ((g.y - g.a.read.center.y) / g.size) * unit) / unit;
-          const to = g.k * 2 ** (Math.sign(up) * Math.max(0, Math.abs(up) - D.gripDead) * D.gripGain);
-          if (Math.abs(to - k) > 0.0005) this.board.zoomTo(to, { at: g.at, live: true });
+      case "thumb": {
+        const dt = Math.min(100, t - g.last); g.last = t;
+        if (g.a.seenAt === t && g.a.read.thumb === g.way) {
+          const speed = D.thumbSlow + (D.thumbFast - D.thumbSlow) * Math.min(1, (t - g.since) / D.thumbRampMs);
+          this.board.zoomTo(k * 2 ** ((g.way * speed * dt) / 1000), { at: g.at, live: true });
         }
         return `Zoom ${Math.round(this.board.view().k * 100)} %`;
       }
@@ -619,13 +626,13 @@ export class HandsEngine {
     return {
       phase: this.phase, status: this.status(t, reads, aspect), hands: reads, aimed, held, palm, label, aspect, zone: this.zone,
       axis: g?.kind === "stretch" ? g.axis : null,
-      cursors: on ? this.tracks.map((tr) => ({ x: tr.cur.x, y: tr.cur.y, open: clamp((tr.read.gap - D.closeAt) / (1 - D.closeAt), 0, 1), closed: tr.pinch.closed || (g?.kind === "lift" && g.a === tr), angle: Math.atan2(tr.read.points[8].y - tr.read.points[4].y, tr.read.points[8].x - tr.read.points[4].x), lead: tr === this.lead })) : [],
+      cursors: on ? this.tracks.map((tr) => ({ x: tr.cur.x, y: tr.cur.y, open: clamp((tr.read.gap - D.closeAt) / (1 - D.closeAt), 0, 1), closed: tr.pinch.closed || (g?.kind === "thumb" && g.a === tr), angle: Math.atan2(tr.read.points[8].y - tr.read.points[4].y, tr.read.points[8].x - tr.read.points[4].x), lead: tr === this.lead })) : [],
     };
   }
   private status(t: number, reads: HandRead[], aspect: number): HandsStatus {
     const g = this.g;
     if (g) {
-      if (g.kind === "lift") return "zoom";
+      if (g.kind === "thumb") return "zoom";
       if (g.kind === "zoom" || g.kind === "pan") return g.kind;
       if (g.kind === "stretch" && g.axis) return g.axis === "x" ? "width" : "height";
       if (g.kind !== "press" || g.card) return "held";

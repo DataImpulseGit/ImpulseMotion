@@ -44,7 +44,7 @@ export function HqDraftBody({ draft, busy, onConfirm, onCancel }: { draft: MoHqD
       {fields.filter((f) => !isShort(f.text)).map((f) => (
         <div key={f.key}>
           <div className="text-[10px] text-ui-muted">{f.label}</div>
-          <div className="mo-scroll mt-0.5 max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-ui-line bg-ui-raised px-2.5 py-1.5 text-ui-fg">{f.text}</div>
+          <div className="mt-0.5 whitespace-pre-wrap break-words rounded-lg border border-ui-line bg-ui-raised px-2.5 py-1.5 text-ui-fg">{f.text}</div>
         </div>
       ))}
       {draft.error && <div className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">{draft.error}</div>}

@@ -121,7 +121,7 @@ export function MoDock() {
     const retry = { text: t, via };
     const asked = asksAloud(t);
     // The sharing goes on from page to page: « je prends la main » or « Mo, continue » mean the same here as on /mo.
-    const tabOrder = myChrome.order(t, via === "conversation");
+    const tabOrder = myChrome.sharing() && myChrome.order(t, via === "conversation");
     if (tabOrder) { showBubble({ you: t, mo: tabOrder, cards: 0, open: null }); return; }
     // Navigation understood here: no model, no wait.
     const nav = parseNavIntent(t, clientsRef.current);

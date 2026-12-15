@@ -32,7 +32,7 @@ export const MIN_SIZES: Record<MoCardType, { w: number; h: number }> = {
   browser: { w: 560, h: 420 },
   monthly: { w: 640, h: 480 },
 };
-export const MAX_SIZE = { w: 1600, h: 1400 };
+export const MAX_SIZE = { w: 2400, h: 6000 };
 /** Frames may be wider and taller than cards (they hold them). */
 export const MAX_FRAME_SIZE = { w: 6000, h: 6000 };
 

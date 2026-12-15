@@ -30,6 +30,8 @@ export type BoardCommand =
   /** In « pushes » (PUSH_PX on the screen). */
   | { verb: "move_by"; x: number; y: number; target: CardRef }
   | { verb: "arrange"; layout: ArrangeLayout }
+  /** The visuals inside a card: so many side by side, or on so many lines. */
+  | { verb: "grid"; by: { cols: number } | { rows: number } | "across"; target: CardRef }
   /** `target: null` = nothing selected any more. */
   | { verb: "select"; target: CardRef | null }
   | { verb: "close"; target: CardRef }
@@ -198,7 +200,7 @@ function cardsTitled(rest: string, pool: MoCard[]): MoCard[] {
   const words = rest.split(" ");
   if (words.length > 5 || !words.some((x) => x.length >= 4)) return [];
   const stem = (x: string) => x.replace(/s$/, "");
-  return pool.filter((c) => { const title = new Set(fold(c.title).split(" ").map(stem)); return words.every((x) => title.has(stem(x))); });
+  return pool.filter((c) => { const title = new Set(fold(`${c.title} ${c.type === "creatives" || isFrame(c) ? "" : c.subtitle?.split("·")[0] ?? ""}`).split(" ").map(stem)); return words.every((x) => title.has(stem(x))); });
 }
 
 const HAND: CardRef = { ids: null };
@@ -334,6 +336,33 @@ function arranging(t: string): BoardCommand | null {
   return w.done ? { verb: "arrange", layout: row ? "row" : column ? "column" : "grid" } : null;
 }
 
+const COUNT: Record<string, number> = { un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6 };
+const N = "(un|une|deux|trois|quatre|cinq|six|[1-6])";
+const nOf = (s: string) => COUNT[s] ?? Number(s);
+/** « Les créas deux par deux », « les visuels sur deux lignes », « les créas en horizontal » : inside the card. Needs the visuals named, or the only card of them when « deux par deux » is all that is said. */
+function gridding(t: string, ctx: CommandContext): BoardCommand | null {
+  const w = new Words(t);
+  const pairs = w.take(new RegExp(`\\b${N} (?:par|a) ${N}\\b`)) ?? w.take(new RegExp(`\\bpar ${N}\\b`));
+  const cols = w.take(new RegExp(`\\b(?:sur|en) ${N} colonnes?\\b`)), rows = w.take(new RegExp(`\\b(?:sur|en) ${N} (?:lignes?|rangees?)\\b`));
+  const across = !!w.take(HORIZ), down = !!w.take(VERT);
+  if (!pairs && !cols && !rows && !across && !down) return null;
+  if ((across && down) || (cols && rows)) return null;
+  const verb = !!w.take(/\b(?:mets|range|aligne|place|dispose|pose|affiche|montre|presente)\b/);
+  w.take(/\b(?:plutot|genre|style|comme|a l interieur|interieur|dedans|stp)\b/);
+  const named = /\b(?:creas?|creatives?|visuels?|images?|pubs?)\b/.test(w.s);
+  const about = readTarget(w, ctx);
+  if (!about) return null;
+  const visuals = shownCards(ctx.cards).filter((c) => c.type === "creatives");
+  let target: CardRef;
+  if (about.what === "cards") { if (!named || about.types.some((x) => x !== "creatives")) return null; target = about.ref; }
+  // « Deux par deux » alone: the visuals, when one card only holds some.
+  else if (about.what === "hand" && (pairs || cols || rows) && visuals.length === 1) target = { ids: [visuals[0].id] };
+  else return null;
+  if (!verb && !pairs && !cols && !rows) return null;
+  const n = pairs ? nOf(pairs[1]) : 0;
+  return { verb: "grid", by: rows ? { rows: nOf(rows[1]) } : cols ? { cols: nOf(cols[1]) } : pairs ? (across ? { rows: n } : { cols: n }) : down ? { cols: 1 } : "across", target };
+}
+
 function moving(t: string, ctx: CommandContext): BoardCommand | null {
   const w = new Words(t);
   const verb = w.take(/\b(mets|place|pose|deplace|decale|pousse|bouge|glisse|ramene|remonte|descends)\b/)?.[1];
@@ -386,7 +415,7 @@ function closing(t: string, ctx: CommandContext): BoardCommand | null {
 function focusing(t: string, ctx: CommandContext): BoardCommand | null {
   const w = new Words(t);
   const big = !!w.take(/\b(?:en (?:tres )?(?:gros|grand)|de (?:plus )?pres)\b/);
-  if (big ? !w.take(/\b(?:montre|affiche|mets|fais voir|regarde|ouvre)\b/) : !w.take(/\b(?:re)?centre\b|\bcadre\b(?= (?:la|les|sur|cette|le)\b)|\bfocus\b|\bzoom (?:la )?dessus\b/)) return null;
+  if (big ? !w.take(/\b(?:montre|affiche|mets|fais voir|regarde|ouvre)\b/) : !w.take(/\b(?:mets|remets|fais) (?:moi )?(?:(?:le|la|un) )*focus\b|\b(?:re)?centre\b|\bcadre\b(?= (?:la|les|sur|cette|le)\b)|\bfocus\b|\bzoom (?:la )?dessus\b/)) return null;
   w.take(/\bdessus\b/);
   const about = readTarget(w, ctx);
   if (!about || about.what === "view") return null;
@@ -402,7 +431,7 @@ function clause(raw: string, ctx: CommandContext): BoardCommand | null {
   if (AGAIN.test(t) || AGAIN_MORE.test(t)) return { verb: "again", factor: AGAIN_MORE.test(t) && /beaucoup/.test(t) ? FACTOR.lots : null };
   if (AGAIN_LESS.test(t)) return { verb: "again", factor: FACTOR.little };
   if (FIT_ALL.test(t)) return { verb: "fit", axis: "both" };
-  return rails(t) ?? fullscreen(t, ctx) ?? selecting(t, ctx) ?? arranging(t) ?? focusing(t, ctx) ?? moving(t, ctx) ?? sizing(t, ctx) ?? closing(t, ctx);
+  return rails(t) ?? fullscreen(t, ctx) ?? selecting(t, ctx) ?? gridding(t, ctx) ?? arranging(t) ?? focusing(t, ctx) ?? moving(t, ctx) ?? sizing(t, ctx) ?? closing(t, ctx);
 }
 
 const LINK = / (?:et puis|et ensuite|et apres|puis|ensuite|apres|et) /;
@@ -501,6 +530,11 @@ export function runBoardCommands(commands: BoardCommand[], run: CommandRun): Com
         case "move_to": { const went = api.moveTo(ids, c.spot); note = went ? plural("Déplacée", ids.length) : "Elle y est déjà."; undoable ||= went; } lit.push(...ids); break;
         case "move_by": { const k = api.view().k; api.move(ids, (c.x * PUSH_PX) / k, (c.y * PUSH_PX) / k); note = plural("Déplacée", ids.length); undoable = true; lit.push(...ids); repeat = { command: c, ids, at: now }; break; }
         case "arrange": api.arrange(c.layout); note = c.layout === "row" ? "Rangé en ligne" : c.layout === "column" ? "Rangé en colonne" : "Rangé"; undoable = true; break;
+        case "grid": {
+          // « En horizontal » : one line, two when they are many.
+          const most = Math.max(0, ...api.cards().filter((x) => ids.includes(x.id)).map((x) => (x.type === "creatives" ? x.items.length : 0)));
+          const went = api.setCols(ids, c.by === "across" ? { rows: most > 6 ? 2 : 1 } : c.by); note = went ? "Créas réorganisées" : "C'est déjà comme ça."; undoable ||= went; lit.push(...ids); break;
+        }
         case "select": api.select(ids); note = ids.length ? `${ids.length} carte${ids.length > 1 ? "s" : ""} sélectionnée${ids.length > 1 ? "s" : ""}` : "Plus rien n'est sélectionné"; break;
         // The page shows its own « Carte retirée · Annuler ».
         case "close": api.close(ids); note = null; break;

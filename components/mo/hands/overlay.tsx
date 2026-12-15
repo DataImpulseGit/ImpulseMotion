@@ -40,7 +40,7 @@ export function HandsOverlay({ watch, place, boxOf }: { watch: UseHands["watch"]
         line.setAttribute("x1", String(-d)); line.setAttribute("x2", String(d)); line.style.stroke = color;
         dots.forEach((dot, n) => { dot.setAttribute("cx", String(n ? d : -d)); dot.style.fill = c.closed ? "var(--ui-on-accent)" : color; });
       });
-      const two = f.status === "zoom" && cursors.length === 2;
+      const two = f.status === "zoom" && cursors.length === 2 && cursors.every((c) => c.closed);
       show(link, two);
       if (two) { link.setAttribute("x1", String(cursors[0].x)); link.setAttribute("y1", String(cursors[0].y)); link.setAttribute("x2", String(cursors[1].x)); link.setAttribute("y2", String(cursors[1].y)); }
 

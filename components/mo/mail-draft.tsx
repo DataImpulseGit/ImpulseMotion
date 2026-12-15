@@ -21,7 +21,7 @@ export function MailDraftBody({ mail }: { mail: MoMailDraft }) {
           {rows.map(([k, v]) => <div key={k} className="contents"><dt className="text-ui-muted">{k}</dt><dd className="min-w-0 break-words text-ui-fg">{v}</dd></div>)}
         </dl>
       )}
-      {mail.body && <div className="mo-scroll max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-ui-line bg-ui-raised px-2.5 py-1.5 text-ui-fg">{mail.body}</div>}
+      {mail.body && <div className="whitespace-pre-wrap break-words rounded-lg border border-ui-line bg-ui-raised px-2.5 py-1.5 text-ui-fg">{mail.body}</div>}
       <div className="flex flex-wrap items-center gap-2 pt-1">
         <a href={url} target="_blank" rel="noopener noreferrer" onClick={() => { if (pasteBody) copy(mail.body); }} className="inline-flex items-center gap-1.5 rounded-full bg-ui-accent px-3.5 py-1.5 text-[12px] font-medium text-ui-on-accent hover:brightness-110">
           <Mail className="h-3.5 w-3.5" /> {empty ? "Ouvrir ma boîte Gmail" : "Ouvrir dans mon Gmail"}

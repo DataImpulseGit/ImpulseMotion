@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ARCHIVE, FOLDER, SOURCE_DIR, buildArchive, listFiles } from "../../scripts/build-mon-chrome.mjs";
 import { APP_ORIGIN, RELAY_HOST, relayAddressOk, senderIsMo } from "../../extension/config.mjs";
-import { PROTOCOL } from "../../extension/rules.mjs";
+import { PROTOCOL, SITES } from "../../extension/rules.mjs";
 import { EXTENSION_IDS } from "../../server/bridge.mjs";
 import { EXTENSION_ID, EXTENSION_VERSION, MON_CHROME_PROTOCOL } from "@/lib/mo/my-chrome";
 
@@ -12,10 +12,12 @@ const read = (f: string) => fs.readFileSync(path.join(SOURCE_DIR, f), "utf8");
 const manifest = JSON.parse(read("manifest.json"));
 
 describe("Mon Chrome — manifeste", () => {
-  it("demande le strict minimum : debugger et l'onglet cliqué, aucun site d'avance, pas de cookies", () => {
+  it("debugger, l'onglet cliqué, la réponse « tout mon Chrome » ; les seuls sites de la liste, pas de cookies ni d'historique", () => {
     expect(manifest.manifest_version).toBe(3);
-    expect(manifest.permissions).toEqual(["debugger", "activeTab"]);
-    for (const k of ["host_permissions", "optional_permissions", "optional_host_permissions", "content_scripts", "web_accessible_resources", "update_url"]) expect(manifest[k], k).toBeUndefined();
+    expect(manifest.permissions).toEqual(["debugger", "activeTab", "storage"]);
+    expect(manifest.host_permissions.length).toBeGreaterThan(5);
+    for (const h of manifest.host_permissions) { const m = /^https:\/\/([a-z.]+)\/\*$/.exec(h); expect(m, h).toBeTruthy(); expect(SITES.some((s: { host: string; path?: RegExp }) => s.host === m![1] && !s.path), h).toBe(true); }
+    for (const k of ["optional_permissions", "optional_host_permissions", "content_scripts", "web_accessible_resources", "update_url"]) expect(manifest[k], k).toBeUndefined();
   });
   it("ne parle qu'à impulsemotion.ai et au relais, sans code distant", () => {
     expect(manifest.externally_connectable).toEqual({ matches: [`${APP_ORIGIN}/*`] });
@@ -27,7 +29,9 @@ describe("Mon Chrome — manifeste", () => {
     for (const f of listFiles().filter((n: string) => /\.(mjs|html)$/.test(n))) {
       const code = read(f);
       expect(code, f).not.toMatch(/\beval\(|new Function|importScripts|\bimport\(|innerHTML|<script[^>]+src="http/);
-      expect(code, f).not.toMatch(/console\.|chrome\.(cookies|storage|history)/);
+      expect(code, f).not.toMatch(/console\.|chrome\.(cookies|history|scripting|storage\.(sync|session|managed))/);
+      // One thing is kept: the yes.
+      for (const m of code.matchAll(/storage\.local\.\w+\(([^)]*)\)/g)) expect(["{ all: on }", '"all"'], f).toContain(m[1]);
     }
   });
   it("identifiant stable, le même pour le relais et la page", () => {

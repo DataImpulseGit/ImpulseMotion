@@ -234,10 +234,10 @@ export const SheetTable = memo(function SheetTable({ card, active, onEdit }: { c
           {band.kind === "rule" && <RuleBand columns={columns} initialCol={activeCol} rules={view?.rules ?? []} onRules={(rules) => setView({ rules })} onClose={() => setBand(null)} />}
         </div>
       )}
-      <div className="relative min-h-0 flex-1 overflow-auto mo-scroll rounded-md border border-ui-line">
+      <div data-mo-sheet className="relative min-h-0 flex-1 overflow-auto mo-scroll rounded-md border border-ui-line">
         <textarea ref={keysRef} onKeyDown={onKeys} onInput={onKeysInput} aria-label="Clavier du tableau" autoCapitalize="off" autoCorrect="off" spellCheck={false}
           className="pointer-events-none absolute left-0 top-0 h-px w-px resize-none border-0 p-0 opacity-0 outline-none" />
-        <table className="w-full border-collapse" style={{ tableLayout: view?.widths ? "fixed" : "auto" }}>
+        <table className="w-[calc(100%-2px)] border-collapse" style={{ tableLayout: view?.widths ? "fixed" : "auto" }}>
           <thead>
             <tr>
               <th className="sticky left-0 top-0 z-[4] h-[21px] w-8 min-w-8 border border-ui-line bg-ui-sunken" onMouseDown={(e) => { e.preventDefault(); setSel({ a: { r: -1, c: 0 }, f: { r: rowCount - 1, c: colCount - 1 } }); focusKeys(); }} />
