@@ -86,6 +86,16 @@ server.registerTool("creatives", {
   },
 }, async (args) => call("creatives", args, 60_000));
 
+server.registerTool("mail_compose", {
+  title: "Écrire un mail",
+  description: "Pose une carte « Mail » que la personne connectée ouvre, déjà remplie, dans SON Gmail : elle relit et envoie. RIEN n'est envoyé d'ici. Écris le texte complet, prêt à partir, signé de son prénom. Adresses : seulement celles qu'elle a dites ou que tu as lues pour elle ; inconnue, laisse « to » vide et dis-le, n'en invente jamais. Pas de pièce jointe : mets le lien Drive dans le texte. Corriger un mail déjà posé : card = son id et les seuls champs qui changent. Sans aucun champ : un bouton vers sa boîte (« ouvre ma boîte mail »).",
+  inputSchema: {
+    to: z.array(z.string().max(200)).max(20).optional(), cc: z.array(z.string().max(200)).max(20).optional(),
+    subject: z.string().max(200).optional(), body: z.string().max(6000).optional().describe("Texte brut, sans markdown."),
+    client: client.optional().describe("Le client concerné, s'il y en a un."), card: z.string().max(24).optional(),
+  },
+}, async (args) => call("mail_compose", args, 30_000));
+
 server.registerTool("monthly_start", {
   title: "Préparer le monthly d'un client",
   description: "Ouvre l'ATELIER MONTHLY d'un client pour un mois : pose sur le tableau une carte « monthly » avec les sections du deck (remise en contexte, vue globale, depuis le début de l'année, détail et créas par canal, budget & next steps), pré-remplies avec les chiffres du mois et les créas qui ont porté la dépense. La carte se pose toute seule : ne recopie rien. Les titres, learnings et next steps s'écrivent ensuite TOUT SEULS sur la carte : ne les rédige pas, demande seulement ce qui a changé ce mois-ci. Un monthly du même client et du même mois déjà là est rouvert. Lent (10 à 40 s) : préviens d'une phrase.",

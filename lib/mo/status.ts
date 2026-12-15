@@ -28,6 +28,7 @@ export const MO_STATUS = {
   hq: "je cherche dans HQ",
   hqWrite: "je prépare le texte pour HQ",
   hqSend: "j'enregistre dans HQ",
+  mail: "j'écris le mail",
   monthly: "je lis les chiffres du mois",
   monthlyText: "j'écris les textes du monthly",
   slides: "je crée le Google Slides",
@@ -56,6 +57,7 @@ export function toolStatusKey(name: string | null | undefined): MoStatusKey {
     if (/^(meta_publish_ad|meta_targets)/.test(tool)) return "publish";
     if (tool === "hq_skill") return "skill";
     if (tool === "hq_write") return "hqWrite";
+    if (tool === "mail_compose") return "mail";
     if (tool.startsWith("hq_")) return "hq";
     return "think";
   }

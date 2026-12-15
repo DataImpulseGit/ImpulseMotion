@@ -15,6 +15,7 @@ import { Globe, Presentation } from "lucide-react";
 import { MoBrowserBody } from "@/components/mo/browser-body";
 import { SheetTable } from "@/components/mo/sheet-table";
 import { HqDraftBody } from "@/components/mo/hq-draft";
+import { MailDraftBody } from "@/components/mo/mail-draft";
 import { MonthlyCardBody, type MonthlyOp } from "@/components/mo/monthly-card";
 import type { SheetEdit } from "@/lib/mo/sheet";
 import { ArrowDownRight, ArrowUpRight, BarChart3, Check, ChevronDown, ChevronUp, CopyPlus, ExternalLink, FileSpreadsheet, FileText, FileUp, Frame, HardDrive, Image as ImageIcon, LayoutGrid, Link2, Loader2, MessageCircleQuestion, Minus, Rocket, RotateCcw, Send, StickyNote, Table2, TrendingUp, X } from "lucide-react";
@@ -293,7 +294,7 @@ function CardBody({ card, width, selected, busy, onAnswer, onItemAction, onItemH
       if (isLibraryCard(card)) return <LibraryBody card={card} width={width} selected={selected} busy={busy} onOp={onCreative} onAction={onItemAction} onHover={onItemHover} />;
       if (isVariationsCard(card)) return <VariationsBody card={card} width={width} selected={selected} busy={busy} onOp={onCreative} onAction={onItemAction} onHover={onItemHover} />;
       return <Creatives cardId={card.id} items={card.items} width={width} selected={selected} busy={busy} onAction={onItemAction} onHover={onItemHover} />;
-    case "note": return card.hqDraft ? <HqDraftBody draft={card.hqDraft} busy={busy === "hq"} onConfirm={onHqDraft} onCancel={onHqDraft ? () => onHqDraft(null) : undefined} /> : <AiMarkdown content={card.markdown} filesBase={null} className="prose-xs" />;
+    case "note": return card.mailDraft ? <MailDraftBody mail={card.mailDraft} /> : card.hqDraft ? <HqDraftBody draft={card.hqDraft} busy={busy === "hq"} onConfirm={onHqDraft} onCancel={onHqDraft ? () => onHqDraft(null) : undefined} /> : <AiMarkdown content={card.markdown} filesBase={null} className="prose-xs" />;
     case "file": return <FileBody card={card} onVariations={onItemAction ? () => onItemAction(0, "variations") : undefined} />;
     case "action": return <PublishBody card={card} busy={busy === "confirm"} onConfirm={onConfirmPublish} />;
     // Frames are drawn by MoFrameView (components/mo/frame.tsx), never as a card body.

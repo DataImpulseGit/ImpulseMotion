@@ -13,6 +13,7 @@ import { describeMonthly, type MonthlyDoc } from "@/lib/mo/monthly";
 import { shownItems, type MoLibrary } from "@/lib/mo/library";
 import { describeVariations, isVariationsCard, type VariationsDoc } from "@/lib/mo/variations";
 import { parseVia, type MoVia } from "@/lib/mo/consent";
+import { isEmptyMail, type MoMailDraft } from "@/lib/mo/mail";
 
 export type MoCardType = "kpis" | "table" | "chart" | "creatives" | "note" | "ask" | "file" | "action" | "frame" | "browser" | "monthly";
 export type MoTone = "good" | "bad" | "neutral";
@@ -61,6 +62,8 @@ interface MoCardBase {
   runId?: string;
   /** Something Mo prepared to write in HQ: written only once the person agreed to this very content (lib/mo/hq-write.ts). Never written by the model. */
   hqDraft?: MoHqDraft;
+  /** A mail to open in the Gmail of the person connected (lib/mo/mail.ts). Laid by the mail_compose tool only. */
+  mailDraft?: MoMailDraft;
 }
 
 /** A call to HQ, frozen as it was shown. `digest` ties the agreement to its content. */
@@ -123,7 +126,7 @@ export type MoCardPayload =
 export type MoCard = MoCardBase & MoCardPayload;
 
 /** What the model writes for one card (before it gets an id and a place). */
-export type MoCardSpec = { title: string; subtitle?: string; ref?: string; clientId?: string; clientName?: string; runId?: string; hqDraft?: MoHqDraft } & MoCardPayload;
+export type MoCardSpec = { title: string; subtitle?: string; ref?: string; clientId?: string; clientName?: string; runId?: string; hqDraft?: MoHqDraft; mailDraft?: MoMailDraft } & MoCardPayload;
 
 /** A card already on the board rewritten by the model: same id and place, new content (and title when given). */
 export type MoCardUpdate = { id: string; title?: string; subtitle?: string } & (MoCardPayload | { type?: undefined });
@@ -547,7 +550,7 @@ export function describeCards(cards: MoCard[]): string {
       case "table": return ` — colonnes : ${c.columns.join(", ")} (${c.rows.length} lignes)`;
       case "kpis": return ` — ${c.items.map((k) => `${k.label} ${k.value}`).join(", ")}`;
       case "chart": return ` — ${c.series.map((s) => s.name).join(", ")} sur ${c.x.length} points`;
-      case "note": return c.hqDraft ? ` — écriture HQ ${c.hqDraft.status === "to_confirm" ? "préparée, PAS ENCORE écrite : attend l'accord (hq_write confirm=true card=cet id)" : c.hqDraft.status === "done" ? "enregistrée" : c.hqDraft.status === "writing" ? (hqOutcomeUnknown(c.hqDraft) ? "au RÉSULTAT INCONNU : à vérifier dans HQ avant toute nouvelle préparation" : "en cours") : c.hqDraft.replacedBy ? `remplacée par la carte ${c.hqDraft.replacedBy}` : "non enregistrée"}` : "";
+      case "note": return c.mailDraft ? (isEmptyMail(c.mailDraft) ? " — bouton vers sa boîte Gmail" : ` — mail préparé, PAS envoyé (pour le corriger : mail_compose, card=cet id) : à ${c.mailDraft.to.join(", ") || "?"}${c.mailDraft.cc.length ? `, cc ${c.mailDraft.cc.join(", ")}` : ""}, objet « ${c.mailDraft.subject} », texte : ${c.mailDraft.body.slice(0, 1500)}`) : c.hqDraft ? ` — écriture HQ ${c.hqDraft.status === "to_confirm" ? "préparée, PAS ENCORE écrite : attend l'accord (hq_write confirm=true card=cet id)" : c.hqDraft.status === "done" ? "enregistrée" : c.hqDraft.status === "writing" ? (hqOutcomeUnknown(c.hqDraft) ? "au RÉSULTAT INCONNU : à vérifier dans HQ avant toute nouvelle préparation" : "en cours") : c.hqDraft.replacedBy ? `remplacée par la carte ${c.hqDraft.replacedBy}` : "non enregistrée"}` : "";
       case "ask": return ` — question : ${c.question} (${c.options.join(" / ")})`;
       case "file": return ` — fichier ${c.name}${c.assetId ? ` [asset ${c.assetId}]` : ""}${c.link ? " (dans le Drive)" : ""}`;
       case "action": return ` — publication ${c.status === "sent" ? "envoyée (PAUSED)" : c.status === "failed" ? "en échec" : "à confirmer par la personne"} : ${c.adset} [asset ${c.assetId}]`;
