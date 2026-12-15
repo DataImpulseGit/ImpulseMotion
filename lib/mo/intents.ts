@@ -686,6 +686,20 @@ export function asksToGenerate(text: string): boolean {
   return GENERATE_VERBS.test(t) && VISUAL_WORDS.test(t) && !/\b(ne|n|pas|non|jamais|attends|annule|arrete|stop)\b/.test(t);
 }
 
+const COUNT_WORD = "(?:un|une|des|quelques|\\d{1,2}|deux|trois|quatre|cinq|six|huit|dix|encore|nouveaux?|nouvel|nouvelles?|autres?|petite?s?|belles?|beaux?|beau)";
+const NEW_VISUAL = new RegExp(`\\b(?:(?:genere[sr]?|cree[sr]?|fabrique[sr]?|produi(?:s|re)|dessine[sr]?|imagine[sr]?)(?: (?:moi|nous))?(?: (?:${COUNT_WORD}|les|le|la|l|ces|d))*|fai(?:s|re|tes)(?: (?:moi|nous))?(?: (?:${COUNT_WORD}|d))+) (?:visuels?|images?|creas?|statics?|bannieres?|affiches?)\\b`);
+/**
+ * « Crée un visuel de Noël pour Naturalia » : a new picture is asked in plain words, which spends. Stricter than
+ * `asksToGenerate` (an answer to a price): « fais-moi voir les créas », « lance l'analyse des pubs », a question on the
+ * price do not ask for one. When unsure: no, and a chip settles it.
+ */
+export function asksForNewVisual(text: string): boolean {
+  const t = fold(text);
+  return NEW_VISUAL.test(t) && !/\b(ne|n|pas|non|jamais|attends|annule|arrete|stop|combien|comment|pourquoi|si on|peut on|voir|montre|affiche moi)\b/.test(t);
+}
+/** « Des visuels », « les images » : several, without a number. */
+export const namesSeveralVisuals = (text: string): boolean => /\b(?:des|les|ces|quelques|d autres|nouveaux|nouvelles) (?:\w+ )?(?:visuels|images|creas|statics|bannieres|affiches)\b/.test(fold(text));
+
 /** The numbers a sentence lists: ranges (« 1 à 5 », « de 2 a 4 », « 1-3 »), « les 3 premiers », lists (« 1, 4 et 7 »). */
 export function saidNumbers(t: string): number[] {
   const out: number[] = [];

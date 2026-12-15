@@ -11,6 +11,10 @@
  *     HQ »). « Oui », « ok », « vas-y » heard by the microphone may be meant
  *     for a colleague: never proof.
  *
+ * « Oui », « ok », « Mo, confirme » do not say to what: they count only when
+ * the act is the last thing that was asked (otherQuestion below). A question
+ * on anything else came after the preparation = they answer that one.
+ *
  * An agreement bears on ONE thing prepared the turn before (30 min at most);
  * using it once and checking that its content did not move is the caller's
  * job (lib/mo/hq-write.ts does it for HQ). Pure, client-safe.
@@ -58,7 +62,7 @@ const TO_HQ = `(?:(?:dans|sur) ${HQ}|au journal|a la fiche|a la memoire de l age
 const NAMED: Record<ConsentAct, RegExp> = {
   hq_write: new RegExp(`^(?:je )?(?:confirme (?:l |la |le )?(?:ecriture|enregistrement|note|ajout|entree|skill|connaissance|proposition)(?: ${TO_HQ})?|(?:confirme|enregistre|ecris|ajoute|consigne|note|sauvegarde|mets)(?: le| la| les| ca| cela| tout)?(?: ${TO_HQ})(?: ((?:de|du|d) [a-z0-9 ]{2,40}))?)$`),
   meta_publish: /^(?:je )?(?:confirme (?:la )?(?:publication|pub|publicite|annonce)(?: (?:en pause|sur meta))*|publie (?:la|le|la pub|la publicite|l annonce)(?: (?:en pause|sur meta))*)$/,
-  factory_generate: /^(?:je )?(?:confirme (?:la )?generation(?: des (?:visuels|images))?|(?:genere|lance)(?: les| la)? (?:visuels|images|generation)(?: des (?:visuels|images))?)$/,
+  factory_generate: /^(?:je )?(?:confirme (?:la )?generation(?: (?:des|de|d) (?:(?:\d{1,2}|un|une) )?(?:visuels?|images?))?|(?:genere|lance)(?: les| la)? (?:visuels|images|generation)(?: des (?:visuels|images))?)$/,
   factory_publish: /^(?:je )?(?:confirme (?:la )?publication(?: des (?:visuels|gardees|pubs))?(?: (?:en pause|sur meta))*|publie (?:les |les visuels |les pubs )?(?:gardees|gardes|visuels|pubs)(?: (?:en pause|sur meta))*)$/,
 };
 
@@ -69,6 +73,28 @@ const strip = (t: string) => t.replace(FILLER, "").replace(FILLER_END, "").trim(
 function bare(t: string): string {
   for (let s = strip(t); ; ) { const next = strip(s.replace(LEADING_YES, "")); if (next === s) return s; s = next; }
 }
+
+/** The sentence says what it agrees to (« confirme la publication »), whatever was asked before it. */
+export const namesAct = (content: string, act: ConsentAct): boolean => NAMED[act].test(bare(fold(content)));
+
+/** The words of a question that is about this act. */
+const ABOUT: Record<ConsentAct, RegExp> = {
+  hq_write: /\b(?:hq|h q|journal|fiche|skill|connaissance|memoire|enregistr\w*|consign\w*)\b/,
+  meta_publish: /\b(?:publi(?:e|er|ee|ees|es|ons|cation|cations)|en pause|met(?:s|tre) en ligne)\b/,
+  factory_publish: /\b(?:publi(?:e|er|ee|ees|es|ons|cation|cations)|en pause|met(?:s|tre) en ligne)\b/,
+  factory_generate: /\b(?:gener\w*|(?:cree|creer|lance|lancer|fabrique|fabriquer|fais|produis) (?:(?:les|des|ces|un|une|\w+) ){0,2}(?:visuels?|images?|creas?|statics?))\b/,
+};
+type Said = { role: string; content: string; at: string; say?: string };
+type Asked = { type: string; at: string; question?: string; options?: string[] };
+/** What Mo asked since `since`: the questions of what it said, and the « ask » cards. */
+export function questionsSince(messages: Said[], cards: Asked[], since: string): string[] {
+  const t = Date.parse(since);
+  const said = messages.filter((m) => m.role === "assistant" && Date.parse(m.at) >= t).flatMap((m) => (m.say ?? m.content).split(/(?<=[.!?…])\s+|\n+/).filter((s) => /\?\s*[»")]*\s*$/.test(s)));
+  return [...said, ...cards.filter((c) => c.type === "ask" && Date.parse(c.at) >= t).map((c) => [c.question ?? "", ...(c.options ?? [])].join(" ; "))];
+}
+export const isAbout = (question: string, act: ConsentAct): boolean => ABOUT[act].test(fold(question));
+/** A question about something else, asked since the preparation: a « oui » that names nothing may answer it. Null = the act is all that was asked. */
+export const otherQuestion = (messages: Said[], cards: Asked[], act: ConsentAct, since: string): string | null => questionsSince(messages, cards, since).find((q) => !isAbout(q, act)) ?? null;
 
 /** Does this message of the person agree to this act? */
 export function readConsent(message: { content: string; via?: MoVia }, act: ConsentAct): Consent {
@@ -119,18 +145,20 @@ export function consentSince(messages: Array<{ role: string; content: string; at
   if (!since.length) return { ok: false, reason: "not_yet" };
   // A « oui » heard by the microphone was refused and Mo asked for a click: the click that follows is the answer to the same question, not another exchange.
   const last = since[since.length - 1];
-  const others = since.slice(0, -1).filter((m) => { const r = readConsent(m, act); return r.ok || r.reason !== "too_vague"; });
+  // The same for a « oui » that named nothing and was refused, when this one names the act (had it been accepted, nothing would be left to agree to).
+  const others = since.slice(0, -1).filter((m) => { const r = readConsent(m, act); return r.ok ? namesAct(m.content, act) || !namesAct(last.content, act) : r.reason !== "too_vague"; });
   if (others.length) return { ok: false, reason: "other_turn" };
   return readConsent(last, act);
 }
 
 /** Why it was refused, as Mo can say it. */
-export function consentRefusal(reason: Exclude<Awaited<ReturnType<typeof consentSince>>, { ok: true }>["reason"]): string {
+export function consentRefusal(reason: Exclude<ReturnType<typeof consentSince>, { ok: true }>["reason"] | "ambiguous"): string {
   switch (reason) {
     case "expired": return "La préparation date de plus de 30 minutes : refais-la, puis demande l'accord.";
     case "not_yet": return `La personne n'a pas encore répondu : montre ce qui est prêt et attends son accord au prochain message. ${CONSENT_HOWTO}`;
     case "other_turn": return "Il y a eu un autre échange depuis la préparation : refais-la, puis demande l'accord.";
     case "reserve": return "La personne a émis une réserve : ce n'est pas un accord. Corrige puis remontre le texte.";
+    case "ambiguous": return `Une autre question a été posée depuis la préparation : ce « oui » ne dit pas à quoi. Demande à la personne de cliquer sur Confirmer, ou de nommer ce qu'elle confirme (« confirme la publication »).`;
     case "too_vague": return `Un « oui » entendu au micro ne suffit pas. Dis : « ${CONSENT_HOWTO} »`;
     default: return `Ce n'est pas un accord. ${CONSENT_HOWTO}`;
   }

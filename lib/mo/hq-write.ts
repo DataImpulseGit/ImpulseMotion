@@ -22,7 +22,7 @@ import { RELAY_URLS } from "@/lib/relay-server";
 import { relayHeaders } from "@/lib/relay-headers";
 import { fold } from "@/lib/mo/intents";
 import { awaitsAgreement, otherPlaceFor } from "@/lib/mo/hq-draft";
-import { CONSENT_TTL_MS, consentRefusal, consentSince, readConsent, type MoVia } from "@/lib/mo/consent";
+import { CONSENT_TTL_MS, consentRefusal, consentSince, otherQuestion, readConsent, type MoVia } from "@/lib/mo/consent";
 import { parseMoEntries, hqOutcomeUnknown, type MoCard, type MoCardSpec, type MoHqDraft, type MoMessage } from "@/lib/mo/model";
 import { appendMoAction, parseMoCards, postMoCards } from "@/lib/mo/thread";
 
@@ -144,8 +144,10 @@ function agreement(cards: MoCard[], card: MoCard, draft: MoHqDraft, messages: Mo
     throw new HqWriteError(`${target ? `Ce texte est préparé pour ${target}` : "Ce texte n'est rattaché à aucun client"}, la personne a dit « ${elsewhere} » : rien n'est écrit. Prépare-le pour le bon client, ou demande-lui de cliquer sur Confirmer si la carte est la bonne.`, 409);
   }
   const others = cards.filter((x) => x.id !== card.id && awaitsAgreement(x, now));
-  if (!others.length) return;
   const named = readConsent({ content: last.content, via: "voice" }, "hq_write").ok && NAMES_HQ.test(fold(last.content));
+  // « Oui » after a question on something else answers that question.
+  if (!named && otherQuestion(messages, cards, "hq_write", draft.preparedAt)) throw new HqWriteError(consentRefusal("ambiguous"), 409);
+  if (!others.length) return;
   const newer = others.some((x) => x.hqDraft && x.hqDraft.preparedAt >= draft.preparedAt);
   if (!named || newer) throw new HqWriteError("Plusieurs choses attendent un accord : demande à la personne de cliquer sur Confirmer, sur la bonne carte.", 409);
 }

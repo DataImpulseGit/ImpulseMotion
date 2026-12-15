@@ -25,11 +25,11 @@ import { prisma } from "@/lib/prisma";
 import { getAccountScope, type AccountScope } from "@/lib/scope";
 import { effectiveRole } from "@/lib/roles";
 import { listClientRegistry, type ClientRef } from "@/lib/clients/registry";
-import { ActError } from "@/lib/mo/act";
+import { ActError, publishCardSpec, type PreparedAd } from "@/lib/mo/act";
 import { fold, matchClientName, mentionsVariations, withClientAliases } from "@/lib/mo/intents";
 import { brandBriefFromHq } from "@/lib/mo/brief";
 import type { MoVia } from "@/lib/mo/consent";
-import { askedVariations, publishConsent, spokenYesRefusal } from "@/lib/mo/consent-gate";
+import { askedVariations, claimCreation, creativesConsent, publishConsent } from "@/lib/mo/consent-gate";
 import { isHqContextFresh } from "@/lib/hq-client-context";
 import { deriveMetrics, queryAds, type Metrics, type MetricKey, type Sums } from "@/lib/ads-warehouse/query";
 import { liveAccountDays, sumDays } from "@/lib/account-days";
@@ -41,10 +41,13 @@ import { pickSource, openVariations } from "@/lib/mo/variations-run";
 import { variationDeps } from "@/lib/mo/variations-deps";
 import { AXIS_KEYS, generateLabel, isVariationsCard, type AxisKey } from "@/lib/mo/variations";
 import { fetchImageBytes, mediaFileDataUri, toDataUri } from "@/lib/creas/media";
+import { isAdCdnUrl } from "@/lib/outgoing-image";
 import { executeAction, hqProjectOf, pilotWritesOpen, prepareAction, type PilotSession } from "@/lib/pilot/service";
 import { adIdentities } from "@/lib/pilot/new-ad";
+import { readNewAd } from "@/lib/pilot/ops";
+import { adTextsOf } from "@/lib/pilot/ad-spec";
 import { CALL_TO_ACTIONS } from "@/lib/meta-write";
-import { loadBoard, mergeCreativeMetrics, parseMoCards, postMoCards, rewriteMoCard, updateMoCard } from "@/lib/mo/thread";
+import { loadBoard, mergeCreativeMetrics, parseMoCards, parseMoEntries, postMoCards, rewriteMoCard, updateMoCard } from "@/lib/mo/thread";
 import { SHEET_COLORS, SHEET_OPS, columnLetter, describeSheetView, sanitizeSheetView, visibleRows, type MoSheetView } from "@/lib/mo/sheet";
 import { searchAdLibrary } from "@/lib/creas/ad-library";
 import { getClientCompetitors } from "@/lib/competitors";
@@ -453,35 +456,39 @@ export async function generateCreatives(ctx: MoToolContext, a: Args): Promise<To
   const { client } = await resolveClient(ctx, a.client);
   const asked = str(a.prompt, 4000);
   if (asked.length < 3) throw new MoToolError("Décris le visuel à créer (prompt).");
-  const refusal = await spokenYesRefusal(ctx);
-  if (refusal) throw new MoToolError(refusal, 403);
   if (wordsOfVariation(asked, [str(a.title, 90), ...(Array.isArray(a.names) ? a.names.map((v) => str(v, 60)) : [])].join(" ")) || await askedVariations(ctx)) throw new MoToolError(VARIATIONS_ONLY, 403);
+  // Money leaves here: the request, or the agreement, is read on the board, and it says how many.
+  const engine = isFalModel(a.engine) ? str(a.engine, 60) : (process.env.MO_FAL_MODEL || (Array.isArray(a.references) && a.references.length > 0 ? "fal-ai/nano-banana-2/edit" : "fal-ai/nano-banana-2"));
+  const wanted = Math.min(4, Math.max(1, Math.round(num(a.n) ?? 1)));
+  let prices: Awaited<ReturnType<typeof relayFalModels>> | null | undefined;
+  const unitPrice = async () => { prices ??= await relayFalModels().catch(() => null); return prices?.models.find((m) => m.id === engine)?.usd ?? (prices && !prices.configured ? 0 : null); };
+  const agreed = await creativesConsent(ctx, { n: wanted, clientName: client.name, prompt: str(a.title, 90) || asked, price: async () => { const u = await unitPrice(); return u ? `environ ${(u * wanted).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} $` : ""; } });
+  if (!agreed.ok) throw new MoToolError(agreed.say, 403);
+  const n = agreed.n;
   // The brand brief of HQ goes first, so the visual respects the brand (the model's or the person's prompt follows).
   const brief = a.brand_brief === false ? "" : await brandBriefOf(client);
   const prompt = brief ? `CONTEXTE DE MARQUE (mémoire HQ de l'agence, à respecter) :\n${brief}\n\nVISUEL DEMANDÉ :\n${asked}` : asked;
-  const n = Math.min(4, Math.max(1, Math.round(num(a.n) ?? 1)));
   const ratio = (IMAGE_RATIOS as readonly string[]).includes(str(a.ratio)) ? str(a.ratio) : "4:5" === str(a.ratio) ? "3:4" : "1:1";
-  // Nano Banana 2 (the model the agency's fal key opens): edit when references are given, text-to-image otherwise.
-  const wantRefs = Array.isArray(a.references) && a.references.length > 0;
-  const engine = isFalModel(a.engine) ? str(a.engine, 60) : (process.env.MO_FAL_MODEL || (wantRefs ? "fal-ai/nano-banana-2/edit" : "fal-ai/nano-banana-2"));
   // References: the client's own brand pictures only (logo, products, at most 3). Starting from an existing ad or visual
   // is a variation: it goes through its card, where another brand's picture never leaves and the person clicks.
   const refs: string[] = [];
   for (const r of (Array.isArray(a.references) ? a.references : []).map((v) => str(v, 500)).filter(Boolean).slice(0, 3)) {
     const asset = await prisma.creativeAsset.findFirst({ where: { id: r, deletedAt: null, origin: "asset", alertClientId: { in: [client.clientId, ...client.aliasIds] } }, select: { file: true, url: true } });
     if (!asset) throw new MoToolError(`« ${r.slice(0, 40)} » n'est pas un élément de marque de ${client.name}. ${VARIATIONS_ONLY}`, 403);
-    const d = asset.file ? await mediaFileDataUri(asset.file) : asset.url ? await fetchImageBytes(asset.url).then((g) => (g ? toDataUri(g.buf, g.mediaType) : null)) : null;
+    const d = asset.file ? await mediaFileDataUri(asset.file) : asset.url ? await fetchImageBytes(asset.url, { any: true }).then((g) => (g ? toDataUri(g.buf, g.mediaType) : null)) : null;
     if (d) refs.push(d);
   }
   // Daily caps (Admin → Quotas), the price of a fal batch counted before it is spent.
   const quotas = await readQuotas();
   const spent = await spentToday(ctx.userId);
   // The engine's own list price (the relay takes the edit model when pictures are joined): a cap checked on a guess protects nothing.
-  const prices = await relayFalModels().catch(() => null);
-  const unit = prices?.models.find((m) => m.id === engine)?.usd ?? (prices && !prices.configured ? 0 : null);
+  const unit = await unitPrice();
   if (unit === null) throw new MoToolError("Prix du moteur inconnu en ce moment : je ne lance rien. Réessaie dans une minute.", 503);
   const gate = checkGeneration(quotas, spent, unit * n, n);
   if (!gate.ok) throw new MoToolError(gate.reason ?? "Quota du jour atteint.", 429);
+  // One creation per sentence: two calls for the same one, even at once, spend once.
+  const claim = await claimCreation(ctx, agreed.saidAt);
+  if (!claim.ok) throw new MoToolError(claim.say, 409);
 
   const outs: Array<{ url: string | null; file: string | null; model: string; usd: number }> = [];
   let via = engine;
@@ -509,7 +516,7 @@ export async function generateCreatives(ctx: MoToolContext, a: Args): Promise<To
     const results = await Promise.allSettled(Array.from({ length: n }, () => relayImage({ prompt, ratio, size: "1K", images: refs })));
     for (const r of results) if (r.status === "fulfilled") outs.push({ url: r.value.url, file: r.value.file, model: r.value.model, usd: 0 });
     via = "agnes-image-2.5-flash";
-    if (!outs.length) { const first = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined; throw new MoToolError(`Aucun visuel généré : ${msg.slice(0, 160)} ; Agnes : ${first?.reason instanceof Error ? first.reason.message : String(first?.reason ?? "")}`.slice(0, 400), 502); }
+    if (!outs.length) { await claim.release(); const first = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined; throw new MoToolError(`Aucun visuel généré : ${msg.slice(0, 160)} ; Agnes : ${first?.reason instanceof Error ? first.reason.message : String(first?.reason ?? "")}`.slice(0, 400), 502); }
   }
 
   // Filed: CreativeAsset rows (origin "mo") and the client's Drive folder « Créas ».
@@ -530,7 +537,7 @@ export async function generateCreatives(ctx: MoToolContext, a: Args): Promise<To
   const card: MoCardSpec = { type: "creatives", clientId: client.id, clientName: client.name, title: str(a.title, 90) || `Nouvelles créas ${client.name}`, subtitle, items: items.map((it, k) => ({ name: str((Array.isArray(a.names) ? a.names[k] : null) ?? "", 60) || `Proposition ${k + 1}`, image: it.image, assetId: it.assetId, metrics: { Moteur: via.replace("fal-ai/", ""), Coût: it.usd ? `${it.usd} $` : "gratuit" }, ...(it.drive ? { link: it.drive } : {}) })) };
   const posted = a.post !== false ? await postMoCards(ctx.boardId, [card]) : [];
   return {
-    client: { id: client.id, name: client.name }, generated: items.length, engine: via, ratio, references: refs.length, brief_hq: !!brief, ...(note ? { note } : {}),
+    client: { id: client.id, name: client.name }, generated: items.length, ...(wanted > n ? { number: `${n} et non ${wanted} : c'est le nombre que la personne a dit.` } : {}), engine: via, ratio, references: refs.length, brief_hq: !!brief, ...(note ? { note } : {}),
     ...(posted.length ? { posted_card: posted[0], posted: "La carte est DÉJÀ sur le tableau : ne la recopie pas, dis juste la phrase." } : {}),
     ...(a.post === false ? { card_specs: [card] } : {}),
     drive_folder: folder?.webViewLink ?? null, ...(driveError ? { drive_error: driveError } : {}),
@@ -594,9 +601,10 @@ export async function metaPublishAd(ctx: MoToolContext, a: Args): Promise<ToolRe
     if (!pilotWritesOpen("meta")) throw new MoToolError("Les écritures Meta ne sont pas ouvertes sur cette application (PILOT_WRITES). La publicité n'a pas été créée.", 403);
     const hqProject = await hqProjectOf({ hqSlug: client.hqSlug, dashboardId: client.dashboardId });
     const done = await executeAction(session, actionId, { why: str(a.why, 2000) || `Créa générée par Mo et publiée à la demande de ${ctx.name ?? "la personne"}`, hqProject: hqProject ?? undefined });
-    if (!done.ok) throw new MoToolError(done.error, done.status);
+    if (!done.ok) { await settlePublishCard(ctx, actionId, null, done.error); throw new MoToolError(done.error, done.status); }
     const op = done.action.operations[0];
     const adId = op?.readBack && /^\d+$/.test(String(op.readBack).replace(/"/g, "")) ? String(op.readBack).replace(/"/g, "") : null;
+    await settlePublishCard(ctx, actionId, adId, op?.error ?? null);
     return { status: op?.status ?? done.action.status, adId, error: op?.error ?? null, paused: !!adId, journal: done.action.hqProject ? `consigné dans HQ projects/${done.action.hqProject}` : "non consigné (pas de dossier HQ)", pilotage: `/pilotage?dashboardId=${client.dashboardId ?? client.id}` };
   }
 
@@ -633,13 +641,39 @@ export async function metaPublishAd(ctx: MoToolContext, a: Args): Promise<ToolRe
   const prepared = await prepareAction(session, { alertClientId: client.clientId, accountId: account.id, platform: "meta", requests: [{ kind: "create_ad", objectType: "adset", objectId: adsetId, value: JSON.stringify(spec) }], why: str(a.why, 2000) || "Créa générée par Mo" });
   if (!prepared.ok) throw new MoToolError(prepared.error + (prepared.errors?.length ? ` ${prepared.errors.join(" ")}` : ""), prepared.status);
   const op = prepared.action.operations[0];
-  return {
+  const out = {
     prepared: true, actionId: prepared.action.id, needs_confirmation: true, writes_open: pilotWritesOpen("meta"),
     summary: { account: `${account.name} (act_${account.id.replace(/^act_/, "")})`, adset: op ? `${op.objectName ?? adsetId}` : adsetId, adsetId, page: identities?.pages.find((p) => p.id === pageId)?.name ?? pageId, pageId, instagram: instagramUserId ?? null, name: spec.name, primaryText: spec.primaryText, headline: spec.headline ?? null, link: spec.linkUrl, cta: spec.callToAction ?? "(bouton par défaut)", image: assetImage(asset.id), status_at_creation: "PAUSED (en pause : rien n'est dépensé avant activation dans le Gestionnaire)" },
     ...(textsFrom ? { texts_from: textsFrom, texts_note: `Textes et lien repris de la créa « ${textsFrom} » (la plus dépensée sur 30 jours) : dis-le à la personne.` } : {}),
     hq: (await hqProjectOf({ hqSlug: client.hqSlug, dashboardId: client.dashboardId })) ? "la publication sera consignée dans la fiche HQ du client" : "ATTENTION : ce client n'a pas de dossier HQ, l'envoi sera refusé tant qu'un dossier n'est pas rattaché (Admin → HQ).",
-    next: "Donne le résumé à la personne dans « say », avec « ask » (options « Confirme la publication », « Annule »), et attends son accord au message suivant (un « oui » entendu au micro ne suffit pas) ; alors rappelle meta_publish_ad avec confirm=true et cet actionId. L'aperçu expire dans 30 minutes.",
+    next: "La carte « À publier » est DÉJÀ sur le tableau, avec tout ce qui partira et son bouton : ne la recopie pas. Donne le résumé dans « say », avec « ask » (options « Confirme la publication », « Annule »), et attends son accord au message suivant (un « oui » entendu au micro ne suffit pas) ; alors rappelle meta_publish_ad avec confirm=true et cet actionId. L'aperçu expire dans 30 minutes.",
   };
+  // The board's own buttons lay their card themselves (lib/mo/act.ts). Asked by the model: the server shows the whole ad, what the person agrees to is never the model's summary.
+  if (ctx.clicked) return out;
+  const [posted] = await postMoCards(ctx.boardId, [publishCardSpec(out, { clientId: client.id, clientName: client.name, assetId: asset.id, adsetId, pilotage: `/pilotage?dashboardId=${client.dashboardId ?? client.id}` })]);
+  if (!posted) throw new MoToolError("La carte « À publier » n'a pas pu être posée : rien n'est prêt à publier. Recommence.", 500);
+  return { ...out, posted_card: posted };
+}
+
+/** The « À publier » card of a publication confirmed in words says what became of it (a click rewrites its own: lib/mo/act.ts). */
+async function settlePublishCard(ctx: MoToolContext, actionId: string, adId: string | null, error: string | null): Promise<void> {
+  if (ctx.clicked) return;
+  const row = await prisma.moBoard.findUnique({ where: { id: ctx.boardId }, select: { cardsJson: true } });
+  const card = parseMoCards(row?.cardsJson).find((c) => c.type === "action" && c.actionId === actionId);
+  if (!card) return;
+  await rewriteMoCard(ctx.boardId, card.id, (c) => (c.type !== "action" ? c : { ...c, status: adId ? "sent" : "failed", ...(adId ? { adId, title: `Publiée (en pause) — ${c.clientName ?? ""}`.replace(/ — $/, "") } : { error: (error ?? "La plateforme n'a pas renvoyé d'identifiant de publicité.").slice(0, 400) }), at: new Date().toISOString() }) as MoCard);
+}
+
+/** What a prepared publication will really send, read from the Pilotage draft: what a click on its card is checked against. */
+export async function preparedAd(ctx: Pick<MoToolContext, "userId">, actionId: string): Promise<PreparedAd | null> {
+  const row = await prisma.pilotAction.findFirst({ where: { id: actionId, createdById: ctx.userId }, select: { alertClientId: true, operations: { select: { kind: true, objectId: true, afterJson: true } } } });
+  if (!row || row.operations.length !== 1 || row.operations[0].kind !== "create_ad") return null;
+  let after: unknown;
+  try { after = JSON.parse(row.operations[0].afterJson); } catch { return null; }
+  const read = readNewAd(after);
+  if (!read.ok) return null;
+  const t = adTextsOf(read.spec);
+  return { clientId: row.alertClientId ?? "", adsetId: row.operations[0].objectId, assetId: read.spec.media[0]?.studioAssetId ?? null, pageId: read.spec.identity.pageId, primaryText: t.primaryText, headline: t.headline ?? "", linkUrl: read.spec.linkUrl };
 }
 
 /**
@@ -761,6 +795,13 @@ export async function tableFormat(ctx: MoToolContext, a: Args): Promise<ToolResu
   return { updated_card: card.id, title: card.title, applied: describeSheetView(card.columns, sheet) || "aucune mise en forme", rows_shown: shown, rows_total: card.rows.length, note: "La carte est déjà à jour à l'écran : dis seulement ce que tu as fait, ne recopie pas le tableau." };
 }
 
+/** This very link is in something the person wrote on this board. */
+async function saidLink(ctx: MoToolContext, url: string): Promise<boolean> {
+  const row = await prisma.moBoard.findUnique({ where: { id: ctx.boardId }, select: { messagesJson: true } });
+  const wrote = [...parseMoEntries(row?.messagesJson).filter((m) => m.role === "user").map((m) => m.content), ctx.said?.content ?? ""];
+  return wrote.some((t) => (t.match(/https:\/\/[^\s"'<>]+/g) ?? []).some((l) => l === url || l.replace(/[).,;!?»]+$/, "") === url));
+}
+
 export async function keepTemplate(ctx: MoToolContext, a: Args): Promise<ToolResult> {
   const libraryId = str(a.libraryId, 40).replace(/^adlib:/, "");
   let imageUrl = /^https:\/\//.test(str(a.imageUrl, 2000)) ? str(a.imageUrl, 2000) : "";
@@ -775,7 +816,13 @@ export async function keepTemplate(ctx: MoToolContext, a: Args): Promise<ToolRes
   if (ownAdId) {
     own = await ownAdTemplateSource(ownAdId);
     if (!own) throw new MoToolError(`Annonce ${ownAdId} introuvable dans l'entrepôt.`, 404);
-    imageUrl = imageUrl || own.imageUrl || ""; title = title || own.title; text = text || own.body; name = name || shortName(own.name);
+    imageUrl = own.imageUrl || ""; title = title || own.title; text = text || own.body; name = name || shortName(own.name);
+  }
+  // An address given by the model is read only on the ad platforms' hosts, unless the person wrote it herself in this conversation: a link made up from what Mo read would carry it out.
+  const pasted = !!imageUrl && !own && await saidLink(ctx, imageUrl);
+  if (imageUrl && !own && !pasted && !isAdCdnUrl(imageUrl)) {
+    if (!libraryId) throw new MoToolError("Cette adresse d'image ne vient ni d'une plateforme publicitaire ni d'un message de la personne : je ne l'ouvre pas. Donne libraryId et query, ou demande-lui de coller le lien.", 403);
+    imageUrl = "";
   }
   if (libraryId && !imageUrl) {
     // The picture comes from the last search (kept by the relay, server/adlib-cache.mjs): the query is needed to find the ad again.
@@ -790,7 +837,7 @@ export async function keepTemplate(ctx: MoToolContext, a: Args): Promise<ToolRes
   const client = a.client ? (await resolveClient(ctx, a.client)).client : own?.client ? (await resolveClient(ctx, own.client.id).catch(() => null))?.client ?? null : null;
   if (own) brand = brand || client?.name || own.client?.name || "";
   let dataUri: string | null = null;
-  if (imageUrl) { const got = await fetchImageBytes(imageUrl); if (got) dataUri = toDataUri(got.buf, got.mediaType); }
+  if (imageUrl) { const got = await fetchImageBytes(imageUrl, { any: !!own || pasted }); if (got) dataUri = toDataUri(got.buf, got.mediaType); }
   let file: string | null = null;
   if (dataUri) { try { file = (await relayUpload(dataUri)).file; } catch (e) { throw new MoToolError(`L'image n'a pas pu être enregistrée : ${e instanceof Error ? e.message : String(e)}`, 502); } }
   const author = await prisma.user.findUnique({ where: { id: ctx.userId }, select: { name: true, email: true } });

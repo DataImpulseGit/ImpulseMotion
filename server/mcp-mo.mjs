@@ -146,11 +146,11 @@ server.registerTool("creative_metrics", {
 
 server.registerTool("generate_creatives", {
   title: "Générer des créas (fal.ai)",
-  description: "Crée 1 à 4 nouveaux visuels publicitaires à partir d'une DESCRIPTION, avec fal.ai (Agnes en secours), les enregistre dans les Créas du client (origine Mo) et les dépose dans son dossier Drive « Créas ». Prend 15 à 90 s. Donne un prompt précis en anglais ou en français (sujet, style, cadrage, ambiance, texte à éviter) ; `references` = assetId d'éléments de marque du client (logo, produit), 3 max. Partir d'une pub ou d'un visuel existant (« variations », « deux autres comme ça », « décline ») = variations_open, jamais cet outil (refusé). Respecte les quotas du jour (refus 429 sinon). `card_hint` est la carte prête à poser (garde les assetId pour publier ensuite).",
+  description: "Crée 1 à 4 nouveaux visuels publicitaires à partir d'une DESCRIPTION, avec fal.ai (Agnes en secours), les enregistre dans les Créas du client (origine Mo) et les dépose dans son dossier Drive « Créas ». Payant : seulement si la dernière phrase de la personne le demande, une fois par demande. Prend 15 à 90 s. Donne un prompt précis en anglais ou en français (sujet, style, cadrage, ambiance, texte à éviter) ; `references` = assetId d'éléments de marque du client (logo, produit), 3 max. Partir d'une pub ou d'un visuel existant (« variations », « deux autres comme ça », « décline ») = variations_open, jamais cet outil (refusé). Respecte les quotas du jour (refus 429 sinon). `card_hint` est la carte prête à poser (garde les assetId pour publier ensuite).",
   inputSchema: {
     client,
     prompt: z.string().min(3).max(4000),
-    n: z.number().int().min(1).max(4).optional().describe("Nombre de visuels (défaut 1)."),
+    n: z.number().int().min(1).max(4).optional().describe("Nombre de visuels : celui que la personne a dit (défaut 1) ; le serveur ramène à ce nombre."),
     ratio: z.enum(["1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2"]).optional().describe("Défaut 1:1 ; 3:4 pour le feed vertical, 9:16 pour les stories."),
     references: z.array(z.string().max(500)).max(3).optional(),
     engine: z.string().max(60).optional().describe("Modèle fal (fal-ai/flux/schnell, fal-ai/nano-banana, fal-ai/nano-banana/edit, fal-ai/flux-pro/v1.1-ultra, fal-ai/ideogram/v3). Défaut : celui de l'application."),
@@ -207,7 +207,7 @@ server.registerTool("variations_open", {
 
 server.registerTool("keep_template", {
   title: "Garder une pub comme template",
-  description: "Garde une pub de la bibliothèque (donne son imageUrl reçu de competitor_ads — le plus rapide — ou libraryId + la query de la recherche) ou n'importe quelle image https comme TEMPLATE du client (Créas › Templates & concurrents) : l'image est copiée, l'IA l'analyse (accroche, structure, zones de texte, style, brief). Pour en faire une version à la marque du client : variations_open sur le visuel.",
+  description: "Garde une pub de la bibliothèque (donne son imageUrl reçu de competitor_ads — le plus rapide — ou libraryId + la query de la recherche), ou une image dont la personne a collé le lien, comme TEMPLATE du client (Créas › Templates & concurrents) : l'image est copiée, l'IA l'analyse (accroche, structure, zones de texte, style, brief). Pour en faire une version à la marque du client : variations_open sur le visuel.",
   inputSchema: { libraryId: z.string().max(40).optional(), query: z.string().max(100).optional().describe("La marque cherchée dans competitor_ads (pour retrouver la pub)."), imageUrl: z.string().max(2000).optional(), client: z.string().max(120).optional().describe("Le client pour qui on garde ce template (sinon template d'agence)."), brand: z.string().max(120).optional(), name: z.string().max(120).optional(), title: z.string().max(500).optional(), body: z.string().max(4000).optional(), tags: z.string().max(300).optional(), country: z.string().length(2).optional() },
 }, async (args) => call("keep_template", args, 120_000));
 

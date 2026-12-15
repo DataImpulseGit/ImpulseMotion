@@ -49,7 +49,7 @@ export async function fileVisual(client: FilingClient, author: { userId: string;
   } });
   let drive: string | null = null; let driveError = ""; let bytes: Buffer | null = null;
   try {
-    const got = (out.file ? await relayFileBytes(out.file) : null) ?? (out.url ? await fetchImageBytes(out.url).then((g) => (g ? { buf: g.buf, mimeType: g.mediaType as string } : null)) : null);
+    const got = (out.file ? await relayFileBytes(out.file) : null) ?? (out.url ? await fetchImageBytes(out.url, { any: true }).then((g) => (g ? { buf: g.buf, mimeType: g.mediaType as string } : null)) : null);
     bytes = got?.buf ?? null;
     // The asset id in the name: two calls with the same prompt must not overwrite each other in Drive.
     if (got && folder) drive = (await uploadToFolder(folder.id, { name: `mo-${dayParis()}-${slug(meta.label ?? meta.prompt).slice(0, 28)}-${asset.id.slice(-6)}.${got.mimeType.includes("jpeg") ? "jpg" : got.mimeType.includes("webp") ? "webp" : "png"}`, mimeType: got.mimeType, data: got.buf }))?.webViewLink ?? null;

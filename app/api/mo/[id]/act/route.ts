@@ -25,7 +25,7 @@ import { isCreativeAct, parseCreativeAct, runCreativeAct } from "@/lib/mo/creati
 import { readBrand } from "@/lib/mo/library-read";
 import { variationDeps } from "@/lib/mo/variations-deps";
 import { appendMoAction, loadBoard, parseMoCards, placeMoCard, rewriteMoCard, updateMoCard } from "@/lib/mo/thread";
-import { competitorAds, creativeMetrics, keepTemplate, metaPublishAd, metaTargets, monthlyRefresh, MoToolError, type MoToolContext } from "@/lib/mo/tools";
+import { competitorAds, creativeMetrics, keepTemplate, metaPublishAd, metaTargets, monthlyRefresh, preparedAd, MoToolError, type MoToolContext } from "@/lib/mo/tools";
 import { HqWriteError, cancelHqWrite, confirmHqWrite, hqWriteDeps, moHqRelay } from "@/lib/mo/hq-write";
 import { withClientAliases } from "@/lib/mo/intents";
 import { recordMoTurn } from "@/lib/mo/turns";
@@ -73,6 +73,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     creativeMetrics: (args) => creativeMetrics(ctx, args),
     metaTargets: (args) => metaTargets(ctx, args),
     metaPublishAd: (args) => metaPublishAd(ctx, args),
+    preparedAd: (actionId) => preparedAd(ctx, actionId),
     competitorAds: (args) => competitorAds(ctx, args),
     openEditor: async (input) => { const r = await openInEditor(session, input); return r.ok ? { ok: true, path: r.path } : r; },
     createAsset: async (input) => { const r = await createBrandAsset({ userId: session.userId, userEmail: session.user?.email, clientId: input.clientId, image: input.image, name: input.name, board: board.id }); return r.ok ? { ok: true, assetId: r.asset.id } : r; },
@@ -80,13 +81,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const a = await prisma.creativeAsset.findFirst({ where: { id: assetId, deletedAt: null }, select: { file: true, url: true } });
       if (!a) return null;
       if (a.file) return dataUriBytes(await mediaFileDataUri(a.file));
-      const got = a.url ? await fetchImageBytes(a.url) : null;
+      const got = a.url ? await fetchImageBytes(a.url, { any: true }) : null;
       return got ? { buf: got.buf, mimeType: got.mediaType } : null;
     },
     adImageBytes: async (platform, adId) => {
       const ad = await prisma.adCatalog.findFirst({ where: { platform, adId }, select: { imageUrl: true, thumbnailUrl: true, creativeId: true } });
       const src = ad?.imageUrl || ad?.thumbnailUrl;
-      let got = src ? await fetchImageBytes(src) : null;
+      let got = src ? await fetchImageBytes(src, { any: true }) : null;
       // A Meta link that expired: a fresh rendition of the creative (same repair as app/api/mo/ad-image).
       if (!got && platform === "meta" && ad?.creativeId) {
         const fresh = await fetchLargeThumbnails(getMetaSystemToken(), [ad.creativeId], Date.now() + 8000).then((m) => m.get(ad.creativeId!)).catch(() => undefined);

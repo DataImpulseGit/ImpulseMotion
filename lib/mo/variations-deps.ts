@@ -113,7 +113,7 @@ export async function sourceFacts(item: MoCreative, client: Owner | null, scope:
  */
 export async function sourcePicture(source: VariationSource, verified?: string): Promise<string | null> {
   if (source.kind === "competitor" && source.file) return mediaFileDataUri(source.file);
-  const get = async (url: string | null | undefined) => { const g = url ? await fetchImageBytes(url) : null; return g ? toDataUri(g.buf, g.mediaType) : null; };
+  const get = async (url: string | null | undefined) => { const g = url ? await fetchImageBytes(url, { any: true }) : null; return g ? toDataUri(g.buf, g.mediaType) : null; };
   const ids = idsOf(source);
   if (ids.assetId) {
     const a = await prisma.creativeAsset.findFirst({ where: { id: ids.assetId, deletedAt: null }, select: { file: true, url: true, kind: true } });
@@ -149,6 +149,7 @@ export function variationDeps(ctx: VariationContext): VariationDeps {
     clients: async () => refs,
     journal: (action, content) => appendMoAction(ctx.boardId, action, content),
     facts: (item, client) => sourceFacts(item, client, ctx.scope),
+    // An address taken from a card: the ad platforms' own hosts only.
     copyPicture: async (url) => { const g = await fetchImageBytes(url); return g ? (await relayUpload(toDataUri(g.buf, g.mediaType))).file : null; },
     pictureUrl: (cardId) => `/api/mo/${ctx.boardId}/source/${cardId}`,
     picture: sourcePicture,

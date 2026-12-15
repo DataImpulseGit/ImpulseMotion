@@ -242,6 +242,20 @@ export function warehouseAdOf(item: Pick<MoCreative, "adId" | "image">): { platf
 }
 
 /** What `meta_publish_ad` (phase 1) returns, as the card needs it. */
+export interface PreparedAd { clientId: string; adsetId: string; assetId: string | null; pageId: string; primaryText: string; headline: string; linkUrl: string }
+
+const sameText = (a: string | undefined, b: string) => (a ?? "").replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+/** What the card shows is what its draft sends: the first difference, else null. A card is only JSON on a board; the draft is what leaves. */
+export function draftDiffers(card: Pick<Extract<MoCard, { type: "action" }>, "assetId" | "adsetId" | "pageId" | "primaryText" | "headline" | "linkUrl">, draft: PreparedAd, client: Pick<ActClient, "id" | "clientId" | "aliasIds">): string | null {
+  if (![client.clientId, client.id, ...(client.aliasIds ?? [])].includes(draft.clientId)) return "le client";
+  if (draft.assetId !== card.assetId) return "le visuel";
+  if (draft.adsetId !== card.adsetId) return "l'ensemble";
+  if (card.pageId && draft.pageId !== card.pageId) return "la Page";
+  if (!sameText(card.primaryText, draft.primaryText)) return "le texte";
+  if (!sameText(card.headline, draft.headline)) return "le titre";
+  return sameText(card.linkUrl, draft.linkUrl) ? null : "le lien";
+}
+
 export interface PreparedPublish {
   actionId: string; writes_open?: boolean; hq?: string; texts_from?: string;
   summary: { account: string; adset: string; adsetId?: string; page: string; pageId?: string; name: string; primaryText: string; headline: string | null; link: string; cta: string; image?: string };
@@ -358,6 +372,8 @@ export interface ActDeps {
   creativeMetrics(args: ToolResult): Promise<ToolResult>;
   metaTargets(args: ToolResult): Promise<ToolResult>;
   metaPublishAd(args: ToolResult): Promise<ToolResult>;
+  /** lib/mo/tools preparedAd: what the draft of a publication will really send. */
+  preparedAd(actionId: string): Promise<PreparedAd | null>;
   competitorAds(args: ToolResult): Promise<ToolResult>;
   /** lib/creas/open-editor */
   openEditor(input: { editor: ActEditor; assetId?: string; templateId?: string; clientId?: string }): Promise<{ ok: true; path: string } | { ok: false; status: number; error: string }>;
@@ -590,6 +606,11 @@ export async function runMoAct(req: ActRequest, deps: ActDeps, who: string): Pro
         actionId = prepared.actionId;
         await deps.rewriteCard(card.id, (c) => (c.type === "action" ? { ...c, actionId, primaryText: texts.primaryText, ...(texts.headline ? { headline: texts.headline } : {}), linkUrl: texts.linkUrl, status: "to_confirm" } as MoCard : c));
       }
+      // The click agrees to what the card shows: the draft that leaves says the same thing, or nothing leaves.
+      const draft = await deps.preparedAd(actionId);
+      if (!draft) throw new ActError("La publication préparée est introuvable : prépare-la à nouveau.", 409);
+      const gap = draftDiffers({ ...card, ...texts }, draft, client);
+      if (gap) throw new ActError(`Rien n'est parti : ${gap} de la carte n'est pas celui de la publication préparée. Prépare-la à nouveau.`, 409);
       let outcome: { status?: string; adId?: string | null; error?: string | null; pilotage?: string };
       let failure: string | null = null;
       try { outcome = (await deps.metaPublishAd({ client: client.id, confirm: true, actionId, why: `Créa publiée depuis Mo par ${who}` })) as typeof outcome; }

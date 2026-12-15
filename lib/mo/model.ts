@@ -401,32 +401,11 @@ function sanitizeCard(raw: unknown): MoCardSpec | null {
       const folder = r.folder === "creas" || r.folder === "briefs" ? r.folder : undefined;
       return { ...base, type: "file", name, mime, ...(bytes !== undefined ? { bytes } : {}), ...(cardImageOk(image) ? { image } : {}), ...(/^https:\/\//.test(link) ? { link } : {}), ...(/^[\w-]+$/.test(assetId) ? { assetId } : {}), ...(folder ? { folder } : {}) };
     }
-    case "action": {
-      const a = sanitizePublishAction(r);
-      return a ? { ...base, type: "action", ...a } : null;
-    }
-    // A frame is laid by the application (lib/mo/frames.ts), never by the model.
+    // « À publier » is laid by the server alone, from a prepared draft (lib/mo/act.ts publishCardSpec): its button publishes, so the model never writes one.
+    // Nor a frame, laid by the application (lib/mo/frames.ts).
     default:
       return null;
   }
-}
-
-/** « action » of kind publish: the prepared Pilotage draft and its editable texts; null when the essentials are missing. */
-export function sanitizePublishAction(raw: unknown): MoPublishAction | null {
-  if (!raw || typeof raw !== "object") return null;
-  const r = raw as Record<string, unknown>;
-  if (r.kind !== "publish") return null;
-  const actionId = str(r.actionId, 40); const assetId = str(r.assetId, 40); const adsetId = str(r.adsetId, 30);
-  if (!/^[\w-]+$/.test(actionId) || !/^[\w-]+$/.test(assetId) || !/^\d{5,25}$/.test(adsetId)) return null;
-  const status = r.status === "sent" || r.status === "failed" ? r.status : "to_confirm" as const;
-  const image = str(r.image, 1500); const pageId = str(r.pageId, 30); const headline = str(r.headline, 255); const cta = str(r.cta, 40); const textsFrom = str(r.textsFrom, 160); const adId = str(r.adId, 40); const error = str(r.error, 400);
-  const pilotage = sanitizeOpen(r.pilotage) ?? "/pilotage";
-  return {
-    kind: "publish", actionId, status, assetId, ...(cardImageOk(image) ? { image } : {}),
-    account: str(r.account, 120), adset: str(r.adset, 160), adsetId, page: str(r.page, 120), ...(/^\d{5,25}$/.test(pageId) ? { pageId } : {}),
-    name: str(r.name, 255), primaryText: str(r.primaryText, 2000), ...(headline ? { headline } : {}), linkUrl: str(r.linkUrl, 2000), ...(cta ? { cta } : {}), ...(textsFrom ? { textsFrom } : {}),
-    writesOpen: r.writesOpen === true, hq: str(r.hq, 300), ...(/^\d+$/.test(adId) ? { adId } : {}), ...(error ? { error } : {}), pilotage,
-  };
 }
 
 /** « ask »: a question (≤ 200 chars) and 1-4 distinct options of ≤ 60 chars; null when unusable. */
@@ -502,7 +481,8 @@ export function applyCardUpdates(cards: MoCard[], answer: Pick<MoAnswer, "update
   for (const c of cards) {
     if (removed.has(c.id)) { touched.push(c.id); continue; }
     const u = byId.get(c.id);
-    if (!u) { out.push(c); continue; }
+    // What the person reads before publishing is the server's, title included: the model may only take the card away.
+    if (!u || c.type === "action") { out.push(c); continue; }
     touched.push(c.id);
     const { id: _id, title, subtitle, ...rest } = u; void _id;
     const base = { id: c.id, x: c.x, y: c.y, w: c.w, ...(c.h ? { h: c.h } : {}), ...(c.z !== undefined ? { z: c.z } : {}), ...(c.ref ? { ref: c.ref } : {}), ...(c.clientId ? { clientId: c.clientId } : {}), ...(c.clientName ? { clientName: c.clientName } : {}), ...(c.frame ? { frame: c.frame } : {}), ...(c.link ? { link: c.link, ...(c.linkLabel ? { linkLabel: c.linkLabel } : {}) } : {}), minimized: false, turn, at, title: title ?? c.title, ...(subtitle ? { subtitle } : c.subtitle ? { subtitle: c.subtitle } : {}) };

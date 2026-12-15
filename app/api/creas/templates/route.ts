@@ -67,7 +67,7 @@ export async function POST(req: NextRequest) {
     brand = brand || client?.name || "";
   }
   if (!dataUri && imageUrl) {
-    const got = await fetchImageBytes(imageUrl);
+    const got = await fetchImageBytes(imageUrl, { any: true });
     if (got) dataUri = toDataUri(got.buf, got.mediaType);
   }
   if (!dataUri && !title && !text) return NextResponse.json({ error: "Donnez une image (fichier, capture ou lien https) ou au moins le texte de la publicité." }, { status: 400 });
