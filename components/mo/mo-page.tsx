@@ -42,6 +42,7 @@ import { warmMoBoard } from "@/components/mo/warm";
 import { createBoardWatch, LIVE_POLL_MS, oneAtATime } from "@/lib/mo/live-cards";
 import { WaveCanvas, type WaveMood } from "@/components/mo/wave-canvas";
 import { useVoice } from "@/components/mo/use-voice";
+import { useEarlyStart } from "@/components/mo/use-early-start";
 import { useConversation } from "@/components/mo/use-conversation";
 import { useSpeakPolicy } from "@/components/mo/use-speak-policy";
 import { judgeTurnEnd } from "@/lib/mo/turn-end";
@@ -655,6 +656,8 @@ export function MoPage() {
   const heard = useCallback((text: string) => { if (!isMumble(text)) void sendRef.current(text, { via: "voice", silencedMo: silencedByTalk.current }); }, []);
   const voice = useVoice(heard);
   useEffect(() => { speech.bind(voice); }, [speech, voice]);
+  // About the shared tab: Mo starts thinking on the words already said, and waits for the last one to act.
+  useEarlyStart(board?.id ?? null, voice, !run && !acting);
   // A dictation starts, the composer takes the focus: Mo's process is warmed on the relay meanwhile (fire and forget).
   const boardIdRef = useRef<string | null>(null);
   useEffect(() => { boardIdRef.current = board?.id ?? null; }, [board]);

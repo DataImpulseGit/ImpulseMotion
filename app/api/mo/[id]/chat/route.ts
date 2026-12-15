@@ -20,6 +20,7 @@ import { runningJobCount, runningJobOf, startAiJob } from "@/lib/ai-jobs";
 import { parseVia, saidAt } from "@/lib/mo/consent";
 import { missedTurns, previousTurn } from "@/lib/mo/belt-choice";
 import { describeCards } from "@/lib/mo/model";
+import { pilotRecent } from "@/lib/mo/pilot";
 import { appendMoUserMessage, loadBoard, parseMoCards, parseMoMessages, postMoCards } from "@/lib/mo/thread";
 import { moBeltFor, moRelayBase, moTurnContext } from "@/lib/mo/turn";
 import { recordMoTurn } from "@/lib/mo/turns";
@@ -77,7 +78,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   // « Mon Chrome » is asked for: its card is on the board before the model's first step, so the person watches from the start.
   if (belt.name === "browser" && !hasBrowserCard) await postMoCards(board.id, [{ type: "browser", title: "Mon Chrome", subtitle: "Un onglet de ton Chrome, en direct · rien n'est publié sans ton clic" }], at);
-  const relayBody: RelayChatBody = { ...moRelayBase(ctx, guard.session, board.id, belt, { ...(model ? { model } : {}), ...(effort ? { effort } : {}), account }), messages: relayMessages };
+  const relayBody: RelayChatBody = { ...moRelayBase(ctx, guard.session, board.id, belt, { ...(model ? { model } : {}), ...(effort ? { effort } : {}), account }), messages: relayMessages,
+    // About the tab shared right now: the relay's fast loop first, this very turn if it cannot (lib/mo/pilot.ts).
+    ...(belt.name === "browser" && body.tab === true ? { pilot: { message, recent: pilotRecent(thread) } } : {}) };
 
   // The message first (a tool that asks for the person's agreement reads it there), then the turn.
   await appendMoUserMessage(board.id, message, saidAt(body.waitedMs), parseVia(body.via), belt.name);
