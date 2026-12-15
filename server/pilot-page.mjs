@@ -71,9 +71,9 @@ export function sameValue(shown, typed) {
   // The relevé cuts a long value.
   return a.length >= 60 && b.startsWith(a);
 }
-/** Every number of `text` was read on the page (or is in `also`, the request itself). → the first one that was not, or null */
+/** Every number of `text` was read on the page (or is in `also`, what was typed there), however each writes it. → the first one that was not, or null */
 export function unseenNumber(text, seen, also = "") {
-  const digits = (t) => new Set((String(t).replace(/(\d)[\s\u00a0\u202f](?=\d{3}(?!\d))/g, "$1").match(/\d+(?:[.,]\d+)*/g) ?? []).map((n) => n.replace(/,/g, ".")));
+  const digits = (t) => new Set((String(t).replace(/(\d)[\s\u00a0\u202f](?=\d{3}(?!\d))/g, "$1").match(/\d+(?:[.,]\d+)*/g) ?? []).map((n) => String(amountOf(n) ?? n.replace(/,/g, "."))));
   const known = new Set([...digits(seen), ...digits(also)]);
   for (const n of digits(text)) if (!known.has(n)) return n;
   return null;

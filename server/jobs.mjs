@@ -12,6 +12,9 @@
  * The sink handed to the chat code imitates the `http.ServerResponse` it
  * writes to: `write`, `end`, `on("close")`, `headersSent`, `writableEnded`.
  * `stop()` plays the client disconnect (the chat code kills the CLI on it).
+ * A stop is a state, not only an event: `stopped` stays true on the sink, so
+ * the code that takes the turn over after the one that was listening (fast
+ * loop, then ordinary chat) still reads it before it starts anything.
  *
  * Memory: the log keeps every `data:` line (tool results trimmed), capped per
  * job; finished jobs stay JOB_TTL_MS so a late reader still finds them.
@@ -28,6 +31,23 @@ const MAX_JOBS = 500;
 
 /** @type {Map<string, Job>} */
 const jobs = new Map();
+
+/**
+ * Asked right before a turn is launched on `res`: was it stopped meanwhile? If
+ * so the answer is closed here and nothing must start. What the fast loop had
+ * already consumed (`carried`) still goes to the ledger.
+ */
+export function endedByStop(res, { text = "Arrêté, rien n'a été fait.", carried = null } = {}) {
+  if (res.stopped !== true) return false;
+  if (res.writableEnded) return true;
+  const send = (event) => res.write(`data: ${JSON.stringify(event)}\n\n`);
+  send({ type: "delta", text });
+  const last = carried?.attempts?.at(-1);
+  if (last) send({ type: "usage", cost: carried.cost, turns: 0, duration: 0, provider: "subscription", account: last.account, fallback: false, model: last.model, effort: "low", tokens: carried.tokens });
+  send({ type: "done" });
+  res.end();
+  return true;
+}
 
 export function isJobId(id) {
   return typeof id === "string" && JOB_ID_RE.test(id);
@@ -77,6 +97,7 @@ class Job {
     return {
       headersSent: true,
       writableEnded: false,
+      get stopped() { return job.stopRequested; },
       flushHeaders() {},
       writeHead() {},
       write(chunk) {
@@ -91,7 +112,9 @@ class Job {
         job.finish();
       },
       on(event, fn) {
-        if (event === "close") job.closeHandlers.push(fn);
+        if (event !== "close") return this;
+        // Stopped before anybody listened: told at once, never lost.
+        if (job.stopRequested) fn(); else job.closeHandlers.push(fn);
         return this;
       },
       once(event, fn) { return this.on(event, fn); },

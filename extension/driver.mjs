@@ -12,6 +12,8 @@
  * Before ANY input: the page is on the list, the person does not hold the hand,
  * and the element really under the point — through shadow roots and frames — has
  * just been described and judged (rules.mjs). What cannot be read is refused.
+ * That judgement is the LAST thing asked to the page before the input: everything else (its frames, its counters,
+ * the mouse over the element) is done before, since the page can redraw itself during any of these exchanges.
  * And the page now displayed has answered that it listens to the person: until it
  * has, Mo waits, so a click during a loading is never missed (hear(), ready()).
  * For the fast loop (server/pilot-loop.mjs): « look » is the relevé with the lasting number of each element, kept
@@ -39,6 +41,8 @@ const num = (v, min, max) => (typeof v === "number" && Number.isFinite(v) ? Math
 const MOVED = "La page vient de changer : rien n'a été fait. Reprends un relevé.";
 const SLOW = "L'onglet ne répond pas (il est peut-être caché). Demande à la personne de l'afficher, par exemple avec « Côte à côte » dans la carte.";
 const TAKEN = "La personne a la main dans son onglet : dis-le-lui en une phrase et arrête-toi. Tu reprendras quand elle dira « Mo, continue » ou cliquera « Rendre la main à Mo ».";
+
+const sameFrame = (a, b) => a.session === b.session && a.id === b.id;
 
 export class TabDriver {
   /**
@@ -165,8 +169,15 @@ export class TabDriver {
       if (Date.now() > end) throw new GuardError("changed", "La page est encore en train de charger : rien n'a été fait. Attends, puis reprends un relevé.");
     }
   }
-  /** The frame that is about to receive a click or a text: it must listen as well. */
-  async sure(frame) { if ((await this.call(frame, "listen", true).catch(() => false)) !== true) throw new GuardError("changed", MOVED); }
+  /**
+   * The frame that is about to receive a click or a text: it must listen as well.
+   * → to call at the very last moment, without waiting: ready(), and still the document that answered.
+   */
+  async sure(frame) {
+    if ((await this.call(frame, "listen", true).catch(() => false)) !== true) throw new GuardError("changed", MOVED);
+    const key = `${frame.session}|${frame.id}`; const heard = this.contexts.get(key);
+    return () => { this.ready(); if (this.contexts.get(key) !== heard) throw new GuardError("changed", MOVED); };
+  }
   async paintTop(top) {
     if (this.closed) return;
     // Away from the list, nothing listens in the page: only the pill says that Mo does not see it.
@@ -347,7 +358,8 @@ export class TabDriver {
     }
     return { el: { kind: "frame", labels: [] }, frame };
   }
-  hitAt(x, y) { return this.descend((f) => this.call(f, "hit", x - f.ox, y - f.oy)); }
+  /** `aim` = { frame, ref }: in its frame, the page also says whether that element is still the one under the point. */
+  hitAt(x, y, aim = null) { return this.descend((f) => (aim && sameFrame(f, aim.frame) ? this.call(f, "hit", x - f.ox, y - f.oy, aim.ref) : this.call(f, "hit", x - f.ox, y - f.oy))); }
   focusAt() { return this.descend((f) => this.call(f, "focusInfo")); }
 
   // ── Guards ──────────────────────────────────────────────────────────────────────────────────────────
@@ -491,27 +503,35 @@ export class TabDriver {
     return { url: plainUrl(this.url), el: el ?? null };
   }
 
-  /** One click on an element already located: judged on what is under the point at that very moment. */
+  /** One click on an element already located: judged on what is under the point once the mouse is there, then pressed at once. */
   async strike(t, judge) {
     if (t.ref !== undefined) {
       const there = await this.call(t.frame, "reaches", t.ref, t.x - t.frame.ox, t.y - t.frame.oy).catch(() => false);
       if (!there) throw new GuardError("changed", "Un autre élément recouvre celui-ci : rien n'a été cliqué. Reprends un relevé.");
     }
-    const hit = await this.hitAt(t.x, t.y);
+    const still = await this.sure(t.frame);
+    await this.mark(t.frame);
+    this.notify("cursor", { x: t.x / this.view.w, y: t.y / this.view.h, label: t.el?.name ?? "" });
+    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: t.x, y: t.y });
+    // From here to the press, one question to the page and nothing else.
+    const hit = await this.hitAt(t.x, t.y, t.ref !== undefined ? t : null);
+    // `aimed`: the element of the relevé itself, read with the point (page.mjs hit). Without one, what was judged first at this point.
+    const now = t.ref !== undefined ? (hit.el?.aimed === undefined ? t.el : hit.el.aimed) : hit.el;
+    if (!sameFrame(hit.frame, t.frame) || !sameElement(t.el, now)) throw new GuardError("changed", "La page a bougé : rien n'a été cliqué. Reprends un relevé.");
     const verdict = judge(hit.el);
     if (!verdict.ok) { if (verdict.code === "reserved" && !hit.el?.own) await this.markYours(verdict.label, t.ref !== undefined ? t : null); this.hold(verdict); }
-    if (t.ref !== undefined && (hit.frame.session !== t.frame.session || hit.frame.id !== t.frame.id)) throw new GuardError("changed", "La page a bougé : rien n'a été cliqué. Reprends un relevé.");
-    await this.sure(hit.frame);
-    this.ready();
+    still();
     const p = { x: t.x, y: t.y, button: "left", clickCount: 1 };
-    await this.mark(hit.frame);
-    this.notify("cursor", { x: t.x / this.view.w, y: t.y / this.view.h, label: hit.el?.name ?? "" });
-    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: t.x, y: t.y });
-    this.ready();
     this.ledger.expect({ k: "p", frame: `${hit.frame.session}|${hit.frame.id}`, x: t.x - hit.frame.ox, y: t.y - hit.frame.oy });
     await this.send("Input.dispatchMouseEvent", { type: "mousePressed", buttons: 1, ...p });
     await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...p });
     return hit.el;
+  }
+  /** What has the focus, read again right before it receives something: still the element judged before. */
+  async stillFocused(before) {
+    const now = await this.focusAt();
+    if (!sameFrame(now.frame, before.frame) || now.el?.ref !== before.el?.ref || !sameElement(before.el, now.el)) throw new GuardError("changed", "Le champ actif a changé : rien n'a été fait. Reprends un relevé.");
+    return now;
   }
   /** Just before the page is touched: its changes are counted from here, in the page and in the frame touched. */
   async mark(frame) {
@@ -558,8 +578,8 @@ export class TabDriver {
     const focus = await this.focusAt();
     this.hold(judgeType(focus.el, text, { enter }));
     name ||= focus.el.name;
-    await this.sure(focus.frame);
-    this.ready();
+    const still = await this.sure(focus.frame);
+    still();
     this.say(`Mo remplit « ${name.slice(0, 40)} »`, `Mo a rempli « ${name.slice(0, 60)} »`);
     if (focus.el.kind === "select") {
       const pick = await this.call(focus.frame, "choose", text);
@@ -567,10 +587,15 @@ export class TabDriver {
       // The option is judged under its own full name, not under the words that found it.
       this.hold(judgeType(focus.el, pick.text));
       await this.mark(focus.frame);
-      await this.call(focus.frame, "setOption", pick.index);
+      this.hold(judgeType((await this.stillFocused(focus)).el, pick.text));
+      still();
+      // The page compares the option with the one judged, in the same breath as it chooses it.
+      if ((await this.call(focus.frame, "setOption", pick.index, pick.text, focus.el.ref)) !== true) throw new GuardError("changed", "La liste a changé : rien n'a été choisi. Reprends un relevé.");
     } else {
       await this.call(focus.frame, "prepare", args.replace === true);
       await this.mark(focus.frame);
+      this.hold(judgeType((await this.stillFocused(focus)).el, text, { enter }));
+      still();
       await this.send("Input.insertText", { text });
       // The list of a search field answers the text before Enter chooses in it.
       if (enter) { await this.settle(); await this.key("Enter"); }
@@ -583,8 +608,10 @@ export class TabDriver {
   async key(key) {
     const focus = await this.focusAt();
     this.hold(judgeKey(key, focus.el));
-    await this.sure(focus.frame);
+    const still = await this.sure(focus.frame);
     await this.mark(focus.frame);
+    this.hold(judgeKey(key, (await this.stillFocused(focus)).el));
+    still();
     this.ledger.expect({ k: "k", key, frame: `${focus.frame.session}|${focus.frame.id}` });
     const p = { key, code: key, windowsVirtualKeyCode: KEYCODES[key], nativeVirtualKeyCode: KEYCODES[key] };
     await this.send("Input.dispatchKeyEvent", { type: key === "Enter" ? "keyDown" : "rawKeyDown", ...p, ...(key === "Enter" ? { text: "\r", unmodifiedText: "\r" } : {}) });

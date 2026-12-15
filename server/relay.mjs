@@ -27,7 +27,7 @@ import * as voice from "./voice.mjs";
 import * as adlib from "./adlib.mjs";
 import * as pilotBrowser from "./browser.mjs";
 import * as tabBridge from "./bridge.mjs";
-import { createPilot, continueInto, readPilot } from "./pilot.mjs";
+import { answerTurn, createPilot, readPilot } from "./pilot.mjs";
 import { createPilotModel } from "./pilot-model.mjs";
 import * as gwsAuth from "./gws-auth.mjs";
 import { handleSheetsRequest } from "./sheets-direct.mjs";
@@ -1081,6 +1081,7 @@ async function handleChat(messages, allowedServers, accountScope, res, systemPro
     return;
   }
   const lock = options.lock ?? (sessionKey ? await acquireSessionLock(sessionKey) : null);
+  if (jobs.endedByStop(res, { text: options.stoppedText, carried: options.carried })) { lock?.release(); return; }
   if (sessionKey && !lock) {
     console.error(`[chat] ${sessionKey} : tour refusé — un tour est déjà en cours sur cette conversation`);
     failChat(res, SESSION_BUSY_MESSAGE);
@@ -1119,17 +1120,11 @@ const pilot = fastLoopOn() ? createPilot({
 
 /** A detached turn: the fast loop when it is about the shared tab, else (or after it) the ordinary chat, on the same answer. */
 async function answerJob(body, chatOptions, sink) {
-  let messages = body.messages; let carried = null; let out = sink;
-  const ask = pilot && activeTurns < MAX_CONCURRENT_TURNS ? readPilot(body) : null;
-  if (ask) {
-    const r = await pilot.serve({ ...ask, sessionKey: typeof body.sessionKey === "string" ? body.sessionKey : "" }, sink);
-    if (r.answered) return;
-    carried = r.carried;
-    // What the fast loop did is unknown to this conversation: it travels with the message.
-    if (r.note) messages = messages.map((m, i) => (i === messages.length - 1 && typeof m.content === "string" ? { ...m, content: `${m.content}\n\n[Fait par toi dans l'onglet partagé depuis ta dernière réponse ici :\n${r.note}]` } : m));
-    if (r.writer.open) out = continueInto(sink, r.writer);
-  }
-  await handleChat(messages, body.allowedServers, body.accountScope, out, body.systemPrompt, body.budgetMs, body.dataScope, body.provider, { ...chatOptions, detached: true, ...(carried ? { carried } : {}) });
+  await answerTurn({
+    pilot, ask: pilot && activeTurns < MAX_CONCURRENT_TURNS ? readPilot(body) : null,
+    sessionKey: typeof body.sessionKey === "string" ? body.sessionKey : "", messages: body.messages, sink,
+    chat: (messages, out, more) => handleChat(messages, body.allowedServers, body.accountScope, out, body.systemPrompt, body.budgetMs, body.dataScope, body.provider, { ...chatOptions, detached: true, ...more }),
+  });
 }
 
 /** The per-turn options a /api/chat body carries (shared with /api/chat/warm). */
@@ -1357,6 +1352,13 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
       try { gwsAuthState = await gwsAuth.getAccessToken(); }
       catch (err) { gwsAuthState = { error: err.message }; }
     }
+  }
+  // Last wait of the preparation: from here to the « close » listener of the CLI nothing is awaited, so a
+  // stop asked until now is read here (the listener was not there to hear it) and one asked later is heard.
+  if (jobs.endedByStop(res, { text: options.stoppedText, carried })) {
+    console.log("[chat] arrêt demandé pendant la préparation — tour non lancé");
+    lock?.release();
+    return;
   }
   // PhotoCraft: staff only, named conversation (its workspace holds the files).
   let photocraftOn = false;

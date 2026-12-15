@@ -13,13 +13,14 @@
  * page that is not there, it is dropped and the model reads the page again.
  *
  * « done » is not believed, it is checked on the page. What cannot be checked
- * is said « à vérifier », never « fait ».
+ * is said « à vérifier », never « fait » (the words are judged in pilot-claims.mjs).
  *
  * The idea of playing orders while the model is still writing comes from
  * Freefall (MIT, server/third-party/freefall-LICENSE); this engine is our own.
  */
 import { LineReader, MAX_ORDERS } from "./pilot-lines.mjs";
-import { amountOf, sameValue, unseenNumber } from "./pilot-page.mjs";
+import { announces, judgeWords } from "./pilot-claims.mjs";
+import { sameValue } from "./pilot-page.mjs";
 
 export const PILOT_SYSTEM = `Tu es Mo, dans l'onglet Chrome que la personne te partage. Tu fais sa demande dans cette page, vite et juste.
 Tu réponds UNIQUEMENT par des ordres, un par ligne, sans rien d'autre. Chaque ligne est jouée dès qu'elle est finie.
@@ -46,11 +47,6 @@ Règles :
 export const LIMITS = Object.freeze({ turns: 12, ms: 120_000, stuck: 2 });
 const STOPPED = Symbol("stopped"); const MUTE = " → la page n'a pas réagi";
 const ACTED = new Set(["click", "type", "press", "open"]);
-/** What only the person can have done: a « done » that says so is never repeated. « 3 campagnes actives » says something else. */
-const MADE = "(?:publi|activ|désactiv|pay|enregistr|sauvegard|envoy|supprim|valid|appliqu)(?:é|ée|és|ées)(?!\\p{L})|en (?:ligne|pause)";
-const CLAIMED = new RegExp(`(?:est|sont|été|ai|voilà)(?!\\p{L})[^.!?]{0,30}?(?:${MADE})`, "iu");
-const CLAIMED_ALONE = new RegExp(`(?:c'est|j'ai|je l'ai|je les ai)(?: bien)? (?:${MADE})`, "iu");
-const DID = /(?:c'est (?:fait|bon|chang[ée]|modifi[ée])|j'ai (?:bien )?(?:mis|chang|modifi|cliqu|rempli|ouvert|ajout|coch|choisi|s[ée]lectionn|r[ée]gl|pass[ée]|renomm|appliqu))/iu;
 const trim = (t, n = 60) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 
 /** What was really done, said by the code and not by the model. */
@@ -79,17 +75,11 @@ export async function runPilot({ request, recent = "", tab, model, page, say = (
   const live = (p) => Promise.race([p, stop]);
   const interrupted = () => { const b = tab.blocked(); return b ? end("blocked", b.message, { code: b.code }) : end("stopped"); };
 
-  /** « c'est fait » against the page as it is now. → why it cannot be said, or null */
+  /** « c'est fait » against the page as it is now. → { why } it cannot be said, or { text } to say */
   async function doubt(text) {
     const acted = done.filter((d) => ACTED.has(d.verb));
-    const known = `${request} ${recent} ${scrolled.join(" ")}`;
-    const claim = (acted.length ? CLAIMED : CLAIMED_ALONE).exec(text.replace(/’/g, "'"));
-    if (claim && !/(?:^|[^\p{L}])(?:pas|jamais|rien|aucune?)(?!\p{L})/iu.test(claim[0])) return "ce qui met en ligne, enregistre ou envoie reste à ta main";
-    if (!acted.length) {
-      if (DID.test(text.replace(/’/g, "'"))) return "je n'ai rien changé dans la page";
-      const n = unseenNumber(text, page.seen, known);
-      return n === null ? null : `je ne retrouve pas « ${n} » dans la page`;
-    }
+    const words = (typed) => judgeWords({ text, request, recent, seen: page.seen, acted: acted.length > 0, typed, scrolled });
+    if (!acted.length) return words([]);
     const look = await live(tab.look({ fresh: true }));
     page.take(look); late();
     const last = new Map(done.filter((d) => d.verb === "type").map((d) => [d.target, d]));
@@ -97,12 +87,12 @@ export async function runPilot({ request, recent = "", tab, model, page, say = (
       const el = page.byKey(d.target);
       // Gone with its page or its window: what was read in it just after typing speaks for it.
       const shown = el ? el.value ?? "" : d.value;
-      if (shown === undefined || shown === null || !sameValue(shown, d.text)) return `« ${trim(d.name)} » affiche ${shown ? `« ${trim(String(shown), 40)} »` : "un champ que je n'arrive pas à relire"}, pas « ${trim(d.text, 40)} »`;
+      if (shown === undefined || shown === null || !sameValue(shown, d.text)) return { why: `« ${trim(d.name)} » affiche ${shown ? `« ${trim(String(shown), 40)} »` : "un champ que je n'arrive pas à relire"}, pas « ${trim(d.text, 40)} »` };
     }
     const mute = acted.filter((d) => d.verb !== "type").at(-1);
-    if (mute && !mute.moved) return `la page n'a pas réagi quand j'ai ${deeds([mute])}`;
-    const n = unseenNumber(text, page.seen, `${known} ${acted.map((d) => d.text ?? "").join(" ")}`);
-    return n !== null && amountOf(n) !== null ? `je ne retrouve pas « ${n} » dans la page` : null;
+    if (mute && !mute.moved) return { why: `la page n'a pas réagi quand j'ai ${deeds([mute])}` };
+    // Only what a field still shows counts as typed: 20 replaced by 50 proves nothing about 20.
+    return words(Array.from(last.values(), (d) => d.text));
   }
 
   /** A page that answered after the wait: the next relevé shows it, the action did have its effect. */
@@ -138,13 +128,13 @@ export async function runPilot({ request, recent = "", tab, model, page, say = (
         const startUrl = page.look.url;
         if (o.rejected) return drop(`Ligne refusée : ${o.rejected}. La suite n'a pas été jouée.`);
         batch.push(JSON.stringify(o));
-        if (o.verb === "say") { if (o.text) say(o.text); return; }
+        if (o.verb === "say") { if (o.text && announces(o.text)) say(o.text); return; }
         if (o.verb === "tools") { finish = end("handover", o.text); return drop(); }
         if (o.verb === "image") { image = await live(tab.shot().catch((e) => { notes.push(`Pas d'image : ${e?.message ?? "illisible"}`); return null; })); moved++; return drop(image ? "Voici l'écran." : "Pas d'image possible ici : travaille avec le relevé."); }
         if (o.verb === "done") {
-          const why = await doubt(o.text);
+          const { why, text: sure } = await doubt(o.text);
           timer.exec = now() - at;
-          if (!why) finish = end(done.some((d) => ACTED.has(d.verb)) ? "done" : "answer", o.text);
+          if (!why) finish = end(done.some((d) => ACTED.has(d.verb)) ? "done" : "answer", sure);
           else if (doubted) finish = end("unverified", `À vérifier : ${why}.${done.length ? ` J'ai ${deeds(done)}.` : ""}`);
           else { doubted = true; moved++; return drop(`done refusé après relecture de la page : ${why}. Corrige si tu peux, sinon redis done avec seulement ce que la page montre.`); }
           return turn.abort();

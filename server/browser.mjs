@@ -36,7 +36,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 import { BrowserError, bridgeAct, bridgeOf, bridgeStatus, closeBridges, forgetLost, handleBridgeUpgrade, lostBridge } from "./bridge.mjs";
-import { adminPage, elementLine, judgeClick, judgeKey, judgeType, maskTokens, SECRET_SOURCE, KEYS, SITE_REFUSAL } from "../extension/rules.mjs";
+import { adminPage, elementLine, judgeClick, judgeKey, judgeType, maskTokens, SECRET_SOURCE, KEYS, SITE_REFUSAL, sameElement } from "../extension/rules.mjs";
 import { installPage } from "../extension/page.mjs";
 import { PAGE_PACE, waitReaction } from "../extension/reaction.mjs";
 
@@ -514,11 +514,22 @@ const look = (page, fn, ...args) => page.evaluate(`(${installPage.toString()})($
 
 const AGENT_ACTIONS = new Set(["open", "snapshot", "click", "type", "press", "scroll", "wait", "screenshot"]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-/** Does the deed, then waits for the page to react (extension/reaction.mjs): no delay decided in advance. `pace` = the one of a page that has just opened. */
+/** Does the deed, then waits for the page to react (extension/reaction.mjs): no delay decided in advance. `pace` = the one of a page that has just opened.
+ * A deed that touches an element judges it again first (again): the page may have redrawn itself since. */
 async function reacted(s, page, deed, pace = {}) {
   await look(page, "mark");
   await deed();
   return waitReaction({ sample: () => Promise.race([look(page, "sample"), sleep(1000).then(() => null)]), loading: () => s.loading === true, stopped: () => s.closing === true || s.human || s.page !== page, pace });
+}
+/** The last look before an input: the same element as the one judged first, else nothing is touched. */
+async function again(page, before, fn, ...args) {
+  const now = await look(page, fn, ...args);
+  if (!sameElement(before, now) || before.ref !== now.ref) throw new BrowserError("La page a bougé : rien n'a été fait. Reprends un relevé.", 409);
+  return now;
+}
+function stillMo(s, page, verdict) {
+  if (!verdict.ok) throw new BrowserError(verdict.message, 403);
+  if (s.closing || s.human || s.page !== page) throw new BrowserError("Le consultant a repris la main, ou la page a changé : rien n'a été fait.", 423);
 }
 const cursor = (s, x, y, label) => emit(s, "cursor", { x, y, label: String(label || "").slice(0, 60) });
 
@@ -566,7 +577,10 @@ export async function act(userId, action, args = {}) {
       if (PUBLISH_RE.test(label)) throw new BrowserError(`« ${label} » met quelque chose en ligne : ce clic est réservé au consultant. Dis-lui que tout est prêt et qu'il peut cliquer lui-même dans le navigateur.`, 403);
       cursor(s, x, y, label);
       await page.mouse.move(x, y, { steps: 6 });
-      await reacted(s, page, () => page.mouse.click(x, y));
+      await reacted(s, page, async () => {
+        stillMo(s, page, judgeClick(await again(page, there, "hit", x, y)));
+        await page.mouse.down(); await page.mouse.up();
+      });
       return { clicked: label || `${x},${y}`, ...(await snapshot(mine(userId))) };
     }
     case "type": {
@@ -582,17 +596,20 @@ export async function act(userId, action, args = {}) {
         await page.mouse.click(el.x, el.y);
         if (args.replace === true) { await page.keyboard.down("Control"); await page.keyboard.press("a"); await page.keyboard.up("Control"); await page.keyboard.press("Backspace"); }
       }
-      const focus = judgeType(await look(page, "focusInfo"), text, { enter: args.enter === true });
+      const field = await look(page, "focusInfo"); const focus = judgeType(field, text, { enter: args.enter === true });
       if (!focus.ok) throw new BrowserError(focus.message, 403);
-      await reacted(s, page, () => page.keyboard.type(text, { delay: 12 }).catch(() => page.keyboard.sendCharacter(text)));
-      if (args.enter === true) await reacted(s, page, () => page.keyboard.press("Enter"));
+      await reacted(s, page, async () => {
+        stillMo(s, page, judgeType(await again(page, field, "focusInfo"), text, { enter: args.enter === true }));
+        await page.keyboard.type(text, { delay: 12 }).catch(() => page.keyboard.sendCharacter(text));
+      });
+      if (args.enter === true) await reacted(s, page, async () => { stillMo(s, page, judgeKey("Enter", await look(page, "focusInfo"))); await page.keyboard.press("Enter"); });
       return { typed: text.length, ...(await snapshot(mine(userId))) };
     }
     case "press": {
       const key = typeof args.key === "string" ? args.key : "";
-      const verdict = judgeKey(key, await look(page, "focusInfo"));
+      const focus = await look(page, "focusInfo"); const verdict = judgeKey(key, focus);
       if (!verdict.ok) throw new BrowserError(verdict.message, 403);
-      await reacted(s, page, () => page.keyboard.press(key));
+      await reacted(s, page, async () => { stillMo(s, page, judgeKey(key, await again(page, focus, "focusInfo"))); await page.keyboard.press(key); });
       return snapshot(mine(userId));
     }
     case "scroll": {

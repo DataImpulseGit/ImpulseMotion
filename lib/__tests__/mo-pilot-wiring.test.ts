@@ -2,8 +2,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { EARLY_MS, answerWriter, continueInto, createPilot, readPilot } from "../../server/pilot.mjs";
+import { EARLY_MS, answerTurn, answerWriter, continueInto, createPilot, readPilot } from "../../server/pilot.mjs";
 import { argsFor, createPilotModel } from "../../server/pilot-model.mjs";
+import { createJob, endedByStop } from "../../server/jobs.mjs";
 import * as pool from "../../server/sessions.mjs";
 import { parseMoAnswer } from "@/lib/mo/model";
 import { judgeClick } from "../../extension/rules.mjs";
@@ -35,8 +36,10 @@ afterAll(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const USER = "user_pilot_1"; const BOARD = "board1";
 const refusedBy: string[] = [];
+/** The cut turn takes its time to give its count. */
+const slow = <T extends { settled: (ms?: number) => Promise<unknown> }>(ms: number, m: T): T => (ms ? { ...m, settled: async () => { await wait(ms); await m.settled(); } } : m);
 /** One person, their tab, and the fast loop around them. */
-function rig(items: El[]) {
+function rig(items: El[], { settling = 0 } = {}) {
   fs.writeFileSync(SEEN, "");
   const tab = { items: items.map((e, i) => ({ ...e, key: `1.${i}`, value: "" })), played: [] as string[], block: null as null | { code: string; message: string }, watchers: new Set<() => void>(), link: {} as object | null, linkedFn: (() => undefined) as (u: string) => void };
   const hold = (code: string, message: string, label = "") => { throw Object.assign(new Error(message), { code, label }); };
@@ -55,7 +58,7 @@ function rig(items: El[]) {
       },
       block: () => tab.block ?? (tab.link ? null : { code: "closed", message: "plus partagé" }), watch: (_u: string, fn: () => void) => { tab.watchers.add(fn); return () => tab.watchers.delete(fn); }, onLinked: (fn: (u: string) => void) => { tab.linkedFn = fn; }, linked: () => tab.link,
     },
-    modelFor: (userId: string) => createPilotModel({ userId, pool, accounts: { pick: () => "host", ok: () => true, refused: (_id: string, t: string) => { refusedBy.push(t); return true; }, spawn: () => ({ cwd: dir, env: { PATH: `${dir}:/usr/bin:/bin`, MAX_THINKING_TOKENS: "0" }, stdio: ["pipe", "pipe", "pipe"] }) } }),
+    modelFor: (userId: string) => slow(settling, createPilotModel({ userId, pool, accounts: { pick: () => "host", ok: () => true, refused: (_id: string, t: string) => { refusedBy.push(t); return true; }, spawn: () => ({ cwd: dir, env: { PATH: `${dir}:/usr/bin:/bin`, MAX_THINKING_TOKENS: "0" }, stdio: ["pipe", "pipe", "pipe"] }) } })),
   });
   open.push(pilot);
   return { tab, pilot, take: (code: string) => { tab.block = { code, message: "La personne a la main" }; for (const fn of tab.watchers) fn(); } };
@@ -145,6 +148,42 @@ describe("Boucle rapide — repli sur le parcours actuel", () => {
   });
 });
 
+/** handleChat as it is written in the relay, with what it waits for and what it launches given by the test. */
+function handleChatOf({ lock, runChat }: { lock: () => Promise<unknown>; runChat: (...a: unknown[]) => Promise<unknown> }) {
+  const src = fs.readFileSync(path.join(__dirname, "../../server/relay.mjs"), "utf8"); const from = src.indexOf("async function handleChat("); const code = src.slice(from, src.indexOf("\n}\n", from) + 2);
+  return new Function("jobs", "acquireSessionLock", "runChat", "SESSION_KEY_RE", "activeTurns", "MAX_CONCURRENT_TURNS", "failChat", "RELAY_BUSY_MESSAGE", "SESSION_BUSY_MESSAGE", `${code}; return handleChat;`)({ endedByStop }, lock, runChat, /^[a-z0-9:]+$/, 0, 6, () => { throw new Error("failChat"); }, "", "") as (...a: unknown[]) => Promise<void>;
+}
+describe("Boucle rapide — arrêt pendant le passage de relais (S4.17)", () => {
+  const body = { sessionKey: "mo:board1:browser", messages: [{ role: "user", content: "mets 50 et compare" }] };
+  const start = (r: ReturnType<typeof rig>, chat: (...a: never[]) => Promise<unknown>) => { const job = createJob({}); return { job, over: answerTurn({ pilot: r.pilot, ask: ask("mets 50 et compare"), ...body, sink: job.sink, chat: chat as never }) }; };
+  const HAND = [{ when: "NOUVELLE DEMANDE", say: 'type #1 "50"\ntools "comparer à Meta"' }];
+  it("stop pendant que le tour coupé rend son compte : le parcours ordinaire n'est jamais appelé", async () => {
+    script(HAND); const r = rig([field("Budget")], { settling: 150 }); let called = 0; const { job, over } = start(r, async () => { called++; });
+    await expect.poll(() => logs.some((l) => l.includes("handover"))).toBe(true); expect(job.stop()).toBe(true); await over;
+    expect(called).toBe(0); expect(job.status).toBe("stopped"); expect(job.sink.writableEnded).toBe(true);
+    expect(parseMoAnswer(job.text).say).toBe("Arrêté. J'avais rempli « Budget » avec « 50 »."); expect(job.usage).toMatchObject({ cost: 0.001 });
+  });
+  it.each([["", "Arrêté. J'avais"], ['say "Je mets 50."\n', "Je mets 50. Arrêté. J'avais"]])("stop pendant la préparation du parcours ordinaire (%j) : aucun tour ne part, la réponse se ferme", async (first, text) => {
+    script([{ when: "NOUVELLE DEMANDE", say: `${first}${HAND[0].say}` }]); const r = rig([field("Budget")]); let ran = 0; let waiting = false; let released = 0;
+    const handleChat = handleChatOf({ lock: async () => { waiting = true; await wait(80); return { release: () => { released++; } }; }, runChat: async () => { ran++; } });
+    const { job, over } = start(r, (async (messages: unknown, out: unknown, more: object) => handleChat(messages, [], null, out, "", 0, null, null, { sessionKey: body.sessionKey, ...more })) as never);
+    await expect.poll(() => waiting).toBe(true); expect(job.stop()).toBe(true); await over;
+    expect([ran, released]).toEqual([0, 1]); expect(job.status).toBe("stopped"); expect(parseMoAnswer(job.text).say).toContain(text); expect(job.usage).toMatchObject({ cost: 0.001 });
+  });
+  it("sans boucle rapide, stop pendant la préparation : rien ne part non plus ; sans stop, tout part", async () => {
+    let ran = 0; const handleChat = handleChatOf({ lock: async () => { await wait(30); return { release: () => undefined }; }, runChat: async () => { ran++; } });
+    const play = (stop: boolean) => { const job = createJob({}); const over = answerTurn({ pilot: null, ask: null, ...body, sink: job.sink, chat: (m: unknown, out: unknown, more: object) => handleChat(m, [], null, out, "", 0, null, null, { sessionKey: body.sessionKey, ...more }) }); if (stop) job.stop(); return over.then(() => job); };
+    expect((await play(true)).status).toBe("stopped"); expect(ran).toBe(0); await play(false); expect(ran).toBe(1);
+  });
+  it("un écouteur posé après le stop est prévenu tout de suite ; dans runChat, rien n'est attendu entre le dernier contrôle et cet écouteur", () => {
+    const job = createJob({}); job.sink.on("close", () => undefined); job.stop(); let told = false; job.sink.on("close", () => { told = true; }); expect(told).toBe(true); expect(job.sink.stopped).toBe(true);
+    const src = fs.readFileSync(path.join(__dirname, "../../server/relay.mjs"), "utf8"); const run = src.slice(src.indexOf("async function runChat("));
+    const check = run.indexOf("jobs.endedByStop(res"); const listener = run.indexOf('res.on("close"'); const launch = run.indexOf("sessionPool.acquire(");
+    expect(check).toBeGreaterThan(0); expect(launch).toBeGreaterThan(check); expect(listener).toBeGreaterThan(launch);
+    expect(run.slice(check, listener)).not.toMatch(/\bawait\b/); expect(run.slice(0, launch)).not.toMatch(/\bspawn\(/);
+  });
+});
+
 describe("Boucle rapide — départ anticipé dans le relais (S4.21)", () => {
   const early = (r: ReturnType<typeof rig>, text: string, more: object = {}) => r.pilot.early({ userId: USER, boardId: BOARD, text, recent: [], ...more });
   const S = [{ when: "NOUVELLE DEMANDE", say: 'say "Je mets 50."\ntype #1 "50"\ndone "Le budget affiche 50."' }];
@@ -156,8 +195,8 @@ describe("Boucle rapide — départ anticipé dans le relais (S4.21)", () => {
   });
   it("montant, nom ou négation changés : jeté, et la vraie demande repart de zéro", async () => {
     for (const final of ["mets 500 € de budget", "mets 50 € de budget sur Noël", "ne mets pas 50 € de budget"]) {
-      script([{ when: `: ${final}`, say: 'done "La page Campagnes est là."' }, ...S]); const r = rig([field("Budget")]); early(r, "mets 50 € de budget"); await expect.poll(() => asks().length).toBe(1); await wait(20);
-      const s = sink(); await r.pilot.serve(ask(final), s); expect(r.tab.played, final).toEqual([]); expect(asks().length, final).toBe(2); expect(s.text).toContain("La page Campagnes est là"); r.pilot.close(); pool.evictAll("t");
+      script([{ when: `: ${final}`, say: 'done "Je ne trouve pas cette campagne."' }, ...S]); const r = rig([field("Budget")]); early(r, "mets 50 € de budget"); await expect.poll(() => asks().length).toBe(1); await wait(20);
+      const s = sink(); await r.pilot.serve(ask(final), s); expect(r.tab.played, final).toEqual([]); expect(asks().length, final).toBe(2); expect(s.text).toContain("Je ne trouve pas cette campagne"); r.pilot.close(); pool.evictAll("t");
     }
   });
   it("jamais de phrase finale, annulation, autre tableau : rien n'est joué", async () => {

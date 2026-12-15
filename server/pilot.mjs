@@ -14,6 +14,7 @@
  *
  * Logs: durations and outcomes. Never a text, a typed value or an address.
  */
+import { endedByStop } from "./jobs.mjs";
 import { closing, deeds, runPilot, timersLine } from "./pilot-loop.mjs";
 import { PageText, sameRequest } from "./pilot-page.mjs";
 
@@ -57,7 +58,7 @@ export function continueInto(sink, writer) {
   };
   let closed = false;
   return {
-    headersSent: true, get writableEnded() { return sink.writableEnded; }, flushHeaders() {}, writeHead() {},
+    headersSent: true, get writableEnded() { return sink.writableEnded; }, get stopped() { return sink.stopped === true; }, flushHeaders() {}, writeHead() {},
     on(e, fn) { sink.on(e, fn); return this; }, once(e, fn) { sink.on(e, fn); return this; },
     write(chunk) {
       buffer += String(chunk); const lines = buffer.split("\n"); buffer = lines.pop() ?? "";
@@ -145,7 +146,7 @@ export function createPilot({ bridge, modelFor, log = (m) => console.log(`[pilot
 
     /**
      * @param {{ userId: string, boardId: string, message: string, recent: string, sessionKey?: string }} o
-     * @returns {Promise<{ answered: true } | { answered: false, note: string, carried: any, writer: any }>}
+     * @returns {Promise<{ answered: true } | { answered: false, note: string, carried: any, writer: any, stoppedText?: string }>}
      */
     async serve({ userId, boardId, message, recent, sessionKey = "" }, sink) {
       const p = personOf(userId); const writer = answerWriter(sink); const t0 = now();
@@ -173,9 +174,12 @@ export function createPilot({ bridge, modelFor, log = (m) => console.log(`[pilot
       const what = deeds(result.done);
       // Not a job for this loop, or it did not get there: the ordinary path takes over, told of what is already done.
       const over = ["handover", "stuck", "failed"].includes(result.outcome) || (result.outcome === "blocked" && !["human", "closed"].includes(result.code));
-      if (over) {
-        await p.model.settled(); const s = p.model.take();
-        const out = pass({ carried: s.asks ? { cost: s.cost, tokens: s.tokens, attempts: [{ account: s.account, model: s.model, tokens: s.tokens, cost: s.cost }] } : null });
+      if (over) await p.model.settled();
+      // Stopped while the cut turn was giving its count: nothing takes over either.
+      if (over && (stopped || sink.stopped === true)) result = { ...result, outcome: "stopped" };
+      else if (over) {
+        const s = p.model.take();
+        const out = pass({ stoppedText: JSON.stringify({ say: closing({ ...result, outcome: "stopped" }) }), carried: s.asks ? { cost: s.cost, tokens: s.tokens, attempts: [{ account: s.account, model: s.model, tokens: s.tokens, cost: s.cost }] } : null });
         if (what) out.note = `${out.note ? `${out.note}\n` : ""}Pour CETTE demande, déjà fait dans l'onglet : ${what}. Relis l'onglet (open sans adresse) et reprends à partir de là, sans refaire.`;
         return out;
       }
@@ -191,4 +195,26 @@ export function createPilot({ bridge, modelFor, log = (m) => console.log(`[pilot
     /** For the tests and the stop of the relay. */
     close() { for (const p of people.values()) { stopWarming(p); dropEarly(p, "relais arrêté"); p.run?.stop(); } people.clear(); },
   };
+}
+
+/**
+ * One detached turn on one answer: the fast loop when there is something for it
+ * (`ask`, from readPilot), else or after it the ordinary path (`chat` =
+ * handleChat of the relay). A stop between the two is read on the sink: `chat`
+ * is not called, and it reads it again itself after everything it waits for.
+ * @param {{ pilot: any, ask: any, sessionKey?: string, messages: any[], sink: any, chat: (messages: any[], out: any, more: { carried?: any, stoppedText?: string }) => Promise<unknown> }} o
+ */
+export async function answerTurn({ pilot, ask, sessionKey = "", messages, sink, chat }) {
+  let list = messages; let out = sink; const more = {};
+  if (pilot && ask) {
+    const r = await pilot.serve({ ...ask, sessionKey }, sink);
+    if (r.answered) return;
+    if (r.carried) more.carried = r.carried;
+    if (r.stoppedText) more.stoppedText = r.stoppedText;
+    // What the fast loop did is unknown to this conversation: it travels with the message.
+    if (r.note) list = messages.map((m, i) => (i === messages.length - 1 && typeof m.content === "string" ? { ...m, content: `${m.content}\n\n[Fait par toi dans l'onglet partagé depuis ta dernière réponse ici :\n${r.note}]` } : m));
+    if (r.writer.open) out = continueInto(sink, r.writer);
+  }
+  if (endedByStop(out, { text: more.stoppedText, carried: more.carried })) return;
+  await chat(list, out, more);
 }

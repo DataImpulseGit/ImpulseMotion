@@ -8,14 +8,14 @@ import { CLICKABLE_LABELS, RESERVED_LABELS, button, el, type El } from "./mon-ch
 /** A page made of one element after another, and Chrome's protocol around it: what the driver sends is kept. */
 function fakePage(elements: El[], opts: { url?: string; focus?: El } = {}) {
   const sent: Array<{ method: string; params: Record<string, unknown> }> = []; const notes: Array<{ event: string; data: Record<string, unknown> }> = [];
-  const page = { url: opts.url ?? "https://ads.google.com/aw/campaigns", elements, focus: opts.focus ?? elements[0], /** What is really under the mouse, when it is not the element aimed at. */ cover: null as El | null, /** False: the document is there, its script has not answered yet. */ hearing: true, told: [] as boolean[], typed: null as string | null, /** Plays something at the moment the driver looks under the mouse. */ looked: () => undefined as void };
+  const page = { url: opts.url ?? "https://ads.google.com/aw/campaigns", elements, focus: opts.focus ?? elements[0], /** What is really under the mouse, when it is not the element aimed at. */ cover: null as El | null, /** False: the document is there, its script has not answered yet. */ hearing: true, told: [] as boolean[], typed: null as string | null, /** Plays something at the moment the driver looks under the mouse. */ looked: () => undefined as void, /** Plays something at a step of the driver: a function of the page script, or « mouseMoved ». */ during: null as null | ((step: string) => void), options: ["Max clics", "Max conversions"], chosen: null as string | null };
   const at = (y: number) => elements[Math.floor((y - 5) / 10)];
   const script: Record<string, (...a: never[]) => unknown> = {
     survey: () => ({ elements: elements.map((e, i) => ({ ref: i, role: e.role, name: e.name, x: 50, y: 5 + i * 10 })), sensitive: elements.some((e) => e.secret), title: "Campagnes", body: "Texte", w: 1200, h: 5000, scrollY: 0, height: 5000 }),
     locate: ((ref: number) => (elements[ref] ? { x: 50, y: 5 + ref * 10, el: elements[ref] } : { gone: true })) as never,
-    reaches: () => page.cover === null, hit: ((_x: number, y: number) => { page.looked(); return page.cover ?? at(y) ?? null; }) as never,
+    reaches: () => page.cover === null, hit: ((_x: number, y: number, ref?: number) => { page.looked(); const e = page.cover ?? at(y) ?? null; return e && ref !== undefined ? { ...e, aimed: page.cover || elements[ref] !== e ? null : { role: e.role, name: e.name } } : e; }) as never,
     focusInfo: () => page.focus, focusRef: ((ref: number) => { page.focus = elements[ref]; return true; }) as never, prepare: () => true, mark: () => true, sample: () => ({ changes: 1, idle: 999, busy: false }), valueOf: () => String(page.typed ?? ""), paint: () => true, listen: ((on: boolean) => { page.told.push(on); return on && page.hearing; }) as never, rectOfRef: () => ({ x: 1, y: 1, w: 9, h: 9 }),
-    beat: () => ({ title: "Campagnes", w: 1200, h: 5000, dpr: 1 }), choose: ((t: string) => ({ ok: true, text: t, index: 1 })) as never, setOption: () => true,
+    beat: () => ({ title: "Campagnes", w: 1200, h: 5000, dpr: 1 }), choose: ((t: string) => ({ ok: true, text: t, index: page.options.indexOf(t) })) as never, setOption: ((i: number, t: string) => { if (page.options[i] !== t) return false; page.chosen = t; return true; }) as never, mark: () => true,
   };
   const driver = new TabDriver({
     timings: { settle: 1, quiet: 1, first: 0, hear: 150 },
@@ -28,8 +28,10 @@ function fakePage(elements: El[], opts: { url?: string; focus?: El } = {}) {
       if (method === "Page.captureScreenshot") return { data: "AAAA" };
       if (method === "Runtime.evaluate") {
         const m = /^__mo\.(\w+)\(([^]*)\)$/.exec(String(params.expression));
+        if (m) page.during?.(m[1]);
         return { result: { value: m ? (script[m[1]] as (...a: unknown[]) => unknown)(...JSON.parse(`[${m[2]}]`)) : true } };
       }
+      if (params.type === "mouseMoved") page.during?.("mouseMoved");
       // The page reports Mo's own press, as Chrome does (« trusted »).
       if (method === "Input.insertText") page.typed = String(params.text);
       if (method === "Input.dispatchMouseEvent" && params.type === "mousePressed") { page.focus = at(Number(params.y)) ?? page.focus; press({ k: "p", x: params.x, y: params.y }); }
@@ -169,6 +171,33 @@ describe("Mon Chrome — extension", () => {
     f.page.looked = () => { f.page.hearing = false; f.driver.onEvent("Page.frameNavigated", { frame: { id: "TOP", url: "https://ads.google.com/aw/adgroups" } }); };
     await expect(f.driver.run("click", { index: 0 })).rejects.toMatchObject({ code: "changed" });
     expect(f.inputs()).toEqual([]);
+  });
+  /** Once, at that step: the page redraws itself, as an answer of the network does. */
+  const at = (f: Fake, step: string, change: () => void) => { f.page.during = (s) => { if (s === step) { f.page.during = null; change(); } }; };
+  it.each(["listen", "mark", "mouseMoved"])("la page se redessine pendant « %s », après le premier jugement : aucun clic ne part", async (step) => {
+    for (const other of ["Publier", "Suivant"]) for (const args of [{ index: 0 }, { x: 50, y: 5 }]) {
+      const f = await open([button("Modifier")]); await f.driver.run("snapshot");
+      // « listen » is also the first thing asked by every action: only the one that comes once the element is located counts.
+      let located = false; f.page.during = (s) => { if (s === "locate" || s === "hit") located = true; else if (located && s === step) { f.page.during = null; f.page.cover = button(other); } };
+      await expect(f.driver.run("click", args), `${other} ${JSON.stringify(args)}`).rejects.toMatchObject({ code: "changed" });
+      expect(f.page.cover?.name).toBe(other); expect(f.inputs()).toEqual([]);
+    }
+  });
+  it("le dernier échange avec la page avant le clic est la lecture de ce qui est sous la souris", async () => {
+    const f = await open([button("Modifier")]); await f.driver.run("snapshot"); f.sent.length = 0; await f.driver.run("click", { index: 0 });
+    const i = f.sent.findIndex((s) => s.params.type === "mousePressed"); expect(f.sent[i - 1].params.expression).toMatch(/^__mo\.hit\(/); expect(f.sent.slice(0, i).some((s) => s.params.type === "mouseMoved")).toBe(true);
+  });
+  it("le focus passe ailleurs pendant « mark » : ni Entrée ni texte ne partent", async () => {
+    const search = () => ({ ...el({ name: "Rechercher", kind: "search", role: "input:search" }), ref: 1 } as El);
+    for (const other of [button("Publier"), { ...search(), ref: 2 } as El, el({ name: "Nom", kind: "search" })]) for (const [action, args] of [["press", { key: "Enter" }], ["press", { key: "Tab" }], ["type", { text: "a" }]] as const) {
+      const f = await open([search()]); at(f, "mark", () => { f.page.focus = other; });
+      await expect(f.driver.run(action, args), `${other.name} ${action}`).rejects.toMatchObject({ code: "changed" }); expect(f.inputs()).toEqual([]); expect(f.page.typed).toBeNull();
+    }
+  });
+  it("liste réécrite après le jugement : l'option de même rang n'est pas choisie", async () => {
+    const list = el({ name: "Enchères", kind: "select", role: "select" }); const f = await open([list]); at(f, "mark", () => { f.page.options = ["Max clics", "Publier"]; });
+    await expect(f.driver.run("type", { text: "Max conversions" })).rejects.toMatchObject({ code: "changed" }); expect(f.page.chosen).toBeNull();
+    const ok = await open([list]); await ok.driver.run("type", { text: "Max conversions" }); expect(ok.page.chosen).toBe("Max conversions");
   });
   it("élément changé ou recouvert depuis le relevé : rien n'est cliqué", async () => {
     const list = [button("Suivant")]; const f = await open(list);

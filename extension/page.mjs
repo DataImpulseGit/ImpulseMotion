@@ -131,6 +131,16 @@ export function installPage(cfg, mask = (t) => t) {
     const owner = ownerOf(el);
     return describe(owner || el);
   }
+  /**
+   * What a click at this point would reach. With `ref`, `aimed` says in the same breath what the element aimed at is
+   * called now, or null when another one took its place: nothing can change between the two answers.
+   */
+  function hit(x, y, ref = null) {
+    const at = deepAt(x, y); const said = describeHit(at);
+    if (ref === null || !said) return said;
+    const el = byRef(ref);
+    return { ...said, aimed: el && at && (at === el || within(at, el) || ownerOf(at) === el) ? { role: roleOf(el), name: nameOf(el), row: rowOf(el) } : null };
+  }
   const focused = () => { let el = document.activeElement; while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement; return el; };
   function* everything(root) { for (const el of root.querySelectorAll("*")) { yield el; if (el.shadowRoot) yield* everything(el.shadowRoot); } }
 
@@ -181,7 +191,8 @@ export function installPage(cfg, mask = (t) => t) {
   function focusInfo() {
     const el = focused();
     if (!el || el === document.body || el === document.documentElement) return { kind: "none", role: "page", name: "", labels: [] };
-    return describeHit(el);
+    // Its number: two fields of the same name are not the same one.
+    return { ...describeHit(el), ref: refOf(el) };
   }
   function focusRef(ref) { const el = byRef(ref); if (el) el.focus({ preventScroll: false }); return !!el && focused() === el; }
   /** Before the text is inserted: everything selected (it will be replaced), or the cursor at the end. */
@@ -199,7 +210,8 @@ export function installPage(cfg, mask = (t) => t) {
     if (!hit) return { ok: false, options: opts.slice(0, 30).map((o) => clean(o.text, 60)) };
     return { ok: true, text: clean(hit.text), index: hit.index };
   }
-  function setOption(index) { const el = focused(); if (!el || el.tagName !== "SELECT") return false; el.selectedIndex = index; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); return true; }
+  /** `text` = the option that was judged: a list written again meanwhile has another one at this place, it is not chosen. */
+  function setOption(index, text, ref) { const el = focused(); const o = el?.tagName === "SELECT" ? el.options[index] : null; if (!o || o.disabled || clean(o.text) !== text || (ref && byRef(ref) !== el)) return false; el.selectedIndex = index; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); return true; }
   /** The value the field shows now: what « c'est fait » is checked against. A secret one is never told. */
   function valueOf(ref) {
     const el = ref === null ? focused() : byRef(ref); if (!el) return null;
@@ -289,7 +301,7 @@ button{all:unset;flex:none;cursor:pointer;padding:4px 10px;border-radius:999px;b
   for (const t of ["paste", "drop"]) addEventListener(t, (e) => { if (e.isTrusted) person({ k: "k", key: "" }); }, true);
   addEventListener("scroll", () => { if (Date.now() - markedAt > 600) unmark(); }, { capture: true, passive: true });
 
-  globalThis.__mo = { survey, locate, reaches, hit: (x, y) => describeHit(deepAt(x, y)), focusInfo, focusRef, prepare, choose, setOption, valueOf, mark, sample, paint, listen, beat, stop, rectOfRef };
+  globalThis.__mo = { survey, locate, reaches, hit, focusInfo, focusRef, prepare, choose, setOption, valueOf, mark, sample, paint, listen, beat, stop, rectOfRef };
   signal({ k: "h" }); // « I am here »: the answer is listen(…)
   return true;
 }
