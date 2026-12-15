@@ -266,11 +266,12 @@ if (/^http:\/\/127\.0\.0\.1:\d+\//.test(HQ_URL)) {
 
   server.registerTool("hq_write", {
     title: "HQ : écrire, en deux temps",
-    description: "Écrit dans HQ, seulement si la personne l'a demandé. 1) tool + args (le texte complet) : RIEN n'est écrit, le texte est posé en carte « À enregistrer dans HQ » avec un bouton Confirmer ; dis qu'il est prêt. 2) au message suivant, si elle est d'accord : confirm=true + card. Le serveur relit lui-même ce qu'elle a dit : un « oui » entendu au micro ne suffit pas, et un texte modifié se représente. tool : hq_project_journal_append {project, slug, content} (journal d'un client), hq_knowledge_capture, hq_skill_create, hq_skill_update (avec expectedContentHash lu par hq_skill), hq_skill_improvement_post, hq_files_create {path, content}, hq_files_update {path, content, expectedEtag}. Un argument faux : la réponse dit ce qui est attendu.",
+    description: "Écrit dans HQ, seulement si la personne l'a demandé. 1) tool + args (le texte complet) : RIEN n'est écrit, le texte est posé en carte « À enregistrer dans HQ » avec un bouton Confirmer ; dis qu'il est prêt. 2) au message suivant, si elle est d'accord : confirm=true + card. Le serveur relit lui-même ce qu'elle a dit : un « oui » entendu au micro ne suffit pas, et un texte modifié se représente : rappelle hq_write avec le texte corrigé, la nouvelle carte remplace l'ancienne (même dossier, fichier ou skill ; sinon donne replaces). Deux points pour le même journal = un seul texte. tool : hq_project_journal_append {project, slug, content} (journal d'un client), hq_knowledge_capture, hq_skill_create, hq_skill_update (avec expectedContentHash lu par hq_skill), hq_skill_improvement_post, hq_files_create {path, content}, hq_files_update {path, content, expectedEtag}. Un argument faux : la réponse dit ce qui est attendu.",
     inputSchema: {
       tool: z.enum(["hq_project_journal_append", "hq_knowledge_capture", "hq_skill_create", "hq_skill_update", "hq_skill_improvement_post", "hq_files_create", "hq_files_update"]).optional(),
       args: z.record(z.string(), z.unknown()).optional(), client: client.optional().describe("Le client concerné, s'il y en a un."),
       confirm: z.boolean().optional(), card: z.string().max(24).optional().describe("Avec confirm : l'id de la carte préparée."),
+      replaces: z.string().max(24).optional().describe("Sans confirm : l'id de la carte préparée que ce texte corrige."),
     },
   }, async (args) => call("hq_write", args, 90_000));
 }

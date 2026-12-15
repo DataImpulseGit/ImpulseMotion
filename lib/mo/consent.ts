@@ -47,13 +47,16 @@ const FILLER = /^(?:(?:mo|hey|he|bon|alors|donc|euh|hum|stp|svp|merci|s il te pl
 const FILLER_END = /(?:(?:^| )(?:mo|stp|svp|merci|s il te plait|s il vous plait|maintenant|tout de suite))+$/;
 /** An agreement that does not say to what. */
 const YES = /^(?:(?:oui|ouais|yes|ok|okay|d accord|dac|vas y|allez y|go|c est bon|c est ok|je valide|valide|je confirme|confirme|confirmer|confirme le|confirme la)(?: |$))+$/;
+/** Agreements piled up before the act itself (« oui, vas-y enregistre-le dans HQ », « c'est bon, confirme »). */
+const LEADING_YES = /^(?:(?:oui|ouais|yes|ok|okay|d accord|dac|vas y|allez y|go|c est bon|c est ok|je valide)(?: |$))+/;
 /** One of these anywhere and the sentence is not an agreement (« oui mais change le titre », « ne confirme pas »). */
 const RESERVE = /\b(?:non|pas|mais|sauf|attends?|attendez|annule|annuler|stop|arrete|plutot|change|modifie|corrige|d abord|avant|si|quand|demain|plus tard|jamais)\b/;
 
 const HQ = "(?:hq|h q|hache q|hache cu|ache cu|ach q|la memoire de l agence|le journal|la fiche)";
-/** The act named, the whole sentence (fillers and a leading « oui » removed). */
+const TO_HQ = `(?:(?:dans|sur) ${HQ}|au journal|a la fiche|a la memoire de l agence)`;
+/** The act named, the whole sentence (fillers and leading « oui » removed). */
 const NAMED: Record<ConsentAct, RegExp> = {
-  hq_write: new RegExp(`^(?:je )?(?:confirme (?:l |la |le )?(?:ecriture|enregistrement|note|ajout|entree|skill|connaissance|proposition)(?: (?:dans|sur) ${HQ})?|(?:confirme|enregistre|ecris|ajoute|consigne|note|sauvegarde|mets)(?: le| la| les| ca| cela| tout)?(?: (?:dans|sur) ${HQ})(?: (?:de|du|d) [a-z0-9 ]{2,40})?)$`),
+  hq_write: new RegExp(`^(?:je )?(?:confirme (?:l |la |le )?(?:ecriture|enregistrement|note|ajout|entree|skill|connaissance|proposition)(?: ${TO_HQ})?|(?:confirme|enregistre|ecris|ajoute|consigne|note|sauvegarde|mets)(?: le| la| les| ca| cela| tout)?(?: ${TO_HQ})(?: (?:de|du|d) [a-z0-9 ]{2,40})?)$`),
   meta_publish: /^(?:je )?(?:confirme (?:la )?(?:publication|pub|publicite|annonce)(?: (?:en pause|sur meta))*|publie (?:la|le|la pub|la publicite|l annonce)(?: (?:en pause|sur meta))*)$/,
   factory_generate: /^(?:je )?(?:confirme (?:la )?generation(?: des (?:visuels|images))?|(?:genere|lance)(?: les| la)? (?:visuels|images|generation)(?: des (?:visuels|images))?)$/,
   factory_publish: /^(?:je )?(?:confirme (?:la )?publication(?: des (?:visuels|gardees|pubs))?(?: (?:en pause|sur meta))*|publie (?:les |les visuels |les pubs )?(?:gardees|gardes|visuels|pubs)(?: (?:en pause|sur meta))*)$/,
@@ -62,6 +65,10 @@ const NAMED: Record<ConsentAct, RegExp> = {
 export type Consent = { ok: true } | { ok: false; reason: "none" | "reserve" | "too_vague" };
 
 const strip = (t: string) => t.replace(FILLER, "").replace(FILLER_END, "").trim();
+/** What is left to do once every filler and every « oui » in front is gone, in any order. */
+function bare(t: string): string {
+  for (let s = strip(t); ; ) { const next = strip(s.replace(LEADING_YES, "")); if (next === s) return s; s = next; }
+}
 
 /** Does this message of the person agree to this act? */
 export function readConsent(message: { content: string; via?: MoVia }, act: ConsentAct): Consent {
@@ -71,10 +78,10 @@ export function readConsent(message: { content: string; via?: MoVia }, act: Cons
   const via = message.via ?? "text";
   const spoken = via === "voice" || via === "conversation";
   const core = strip(all);
-  const named = NAMED[act].test(core) || NAMED[act].test(strip(core.replace(/^(?:oui|ouais|ok|d accord|vas y|go|c est bon)(?: |$)/, "")));
-  if (named) return { ok: true };
+  const asked = bare(all);
+  if (NAMED[act].test(asked)) return { ok: true };
   // « Mo, confirme » : the person speaks to Mo by name, so a bare « confirme » is enough.
-  const toMo = /\bmo\b/.test(all) && /^(?:oui )?(?:je )?(?:confirme|confirmer|confirme (?:le|la|ca))$/.test(core);
+  const toMo = /\bmo\b/.test(all) && /^(?:je )?(?:confirme|confirmer|confirme (?:le|la|ca))$/.test(asked);
   if (toMo) return { ok: true };
   if (!YES.test(core)) return { ok: false, reason: "none" };
   return spoken ? { ok: false, reason: "too_vague" } : { ok: true };

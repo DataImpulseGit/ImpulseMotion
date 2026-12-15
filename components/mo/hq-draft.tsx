@@ -7,8 +7,9 @@
  * (lib/mo/hq-write.ts).
  */
 
+import { useEffect, useState } from "react";
 import { Check, Loader2, X } from "lucide-react";
-import type { MoHqDraft } from "@/lib/mo/model";
+import { HQ_WRITE_LOST_MS, hqOutcomeUnknown, type MoHqDraft } from "@/lib/mo/model";
 
 const LABELS: Record<string, string> = {
   company: "Espace", project: "Dossier", slug: "Nom", title: "Titre", name: "Nom", path: "Fichier", content: "Texte", body: "Texte", description: "Description",
@@ -16,10 +17,23 @@ const LABELS: Record<string, string> = {
 };
 const textOf = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
 
+/** True once a write has been « en cours » for too long to still answer. */
+function useOutcomeUnknown(draft: MoHqDraft): boolean {
+  const [, tick] = useState(0);
+  const unknown = hqOutcomeUnknown(draft);
+  useEffect(() => {
+    if (draft.status !== "writing" || unknown) return;
+    const t = window.setTimeout(() => tick((n) => n + 1), HQ_WRITE_LOST_MS + 1000);
+    return () => window.clearTimeout(t);
+  }, [draft.status, unknown]);
+  return unknown;
+}
+
 export function HqDraftBody({ draft, busy, onConfirm, onCancel }: { draft: MoHqDraft; busy: boolean; onConfirm?: (digest: string) => void; onCancel?: () => void }) {
   const fields = Object.entries(draft.args).map(([k, v]) => ({ key: k, label: LABELS[k] ?? k, text: textOf(v) }));
   const isShort = (t: string) => t.length <= 90 && !t.includes("\n");
-  const state = draft.status === "done" ? { text: "Enregistré dans HQ", cls: "text-emerald-300" } : draft.status === "failed" ? { text: "Échec de l'enregistrement", cls: "text-rose-300" }
+  const unknown = useOutcomeUnknown(draft);
+  const state = unknown ? { text: "Résultat inconnu, vérifie dans HQ", cls: "text-rose-300" } : draft.replacedBy ? { text: "Remplacé par une version corrigée", cls: "text-ui-muted" } : draft.status === "done" ? { text: "Enregistré dans HQ", cls: "text-emerald-300" } : draft.status === "failed" ? { text: "Échec de l'enregistrement", cls: "text-rose-300" }
     : draft.status === "cancelled" ? { text: "Annulé, rien n'a été écrit", cls: "text-ui-muted" } : draft.status === "writing" ? { text: "Enregistrement en cours", cls: "text-amber-200" } : { text: "Pas encore écrit dans HQ", cls: "text-amber-200" };
   return (
     <div className="flex flex-col gap-2.5 text-[12px]" onPointerDown={(e) => e.stopPropagation()}>

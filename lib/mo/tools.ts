@@ -934,7 +934,7 @@ export async function hqWrite(ctx: MoToolContext, a: Args): Promise<ToolResult> 
         client = (ctx.registry?.clients ?? await listClientRegistry(await getAccountScope(session))).find((c) => c.hqSlug === args.project) ?? null;
       }
     }
-    return await prepareHqWrite(hqWriteDeps(ctx), { tool, args, ...(client ? { client: { id: client.id, name: client.name } } : {}) });
+    return await prepareHqWrite(hqWriteDeps(ctx), { tool, args, ...(client ? { client: { id: client.id, name: client.name } } : {}), ...(str(a.replaces, 24) ? { replaces: str(a.replaces, 24) } : {}) });
   } catch (e) {
     if (e instanceof HqWriteError) throw new MoToolError(e.message, e.status);
     throw e;

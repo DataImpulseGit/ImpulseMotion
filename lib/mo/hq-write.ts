@@ -10,6 +10,8 @@
  * content (a digest; a rewritten card loses its draft), 30 minutes, once: the
  * draft is claimed by an optimistic write before anything leaves, and a call
  * that failed is never sent again by itself — HQ may have it.
+ * A corrected version closes the one it corrects (same tool and same target, or
+ * the card named by `replaces`): one text waits, and it is the last one shown.
  */
 
 import { createHash } from "node:crypto";
@@ -19,7 +21,7 @@ import { relayHeaders } from "@/lib/relay-headers";
 import { fold } from "@/lib/mo/intents";
 import { awaitsAgreement } from "@/lib/mo/hq-draft";
 import { CONSENT_TTL_MS, consentRefusal, consentSince, readConsent, type MoVia } from "@/lib/mo/consent";
-import { parseMoEntries, type MoCard, type MoCardSpec, type MoHqDraft, type MoMessage } from "@/lib/mo/model";
+import { parseMoEntries, hqOutcomeUnknown, type MoCard, type MoCardSpec, type MoHqDraft, type MoMessage } from "@/lib/mo/model";
 import { appendMoAction, parseMoCards, postMoCards } from "@/lib/mo/thread";
 
 export class HqWriteError extends Error { constructor(message: string, readonly status = 400) { super(message); } }
@@ -54,29 +56,62 @@ export interface HqWriteDeps {
 
 const draftOf = (c: MoCard | undefined): MoHqDraft | null => c?.hqDraft ?? null;
 
-/** Step 1. Nothing is written in HQ. */
-export async function prepareHqWrite(deps: HqWriteDeps, input: { tool: string; args: Args; client?: { id: string; name: string } }): Promise<{ posted_card: string; posted: string }> {
+/** What each write bears on: two preparations with the same one are two versions of the same text. */
+const TARGET: Record<string, string> = {
+  hq_project_journal_append: "project", hq_files_create: "path", hq_files_update: "path",
+  hq_skill_update: "skillUid", hq_skill_improvement_post: "skillUid", hq_skill_create: "slug", hq_knowledge_capture: "title",
+};
+const targetOf = (d: MoHqDraft): string | null => { const v = d.args[TARGET[d.tool] ?? ""]; return typeof v === "string" && v.trim() ? `${d.tool}:${v.trim()}` : null; };
+
+/** The card that corrects this one, when there is one (read from the board: it holds even if the old card could not be closed). */
+function correctionOf(cards: MoCard[], old: MoCard): MoCard | null {
+  const draft = draftOf(old);
+  if (!draft) return null;
+  const at = cards.indexOf(old); const target = targetOf(draft);
+  return cards.find((c, i) => {
+    const d = c === old ? null : draftOf(c);
+    if (!d) return false;
+    if (d.replaces === old.id) return true;
+    return target !== null && targetOf(d) === target && (d.preparedAt > draft.preparedAt || (d.preparedAt === draft.preparedAt && i > at));
+  }) ?? null;
+}
+const REPLACED = "Remplacé par une version corrigée";
+const replacedError = () => new HqWriteError("Ce texte a été remplacé par une version corrigée : confirme la nouvelle carte.", 409);
+
+/** Step 1. Nothing is written in HQ. `replaces` = the card this one corrects, when the target does not say it (a new knowledge, a new skill). */
+export async function prepareHqWrite(deps: HqWriteDeps, input: { tool: string; args: Args; client?: { id: string; name: string }; replaces?: string }): Promise<{ posted_card: string; posted: string; replaced_cards?: string[] }> {
+  if (input.replaces) {
+    const old = parseMoCards((await deps.loadBoard())?.cardsJson).find((c) => c.id === input.replaces);
+    if (!draftOf(old)) throw new HqWriteError("replaces : cette carte n'est pas une écriture HQ préparée. Donne l'id de la carte à corriger, ou rien.", 404);
+  }
   const { result } = await deps.relay("check", { tool: input.tool, args: input.args });
   const tool = result.tool ?? ""; const args = result.args;
   if (tool !== input.tool || !args) throw new HqWriteError("HQ n'a pas pu vérifier cette écriture.", 502);
-  const draft: MoHqDraft = { tool, args, digest: draftDigest(tool, args), status: "to_confirm", preparedAt: new Date(deps.now?.() ?? Date.now()).toISOString() };
+  const draft: MoHqDraft = { tool, args, digest: draftDigest(tool, args), status: "to_confirm", preparedAt: new Date(deps.now?.() ?? Date.now()).toISOString(), ...(input.replaces ? { replaces: input.replaces } : {}) };
   const id = await deps.post({
     type: "note", title: "À enregistrer dans HQ", subtitle: [WHAT[tool] ?? tool, input.client?.name].filter(Boolean).join(" · "), markdown: "Préparé, pas encore écrit dans HQ.",
     ...(input.client ? { clientId: input.client.id, clientName: input.client.name } : {}), hqDraft: draft,
   });
   if (!id) throw new HqWriteError("La carte n'a pas pu être posée : rien n'est préparé.", 500);
-  return { posted_card: id, posted: "RIEN n'est encore écrit dans HQ. Le texte complet est sur la carte, avec un bouton Confirmer : dis en une phrase ce qui est prêt et attends l'accord de la personne à son prochain message. Ne recopie pas le texte." };
+  // Only now that the new text is on the board: a failure above leaves the old one as it was.
+  const board = parseMoCards((await deps.loadBoard())?.cardsJson);
+  const replaced: string[] = [];
+  for (const old of board) {
+    if (old.hqDraft?.status !== "to_confirm" || !correctionOf(board, old)) continue;
+    if (await moveDraft(deps, old.id, "to_confirm", { status: "cancelled", replacedBy: correctionOf(board, old)!.id }, REPLACED)) replaced.push(old.id);
+  }
+  return { posted_card: id, ...(replaced.length ? { replaced_cards: replaced } : {}), posted: "RIEN n'est encore écrit dans HQ. Le texte complet est sur la carte, avec un bouton Confirmer : dis en une phrase ce qui est prêt et attends l'accord de la personne à son prochain message. Ne recopie pas le texte." };
 }
 
 /** Rewrites the draft of one card, whatever else moves on the board; null when the card, or the state expected, is gone. */
-async function moveDraft(deps: HqWriteDeps, cardId: string, from: MoHqDraft["status"], patch: Partial<MoHqDraft>, title?: string): Promise<MoCard | null> {
+async function moveDraft(deps: HqWriteDeps, cardId: string, from: MoHqDraft["status"], patch: Partial<MoHqDraft>, title?: string, unless?: (cards: MoCard[], card: MoCard) => boolean): Promise<MoCard | null> {
   for (let i = 0; i < 5; i++) {
     const row = await deps.loadBoard();
     if (!row) return null;
     const cards = parseMoCards(row.cardsJson);
     const card = cards.find((c) => c.id === cardId);
     const draft = draftOf(card);
-    if (!card || !draft || draft.status !== from) return null;
+    if (!card || !draft || draft.status !== from || unless?.(cards, card)) return null;
     const next = { ...card, ...(title ? { title } : {}), hqDraft: { ...draft, ...patch } } as MoCard;
     if (await deps.swapCards(row.cardsJson, JSON.stringify(cards.map((c) => (c.id === cardId ? next : c))))) return next;
   }
@@ -116,6 +151,8 @@ export async function confirmHqWrite(deps: HqWriteDeps, input: { cardId: string;
   const card = cards.find((c) => c.id === input.cardId);
   const draft = draftOf(card);
   if (!card || !draft) throw new HqWriteError("Cette carte n'est pas (ou plus) une écriture préparée : prépare-la à nouveau.", 404);
+  if (draft.replacedBy || (draft.status === "to_confirm" && correctionOf(cards, card))) throw replacedError();
+  if (hqOutcomeUnknown(draft, now)) throw new HqWriteError("Résultat inconnu : le texte a peut-être été écrit. Vérifie dans HQ avant de recommencer.", 409);
   if (draft.status !== "to_confirm") throw new HqWriteError(draft.status === "done" ? "C'est déjà enregistré dans HQ : un accord ne sert qu'une fois." : draft.status === "writing" ? "L'enregistrement est déjà en cours." : "Cette préparation n'est plus valable : refais-la.", 409);
   if (draftDigest(draft.tool, draft.args) !== draft.digest) throw new HqWriteError("Le texte a changé depuis la préparation : refais-la, puis demande l'accord.", 409);
   if (input.expect?.tool && input.expect.tool !== draft.tool) throw new HqWriteError("Ce n'est pas ce qui a été montré à la personne : prépare-le d'abord, sans confirm.", 409);
@@ -125,7 +162,13 @@ export async function confirmHqWrite(deps: HqWriteDeps, input: { cardId: string;
 
   // The relay (and HQ's schema) say again that it may leave, and which relay is up: nothing is consumed by an HQ that is down.
   const { at } = await deps.relay("check", { tool: draft.tool, args: draft.args });
-  if (!(await moveDraft(deps, card.id, "to_confirm", { status: "writing" }))) throw new HqWriteError("Cet accord a déjà servi.", 409);
+  // Claimed only if no correction landed while HQ was being asked.
+  const claimed = await moveDraft(deps, card.id, "to_confirm", { status: "writing", writingAt: new Date(deps.now?.() ?? Date.now()).toISOString() }, undefined, (all, c) => correctionOf(all, c) !== null);
+  if (!claimed) {
+    const after = parseMoCards((await deps.loadBoard())?.cardsJson); const c = after.find((x) => x.id === card.id);
+    if (c && (c.hqDraft?.replacedBy || correctionOf(after, c))) throw replacedError();
+    throw new HqWriteError("Cet accord a déjà servi.", 409);
+  }
   const clientId = card.clientId;
   const project = draft.tool === "hq_project_journal_append" && typeof draft.args.project === "string" ? draft.args.project : null;
   try {
@@ -148,13 +191,13 @@ export async function cancelHqWrite(deps: HqWriteDeps, cardId: string): Promise<
   return { card, say: "Annulé, rien n'a été écrit dans HQ." };
 }
 
-/** One call to the relay's HQ door for Mo, as this consultant on this board. */
+/** One call to the relay's HQ door for Mo, as this consultant on this board. A check and the write after it must both end before the route does (120 s), or the card never learns the outcome. */
 export async function moHqRelay<T = { tool?: string; args?: Args; result?: string }>(who: { userId: string; boardId: string }, op: string, input: Args, at?: string): Promise<{ result: T; at: string }> {
   let last = "le relay ne répond pas";
   for (const url of at ? [at] : RELAY_URLS) {
     let res: Response;
     try {
-      res = await fetch(`${url}/api/hq/mo`, { method: "POST", headers: relayHeaders(), body: JSON.stringify({ op, ...who, input }), signal: AbortSignal.timeout(60_000) });
+      res = await fetch(`${url}/api/hq/mo`, { method: "POST", headers: relayHeaders(), body: JSON.stringify({ op, ...who, input }), signal: AbortSignal.timeout(op === "check" ? 45_000 : 60_000) });
     } catch (e) {
       last = op === "write" ? "pas de réponse à temps. Le texte a peut-être été écrit : vérifie dans HQ avant de recommencer" : e instanceof Error && e.name === "TimeoutError" ? "HQ n'a pas répondu à temps" : last;
       continue;

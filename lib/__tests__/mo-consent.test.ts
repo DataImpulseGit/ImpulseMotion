@@ -20,6 +20,12 @@ describe("readConsent", () => {
     expect(ok("confirme la génération", "voice", "factory_generate")).toBe(true);
     expect(ok("publie les gardées", "voice", "factory_publish")).toBe(true);
   });
+  it("comprend « au journal », « à la fiche » et plusieurs mots d'accord en tête de phrase", () => {
+    for (const t of ["ajoute-le au journal", "ajoute-le au journal de Naturalia", "note ça à la fiche", "mets-le à la fiche du client", "oui, vas-y enregistre-le dans HQ", "Mo, c'est bon, confirme", "ok Mo, d'accord, je confirme", "c'est bon, oui, confirme l'enregistrement"]) expect(ok(t, "conversation"), t).toBe(true);
+    // Still not an agreement: no act named and Mo not called, an act taken back, another request behind.
+    for (const t of ["c'est bon, confirme", "oui vas-y", "Mo, c'est bon", "oui, vas-y, ne l'ajoute pas au journal", "au journal", "ajoute-le au journal et montre les créas", "regarde au journal"]) expect(ok(t, "conversation"), t).toBe(false);
+    expect(ok("oui, vas-y enregistre-le dans HQ", "conversation", "meta_publish")).toBe(false);
+  });
   it("un acte n'en vaut pas un autre", () => {
     expect(ok("confirme la publication", "voice", "hq_write")).toBe(false);
     expect(ok("enregistre-le dans HQ", "voice", "meta_publish")).toBe(false);

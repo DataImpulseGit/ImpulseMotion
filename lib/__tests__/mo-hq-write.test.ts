@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 import { cancelHqWrite, confirmHqWrite, prepareHqWrite, type HqWriteDeps } from "@/lib/mo/hq-write";
-import { applyCardUpdates, describeCards, parseMoAnswer, type MoCard, type MoCardSpec, type MoMessage } from "@/lib/mo/model";
+import { HQ_WRITE_LOST_MS, applyCardUpdates, describeCards, hqOutcomeUnknown, parseMoAnswer, type MoCard, type MoCardSpec, type MoMessage } from "@/lib/mo/model";
 import { hqConfirmTarget } from "@/lib/mo/hq-draft";
 import { parseActRequest } from "@/lib/mo/act";
 
@@ -124,6 +124,90 @@ describe("écriture HQ en deux temps", () => {
     for (const cardId of [first, second]) await expect(confirmHqWrite(deps, { cardId })).rejects.toThrow(/Plusieurs choses/);
     await confirmHqWrite(deps, { cardId: first, clicked: { digest: cards[0].hqDraft!.digest } });
     expect(writes().map((w) => w.tool)).toEqual(["hq_project_journal_append"]);
+  });
+  describe("texte corrigé avant l'accord", () => {
+    const V2 = { ...ARGS, content: "Budget validé." };
+    /** v1 shown, « enlève la dernière phrase », v2 shown. */
+    const corrected = async (tool?: string, a: Record<string, unknown> = ARGS, b: Record<string, unknown> = V2) => {
+      const { posted_card: v1 } = await prepare(a, tool);
+      const digest = cards[0].hqDraft!.digest;
+      say("enlève la dernière phrase"); clock += 5000;
+      const r = await prepare(b, tool);
+      clock += 1000;
+      return { v1, v2: r.posted_card, digest, r };
+    };
+    it("la nouvelle version ferme l'ancienne ; « oui » tapé et « Mo, confirme » dit écrivent la nouvelle, une fois", async () => {
+      for (const [text, via] of [["oui", "text"], ["Mo, confirme", "conversation"]] as const) {
+        cards = []; sent = []; clock = T0;
+        messages = messages.slice(0, 1);
+        const { v1, v2, r } = await corrected();
+        expect(r.replaced_cards).toEqual([v1]);
+        expect(cards[0]).toMatchObject({ title: "Remplacé par une version corrigée", hqDraft: { status: "cancelled", replacedBy: v2 } });
+        expect(cards[1].hqDraft?.status).toBe("to_confirm");
+        expect(describeCards(cards)).toContain(`remplacée par la carte ${v2}`);
+        expect(hqConfirmTarget(text, cards, via, clock)).toBe(v2);
+        say(text, via);
+        await confirmHqWrite(deps, { cardId: v2 });
+        await expect(confirmHqWrite(deps, { cardId: v2 })).rejects.toThrow(/ne sert qu'une fois/);
+        expect(writes().map((w) => w.args.content)).toEqual([V2.content]);
+      }
+    });
+    it("un clic sur l'ancienne carte est refusé et n'appelle rien", async () => {
+      const { v1, digest } = await corrected();
+      const before = sent.length;
+      await expect(confirmHqWrite(deps, { cardId: v1, clicked: { digest } })).rejects.toThrow(/version corrigée/);
+      // Even when the old card could not be closed (the board kept moving): the newer one is enough.
+      cards[0].hqDraft = { ...cards[0].hqDraft!, status: "to_confirm" }; delete cards[0].hqDraft.replacedBy;
+      await expect(confirmHqWrite(deps, { cardId: v1, clicked: { digest } })).rejects.toThrow(/version corrigée/);
+      expect(sent).toHaveLength(before);
+    });
+    it("une correction posée pendant la vérification arrête l'ancien texte", async () => {
+      const { posted_card: v1 } = await prepare();
+      const digest = cards[0].hqDraft!.digest;
+      const slow: HqWriteDeps = { ...deps, relay: async (op, input, at) => { const r = await deps.relay(op, input, at); if (op === "check") { clock += 1000; await prepare(V2); } return r; } };
+      await expect(confirmHqWrite(slow, { cardId: v1, clicked: { digest } })).rejects.toThrow(/version corrigée/);
+      expect(writes()).toEqual([]);
+    });
+    it("même fichier, même skill : remplacé ; autre client, autre fichier : les deux attendent", async () => {
+      for (const [tool, a, b, replaced] of [
+        ["hq_files_update", { path: "projects/a/x.md", content: "1" }, { path: "projects/a/x.md", content: "2" }, true],
+        ["hq_skill_update", { skillUid: "skl_1", instructionText: "1" }, { skillUid: "skl_1", instructionText: "2" }, true],
+        ["hq_files_update", { path: "projects/a/x.md", content: "1" }, { path: "projects/a/y.md", content: "1" }, false],
+        ["hq_project_journal_append", ARGS, { ...ARGS, project: "lpev" }, false],
+        ["hq_knowledge_capture", { body: "1" }, { body: "2" }, false],
+      ] as const) {
+        cards = [];
+        await corrected(tool, a, b);
+        expect(cards.map((c) => c.hqDraft?.status), `${tool} ${JSON.stringify(b)}`).toEqual([replaced ? "cancelled" : "to_confirm", "to_confirm"]);
+      }
+    });
+    it("replaces désigne l'ancienne carte quand la cible ne le dit pas ; une carte inconnue est refusée avant de rien poser", async () => {
+      const { posted_card: v1 } = await prepare({ title: "Budget", body: "1" }, "hq_knowledge_capture");
+      const input = { tool: "hq_knowledge_capture", args: { title: "Budget 2027", body: "2" } };
+      await expect(prepareHqWrite(deps, { ...input, replaces: "inconnue" })).rejects.toThrow(/replaces/);
+      expect(cards).toHaveLength(1);
+      const r = await prepareHqWrite(deps, { ...input, replaces: v1 });
+      expect(r.replaced_cards).toEqual([v1]);
+      expect(cards.map((c) => c.hqDraft?.status)).toEqual(["cancelled", "to_confirm"]);
+    });
+    it("l'ancienne reste en attente tant que la nouvelle n'est pas posée", async () => {
+      await prepare();
+      await expect(prepareHqWrite({ ...deps, post: async () => null }, { tool: "hq_project_journal_append", args: V2 })).rejects.toThrow(/pas pu être posée/);
+      expect(cards[0].hqDraft?.status).toBe("to_confirm");
+    });
+  });
+  it("un envoi coupé en route finit en « résultat inconnu », jamais renvoyé", async () => {
+    const { posted_card: cardId } = await prepare();
+    const clicked = { digest: cards[0].hqDraft!.digest };
+    // The application stops during the write: nothing after it runs.
+    void confirmHqWrite({ ...deps, relay: (op, input, at) => (op === "write" ? new Promise(() => undefined) : deps.relay(op, input, at)) }, { cardId, clicked });
+    await vi.waitFor(() => expect(cards[0].hqDraft?.status).toBe("writing"));
+    const d = cards[0].hqDraft!;
+    expect([hqOutcomeUnknown(d, clock + 1000), hqOutcomeUnknown(d, clock + HQ_WRITE_LOST_MS + 1)]).toEqual([false, true]);
+    await expect(confirmHqWrite(deps, { cardId, clicked })).rejects.toThrow(/déjà en cours/);
+    clock += HQ_WRITE_LOST_MS + 1;
+    await expect(confirmHqWrite(deps, { cardId, clicked })).rejects.toThrow(/Vérifie dans HQ/);
+    expect(writes()).toEqual([]);
   });
   it("un « oui » tapé passe sans modèle seulement quand c'est la seule chose en attente", async () => {
     const { posted_card: id } = await prepare();

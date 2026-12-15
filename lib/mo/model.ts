@@ -62,7 +62,11 @@ interface MoCardBase {
 }
 
 /** A call to HQ, frozen as it was shown. `digest` ties the agreement to its content. */
-export interface MoHqDraft { tool: string; args: Record<string, unknown>; digest: string; status: "to_confirm" | "writing" | "done" | "failed" | "cancelled"; preparedAt: string; doneAt?: string; error?: string }
+export interface MoHqDraft { tool: string; args: Record<string, unknown>; digest: string; status: "to_confirm" | "writing" | "done" | "failed" | "cancelled"; preparedAt: string; /** When it left for HQ. */ writingAt?: string; doneAt?: string; error?: string; /** The card of the corrected version that took its place. */ replacedBy?: string; /** The preparation this one corrects. */ replaces?: string }
+
+/** A write that has not answered after this delay never will (the route stops before): nobody knows if HQ has it. */
+export const HQ_WRITE_LOST_MS = 3 * 60_000;
+export const hqOutcomeUnknown = (d: MoHqDraft, now = Date.now()): boolean => d.status === "writing" && !(now - Date.parse(d.writingAt ?? d.preparedAt) <= HQ_WRITE_LOST_MS);
 
 /** A publication prepared by Mo (Pilotage draft): confirmed by a click, never sent otherwise. */
 export interface MoPublishAction {
@@ -540,7 +544,7 @@ export function describeCards(cards: MoCard[]): string {
       case "table": return ` — colonnes : ${c.columns.join(", ")} (${c.rows.length} lignes)`;
       case "kpis": return ` — ${c.items.map((k) => `${k.label} ${k.value}`).join(", ")}`;
       case "chart": return ` — ${c.series.map((s) => s.name).join(", ")} sur ${c.x.length} points`;
-      case "note": return c.hqDraft ? ` — écriture HQ ${c.hqDraft.status === "to_confirm" ? "préparée, PAS ENCORE écrite : attend l'accord (hq_write confirm=true card=cet id)" : c.hqDraft.status === "done" ? "enregistrée" : c.hqDraft.status === "writing" ? "en cours" : "non enregistrée"}` : "";
+      case "note": return c.hqDraft ? ` — écriture HQ ${c.hqDraft.status === "to_confirm" ? "préparée, PAS ENCORE écrite : attend l'accord (hq_write confirm=true card=cet id)" : c.hqDraft.status === "done" ? "enregistrée" : c.hqDraft.status === "writing" ? (hqOutcomeUnknown(c.hqDraft) ? "au RÉSULTAT INCONNU : à vérifier dans HQ avant toute nouvelle préparation" : "en cours") : c.hqDraft.replacedBy ? `remplacée par la carte ${c.hqDraft.replacedBy}` : "non enregistrée"}` : "";
       case "ask": return ` — question : ${c.question} (${c.options.join(" / ")})`;
       case "file": return ` — fichier ${c.name}${c.assetId ? ` [asset ${c.assetId}]` : ""}${c.link ? " (dans le Drive)" : ""}`;
       case "action": return ` — publication ${c.status === "sent" ? "envoyée (PAUSED)" : c.status === "failed" ? "en échec" : "à confirmer par la personne"} : ${c.adset} [asset ${c.assetId}]`;
