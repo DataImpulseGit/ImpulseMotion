@@ -377,7 +377,7 @@ export interface ActDeps {
   /** lib/mo/monthly-writer: the texts proposed for a document, in one call. */
   writeMonthly(doc: MonthlyDoc): Promise<{ edits: MonthlyEdit[]; refused: number }>;
   /** lib/mo/tools monthlyRefresh */
-  refreshMonthly(doc: MonthlyDoc): Promise<{ apply: (current: MonthlyDoc) => MonthlyDoc; silent: string[] }>;
+  refreshMonthly(doc: MonthlyDoc): Promise<{ apply: (current: MonthlyDoc) => MonthlyDoc; silent: string[]; /** Read for the month, not for last year. */ yearUnread?: string[] }>;
   /** lib/clients/drive shareDeck: the relay refuses a file without Mo's mark. */
   shareMonthly(fileId: string, emails: string[], role: DeckRole): Promise<Array<{ email: string; ok: boolean; notified?: boolean; error?: string }>>;
   /** This request is a click of the person on the board: set by the action route alone. Nothing else shares a deck. */
@@ -685,7 +685,7 @@ export async function runMoAct(req: ActRequest, deps: ActDeps, who: string): Pro
     case "monthly_refresh": {
       const card = find(req.cardId);
       if (!card || card.type !== "monthly") throw new ActError("Ce monthly n'est plus sur le tableau.", 404);
-      const { apply, silent } = await deps.refreshMonthly(card.doc);
+      const { apply, silent, yearUnread } = await deps.refreshMonthly(card.doc);
       const updated = await deps.rewriteCard(card.id, (c) => {
         if (c.type !== "monthly") return null;
         const doc = apply(c.doc);
@@ -693,7 +693,7 @@ export async function runMoAct(req: ActRequest, deps: ActDeps, who: string): Pro
         const first = !c.doc.writing && doc.sections.some((s) => s.kpis?.length);
         return { ...c, subtitle: `${doc.period.since} → ${doc.period.until}${doc.compareLabel ? ` · ${doc.compareLabel}` : ""}`, doc: first ? applyMonthlyEdit(doc, { writing: { state: "todo", at: new Date().toISOString() } }) : doc } as MoCard;
       });
-      return { say: silent.length ? `Toujours pas de réponse de ${silent.join(", ")}.` : "Les chiffres sont complets.", cardIds: [card.id], ...(updated ? { card: updated } : {}) };
+      return { say: silent.length ? `Toujours pas de réponse de ${silent.join(", ")}.` : yearUnread?.length ? `Les chiffres du mois sont là. L'an dernier ne répond toujours pas pour ${yearUnread.join(" et ")}.` : "Les chiffres sont complets.", cardIds: [card.id], ...(updated ? { card: updated } : {}) };
     }
 
     case "monthly_publish": {

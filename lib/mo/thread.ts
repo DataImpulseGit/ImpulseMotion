@@ -76,11 +76,28 @@ export async function appendMoAnswer(boardId: string, text: string, at: string):
 /**
  * A quick turn stored in ONE write (the quick path, lib/mo/intents.ts): the
  * person's sentence, Mo's answer and the cards the tool produced, laid in the
- * client's frame, from the row the route already loaded — no re-read of the
- * board between the tool and the answer (two reads and two writes before).
- * Returns the whole board so the browser shows the cards at once.
+ * client's frame. The tool may have read the platforms for 40 s while the
+ * person typed in another card or Mo wrote its texts: the board is read again
+ * HERE, never taken from the start of the request, and written only if it is
+ * still the one just read. Returns the whole board so the browser shows the
+ * cards at once; null when the board is gone or never stays still (nothing is
+ * written then: a turn lost can be asked again, a text typed cannot).
  */
-export async function storeMoQuickTurn(row: { id: string; title: string; cardsJson: string; messagesJson: string }, turn: { userText: string; askedAt: string; via?: MoVia; text: string; specs: LayoutItem[]; at: string }): Promise<{ say: string; cardIds: string[]; cards: MoCard[]; messages: MoMessage[] }> {
+export async function storeMoQuickTurn(boardId: string, turn: QuickTurn): Promise<StoredQuickTurn | null> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const row = await prisma.moBoard.findUnique({ where: { id: boardId }, select: { title: true, cardsJson: true, messagesJson: true } });
+    if (!row) return null;
+    const { title, ...out } = layQuickTurn(row, turn);
+    const done = await prisma.moBoard.updateMany({ where: { id: boardId, cardsJson: row.cardsJson, messagesJson: row.messagesJson }, data: { cardsJson: JSON.stringify(out.cards), messagesJson: JSON.stringify(out.messages), ...(title ? { title } : {}) } });
+    if (done.count === 1) return out;
+    await new Promise((r) => setTimeout(r, 30 * (attempt + 1) + Math.random() * 30));
+  }
+  return null;
+}
+interface QuickTurn { userText: string; askedAt: string; via?: MoVia; text: string; specs: LayoutItem[]; at: string }
+interface StoredQuickTurn { say: string; cardIds: string[]; cards: MoCard[]; messages: MoMessage[] }
+/** The turn laid on a board as it was just read; `title` only when the board had none. */
+function layQuickTurn(row: { title: string; cardsJson: string; messagesJson: string }, turn: QuickTurn): StoredQuickTurn & { title?: string } {
   const messages: MoMessage[] = [...parseMoEntries(row.messagesJson), { role: "user", content: turn.userText, at: turn.askedAt, ...(turn.via ? { via: turn.via } : {}) }];
   const answer = parseMoAnswer(turn.text);
   const turnIndex = messages.filter((m) => m.role === "assistant").length;
@@ -89,8 +106,7 @@ export async function storeMoQuickTurn(row: { id: string; title: string; cardsJs
   const cardIds = [...new Set([...updated.touched.filter((id) => laid.cards.some((c) => c.id === id)), ...laid.placed.map((c) => c.id)])];
   const all = capCards(laid.cards);
   const msgs: MoMessage[] = [...messages, { role: "assistant" as const, content: turn.text, at: turn.at, say: answer.say, cardIds }].slice(-MO_MAX_MESSAGES);
-  await prisma.moBoard.update({ where: { id: row.id }, data: { cardsJson: JSON.stringify(all), messagesJson: JSON.stringify(msgs), ...(row.title ? {} : { title: boardTitleFrom(msgs) }) } });
-  return { say: answer.say, cardIds, cards: all, messages: msgs };
+  return { say: answer.say, cardIds, cards: all, messages: msgs, ...(row.title ? {} : { title: boardTitleFrom(msgs) }) };
 }
 
 /** The board capped at MO_MAX_CARDS: the oldest free cards leave first, frames and their cards last. */

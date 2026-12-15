@@ -903,13 +903,14 @@ export async function monthlyStart(ctx: MoToolContext, a: Args): Promise<ToolRes
     ...(a.post === false ? { card_specs: [spec] } : {}),
     sections: doc.sections.map((s) => ({ id: s.id, kind: s.kind, ...(s.platform ? { platform: s.platform } : {}), ...(s.error ? { error: s.error } : {}), kpis: s.kpis?.map((k) => `${k.label} ${k.value}${k.delta ? ` (${k.delta})` : ""}`), ...(s.creatives ? { creatives: s.creatives.map((c) => c.name) } : {}) })),
     silent: figures.silent,
+    ...(figures.yearUnread.length ? { year_unread: figures.yearUnread, year_note: "L'an dernier n'a pas pu être lu pour ces plateformes : pas d'évolution sur un an pour elles ni pour le total. Dis-le ; « Réessayer » est sur la carte." } : {}),
     ...(figures.silent.length ? { missing: `N'ont pas répondu : ${figures.silent.join(", ")} (dis-le ; la carte a un bouton « Réessayer »).` } : {}),
     next: "Les titres, learnings et next steps s'écrivent TOUT SEULS sur la carte dans la minute : ne les rédige pas. Demande seulement ce qui a changé ce mois-ci (budget, lancements, offres, incidents) : la personne l'écrit en haut de la carte, ou te le dit et tu le notes avec monthly_write (context).",
   };
 }
 
 /** « Réessayer » on a monthly whose platform was silent: the figures are read again, everything written stays. */
-export async function monthlyRefresh(ctx: MoToolContext, doc: MonthlyDoc): Promise<{ apply: (current: MonthlyDoc) => MonthlyDoc; silent: string[] }> {
+export async function monthlyRefresh(ctx: MoToolContext, doc: MonthlyDoc): Promise<{ apply: (current: MonthlyDoc) => MonthlyDoc; silent: string[]; yearUnread: string[] }> {
   const t0 = Date.now();
   const { client } = await resolveClient(ctx, doc.clientId);
   const ranges = comparisonRanges(doc.month, isoParis(new Date()));
@@ -918,7 +919,7 @@ export async function monthlyRefresh(ctx: MoToolContext, doc: MonthlyDoc): Promi
   const fresh = await monthlyFigures(client.accounts, ranges, monthlyReads(ctx, client, ranges.period), log);
   console.log(`[mo/monthly] relecture des chiffres ${Date.now() - t0} ms · ${steps.join(" · ")}`);
   if (!fresh) throw new MoToolError("Aucune dépense sur ce mois.", 404);
-  return { silent: fresh.silent, apply: (current) => sanitizeMonthlyDoc({ ...withFreshFigures(current, fresh), period: ranges.period }) ?? current };
+  return { silent: fresh.silent, yearUnread: fresh.yearUnread, apply: (current) => sanitizeMonthlyDoc({ ...withFreshFigures(current, fresh), period: ranges.period }) ?? current };
 }
 
 /** Writes in HQ: `confirm` alone never writes, the agreement is read from the board (lib/mo/hq-write.ts). */

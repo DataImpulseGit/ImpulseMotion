@@ -30,10 +30,12 @@ export function useMonthly({ boardRef, setBoard, setError, act }: Page) {
     const post = (body: Record<string, unknown>) => fetch(`/api/mo/${id}/act`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, cardId }) });
     const show = (fn: (doc: MonthlyDoc) => MonthlyDoc) => setBoard((b) => (b?.id === id ? { ...b, cards: b.cards.map((c): MoCard => (c.id === cardId && c.type === "monthly" ? { ...c, doc: fn(c.doc) } : c)) } : b));
     /** The document as it is on the server, once everything typed here is there. */
-    const reread = async () => {
-      await saves.current;
+    const reread = async (): Promise<void> => {
+      const typed = saves.current; await typed;
       const r = await fetch(`/api/mo/${id}`, { cache: "no-store" });
       if (!r.ok) return;
+      // A text left while this was being read is not in it: showing it would bring the old text back on screen.
+      if (saves.current !== typed) return reread();
       const card = ((await r.json()) as { board: MoBoardData }).board.cards.find((c) => c.id === cardId);
       if (card?.type === "monthly") show(() => card.doc);
     };
@@ -60,6 +62,7 @@ export function useMonthly({ boardRef, setBoard, setError, act }: Page) {
       : "refresh" in op ? [{ action: "monthly_refresh" }, "monthly_refresh"]
       : "share" in op ? [{ action: "monthly_share", ...op.share }, "monthly_share"]
       : [{ action: "monthly_publish" }, "monthly_publish"];
-    void saves.current.then(() => act({ ...body, cardId }, { cardId, key }));
+    const typed = saves.current;
+    void typed.then(() => act({ ...body, cardId }, { cardId, key })).then(() => (saves.current === typed ? undefined : reread())).catch(() => undefined);
   }, [act, boardRef, setBoard, setError]);
 }

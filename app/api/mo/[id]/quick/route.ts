@@ -6,8 +6,9 @@
  * comme ça » (generation with the card's visuals as references), « compare
  * avec la semaine d'avant » (two KPI cards linked by `ref`), « montre les
  * pubs de La Fourche » / « les concurrents de X » (Ad Library). Mo's sentence
- * is templated. One read of the board, one write (lib/mo/thread.ts
- * storeMoQuickTurn); the answer carries the whole board so the browser shows
+ * is templated. The turn is laid on the board as it is when the tool ends
+ * (lib/mo/thread.ts storeMoQuickTurn), not as it was when the sentence came:
+ * the person goes on writing meanwhile. The answer carries the whole board: the browser shows
  * the cards without a second round trip. « Quels skills a l'agence ? » is the
  * list the relay holds (server/hq-mo.mjs).
  *   → 200 { say, cardIds, cards, messages, turnId, rewritten?, failed? }
@@ -97,8 +98,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   let detail = "";
   let specs: LayoutItem[] = [];
   let kind: string = plan.kind;
-  // The fabrique tools rewrite the copies table on the board themselves: the board is read again before the turn is stored.
-  let touched = false;
   /** A card already on the board changed under the person's eyes: nothing to say out loud (lib/mo/voice.ts shouldSpeak). */
   let rewritten = false;
   let failed = false;
@@ -112,13 +111,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         const clientName = copiesCard?.clientName ?? "le client";
         if (plan.kind === "factory_approve") {
           const r = await runMoTool(ctx, "factory_approve", { run: runId, ...(plan.numbers === "all" ? { all: true } : { numbers: plan.numbers }) }) as { approved?: number; total?: number; suggested_images?: number };
-          touched = true;
           const n = r.suggested_images ?? 2;
           say = `${r.approved ?? 0} copy${(r.approved ?? 0) > 1 ? "s" : ""} validé${(r.approved ?? 0) > 1 ? "s" : ""} sur ${r.total ?? 0}. Je génère ${n} visuels, environ ${(n * 0.06).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} dollars ?`;
           specs = [{ type: "ask", title: "Combien de visuels ?", question: `Combien de visuels pour ${clientName} ?`, options: [`Génère ${n} visuels`, ...(n !== 4 ? ["Génère 4 visuels"] : []), "Repropose les copys"].slice(0, 4), runId, ...(copiesCard?.clientId ? { clientId: copiesCard.clientId, clientName } : {}) }];
         } else if (plan.kind === "factory_generate") {
-          // A refusal lays its « Confirme… » chip on the board: read it again before storing.
-          touched = true;
           const r = await runMoTool(ctx, "factory_generate", { run: runId, ...(plan.n ? { n: plan.n } : {}), post: false }) as { generated?: number; failed?: number; remaining?: number; cost_usd?: number | null; warnings?: string[]; background?: boolean; say_hint?: string };
           if (r.background !== undefined && r.say_hint) { say = r.say_hint; break; }
           specs = specsOf(r);
@@ -127,7 +123,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           detail = (r.warnings ?? []).join(" · ");
         } else {
           const r = await runMoTool(ctx, "factory_propose", { run: runId }) as { proposed?: number; error?: string };
-          touched = true;
           rewritten = !r.error;
           say = r.error ? `Je n'ai pas pu reproposer : ${r.error}` : `${r.proposed ?? 0} copys dans la table, les validés sont restés.`;
         }
@@ -135,11 +130,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }
 
       case "monthly_start": {
-        const r = await runMoTool(ctx, "monthly_start", { client: plan.client.id, ...(plan.month ? { month: plan.month } : {}), post: false }) as { month: string; existing_card?: string; silent?: string[] };
+        const r = await runMoTool(ctx, "monthly_start", { client: plan.client.id, ...(plan.month ? { month: plan.month } : {}), post: false }) as { month: string; existing_card?: string; silent?: string[]; year_unread?: string[] };
         const name = `${plan.client.name} pour ${monthLabel(r.month)}`;
-        if (r.existing_card) { touched = true; shown = r.existing_card; say = `Le monthly de ${name} est déjà là, je te le rouvre.`; break; }
+        if (r.existing_card) { shown = r.existing_card; say = `Le monthly de ${name} est déjà là, je te le rouvre.`; break; }
         specs = specsOf(r);
-        say = `Voilà les chiffres du monthly de ${name}${r.silent?.length ? `, sans ${r.silent.join(" ni ")} qui n'${r.silent.length > 1 ? "ont" : "a"} pas répondu` : ""}. J'écris les textes. Qu'est-ce qui a changé ce mois-là ?`;
+        say = `Voilà les chiffres du monthly de ${name}${r.silent?.length ? `, sans ${r.silent.join(" ni ")} qui n'${r.silent.length > 1 ? "ont" : "a"} pas répondu` : ""}.${r.year_unread?.length ? ` L'an dernier n'a pas pu être lu pour ${r.year_unread.join(" et ")}.` : ""} J'écris les textes. Qu'est-ce qui a changé ce mois-là ?`;
         break;
       }
 
@@ -152,7 +147,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         if (!card.doc.deck) { say = "Crée d'abord le Google Slides avec le bouton de la carte, je le partagerai ensuite."; break; }
         const emails = [...new Set([...(card.doc.share?.emails ?? []), ...plan.emails])].slice(0, 10);
         await updateMoCard(board.id, card.id, (c) => (c.type === "monthly" ? ({ ...c, minimized: false, doc: applyMonthlyEdit(c.doc, { share: { emails, role: plan.role } }) } as MoCard) : null));
-        touched = true; rewritten = true;
+        rewritten = true;
         const { external } = splitByAgency(emails);
         say = !emails.length ? "Le panneau de partage est ouvert : écris l'adresse, puis clique sur Donner l'accès." : `Vérifie ${emails.length > 1 ? "les adresses" : "l'adresse"} sur la carte${external.length ? `, hors de l'agence : ${domainsLabel(external)}` : ""}. Rien ne part avant ton clic.`;
         break;
@@ -205,8 +200,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
       case "hq_confirm": {
         if (!hqCardId) return new NextResponse(null, { status: 204 });
-        // The draft is claimed and rewritten on the board: it is read again before the turn is stored.
-        touched = true;
         say = (await confirmHqWrite(hqWriteDeps(ctx), { cardId: hqCardId, said: ctx.said })).say;
         break;
       }
@@ -282,8 +275,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     specs = [];
   }
 
-  // Stored like a model turn (the ```mo block keeps the thread readable for the model later), in one write.
-  const stored = await storeMoQuickTurn(touched ? (await loadBoard(id, guard.session.userId)) ?? board : board, { userText: message, askedAt, ...(via ? { via } : {}), text: "```mo\n" + JSON.stringify({ say, cards: [], quick: kind, ...(detail ? { detail } : {}) }) + "\n```", specs, at: new Date().toISOString() });
+  // Stored like a model turn (the ```mo block keeps the thread readable for the model later), on the board as it is now.
+  const stored = await storeMoQuickTurn(board.id, { userText: message, askedAt, ...(via ? { via } : {}), text: "```mo\n" + JSON.stringify({ say, cards: [], quick: kind, ...(detail ? { detail } : {}) }) + "\n```", specs, at: new Date().toISOString() });
+  if (!stored) return NextResponse.json({ error: "Le tableau n'a pas pu être enregistré. Redemande-le-moi." }, { status: 503, ...NO_STORE });
   if (shown && !stored.cardIds.length && stored.cards.some((c) => c.id === shown)) stored.cardIds = [shown];
   const totalMs = Date.now() - t0;
   const turnId = await recordMoTurn({ userId: guard.session.userId, boardId: board.id, path: "quick", kind, totalMs, firstCardMs: stored.cardIds.length ? totalMs : null, retried: body.retried === true });

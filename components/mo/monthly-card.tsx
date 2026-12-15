@@ -24,7 +24,7 @@ import { MonthlySharePanel } from "@/components/mo/monthly-share";
 import { WRITING_STALE_MS } from "@/lib/mo/act";
 import { ROLE_LABELS, type ShareAsk } from "@/lib/mo/monthly-share";
 import {
-  MONTHLY_BADGES, MONTHLY_KIND_LABELS, MONTHLY_LIST_LABELS, MONTHLY_LISTS, MONTHLY_MAX, MONTHLY_RULES, PLATFORM_LABELS, capitalize, monthLabel, monthlyChecks,
+  MONTHLY_BADGES, MONTHLY_KIND_LABELS, MONTHLY_LIST_LABELS, MONTHLY_LISTS, MONTHLY_MAX, MONTHLY_RULES, PLATFORM_LABELS, capitalize, defaultTitle, monthLabel, monthlyChecks,
   type MonthlyBadge, type MonthlyDoc, type MonthlyEdit, type MonthlyField, type MonthlyKpi, type MonthlyListKey, type MonthlySection,
 } from "@/lib/mo/monthly";
 
@@ -144,6 +144,7 @@ const toneClass = (t: MonthlyKpi["tone"]) => (t === "good" ? "text-ui-pos" : t =
 function SectionBlock({ section, index, canEdit, flagged, refreshing, onOp }: { section: MonthlySection; index: number; canEdit: boolean; flagged: number; refreshing: boolean; onOp: (op: MonthlyOp) => void }) {
   const byMo = (f: MonthlyField) => !!section.byMo?.includes(f);
   const label = section.kind === "channel" || section.kind === "creatives" ? `${MONTHLY_KIND_LABELS[section.kind]} · ${PLATFORM_LABELS[section.platform ?? ""] ?? section.platform ?? ""}` : MONTHLY_KIND_LABELS[section.kind];
+  const retry = <button type="button" disabled={refreshing} onClick={() => onOp({ refresh: true })} className="inline-flex items-center gap-1 rounded-full border border-ui-line-strong px-2.5 py-1 text-[11px] disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} /> Réessayer</button>;
   return (
     <section data-section={section.id} className="flex flex-col gap-2 rounded-xl border border-ui-line bg-ui-card p-3">
       <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-ui-muted">
@@ -155,7 +156,13 @@ function SectionBlock({ section, index, canEdit, flagged, refreshing, onOp }: { 
       {section.error && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-ui-neg/60 px-3 py-2.5 text-[12px] text-ui-fg">
           <AlertTriangle className="h-4 w-4 shrink-0 text-ui-neg" /><span className="flex-1">{section.error}.</span>
-          {canEdit && <button type="button" disabled={refreshing} onClick={() => onOp({ refresh: true })} className="inline-flex items-center gap-1 rounded-full border border-ui-line-strong px-2.5 py-1 text-[11px] disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} /> Réessayer</button>}
+          {canEdit && retry}
+        </div>
+      )}
+      {section.note && (
+        <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-ui-warn/60 px-3 py-2 text-[11px] text-ui-fg2">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-ui-warn" /><span className="flex-1">{section.note}.</span>
+          {canEdit && retry}
         </div>
       )}
       {!!section.kpis?.length && (
@@ -222,6 +229,8 @@ export const MonthlyCardBody = memo(function MonthlyCardBody({ card, busy, onOp 
   const toWrite = figures && !writing && (state === "failed" || lost === since && state === "running" || !state && !hasTexts(doc));
   // Mo wrote with another context than the one on screen: its texts can be proposed again, the person's stay.
   const newContext = figures && !writing && !!doc.context.trim() && state === "done" && (doc.writing?.context ?? "") !== doc.context;
+  // A platform that answered after the writing: its section has figures and no text of its own.
+  const untold = figures && !writing && !toWrite && !newContext && state === "done" && doc.sections.some((s) => s.kind === "channel" && !!s.kpis?.length && s.title === defaultTitle(s) && !Object.values(s.lists).some((l) => l?.length));
   const refreshing = busy === "monthly_refresh"; const publishing = busy === "monthly_publish";
   const month = monthLabel(doc.month); const inMonth = `en ${month.split(" ")[0]}`;
   const done = [figures && !doc.sections.some((s) => s.error && s.kind !== "creatives"), !!doc.context.trim(), figures && !writing && !blocking && hasTexts(doc), !!doc.deck];
@@ -293,6 +302,7 @@ export const MonthlyCardBody = memo(function MonthlyCardBody({ card, busy, onOp 
         </label>
       </div>
       {canEdit && newContext && <div className="flex items-center gap-2"><button type="button" onClick={() => op({ draft: true })} className={chip}><PenLine className="h-3.5 w-3.5" /> Réécrire avec ce contexte</button><span className="text-[10px] text-ui-muted">Tes textes à toi ne changent pas.</span></div>}
+      {canEdit && untold && <div className="flex items-center gap-2"><button type="button" onClick={() => op({ draft: true })} className={chip}><PenLine className="h-3.5 w-3.5" /> Écrire les textes manquants</button><span className="text-[10px] text-ui-muted">Tes textes à toi ne changent pas.</span></div>}
       {silent && refreshing && <p className="text-[11px] text-ui-muted">Je relis les chiffres…</p>}
       {doc.sections.map((s, i) => <SectionBlock key={s.id} section={s} index={i} canEdit={canEdit} flagged={bySection.get(s.id) ?? 0} refreshing={refreshing} onOp={op} />)}
     </div>

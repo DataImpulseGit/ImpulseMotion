@@ -12,7 +12,7 @@ import type { IntentClient } from "@/lib/mo/intents";
 
 /** The monthly, as said and as speech recognition writes it. */
 const NOUN = /\b(?:monthly(?: report)?|month ly|montly|monthli|(?:rapport|bilan|report) mensuel|mensuel)\b/;
-const MAKE = /\b(?:fais|fait|faire|faites|prepare[rsz]?|lance[rsz]?|sors|sortir|demarre[rsz]?|commence[rsz]?|monte[rsz]?|attaque[rsz]?|genere[rsz]?|cree[rsz]?)\b/;
+const MAKE = /\b(?:fais|fait|faire|faites|prepare[rsz]?|lance[rsz]?|sors|sortir|demarre[rsz]?|commence[rsz]?|monte[rsz]?|attaque[rsz]?|genere[rsz]?|cree[rsz]?|je (?:veux|voudrais)|j aimerais(?: avoir)?|il (?:me|nous) faut(?:drait)?)\b/;
 /** Another thing is asked about a monthly: its state, its review, a mail about it, a step of it. */
 const NOT_A_START = /\b(?:pas|ne|n|jamais|est il|est elle|est ce|pret|prete|ou en|quand|pourquoi|comment|combien|quel|quels|quelle|quelles|qui|relis|relire|relecture|note|score|corrige|publie|partage|envoie|supprime|compte rendu|cr|mail|email|skill|slides?|comme|apres|avant|puis|et)\b/;
 const FILLER = /\b(?:mo|mot|hello|salut|ok|bon|alors|allez|stp|merci|s il te plait|vite|rapidement|maintenant|tout de suite|peux tu|tu peux|pourrais tu|tu pourrais|on|je veux|je voudrais|j aimerais|il me faut|il faut|moi|nous|me|m|le|la|les|l|un|une|du|de|des|d|pour|chez|sur|client|mois|dernier|ce|ci|cette|annee|20\d{2}|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre|en cours|au|propre|deck|a|en)\b/g;

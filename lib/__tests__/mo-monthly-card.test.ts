@@ -40,6 +40,17 @@ describe("Carte monthly", () => {
     const h = html(sanitizeMonthlyDoc({ ...base, sections: [...base.sections, { id: "tiktok", kind: "channel", platform: "tiktok", error: "TikTok Ads n'a pas répondu", lists: {} }] })!);
     expect(h).toContain("TikTok Ads n&#x27;a pas répondu."); expect(h).toContain("Réessayer");
   });
+  it("l'an dernier non lu : dit sur la section, avec « Réessayer », sans empêcher de créer le Slides", () => {
+    const h = html(sanitizeMonthlyDoc({ ...base, sections: base.sections.map((s) => (s.id === "global" ? { ...s, note: "Novembre 2025 n'a pas pu être lu pour Google Ads" } : s)) })!);
+    expect(h).toContain("Novembre 2025 n&#x27;a pas pu être lu pour Google Ads."); expect(h).toContain("Réessayer");
+    expect(main(h)).toBe("Créer le Google Slides");
+  });
+  it("une plateforme revenue après la rédaction : propose d'écrire les textes qui manquent", () => {
+    const back = { id: "tiktok", kind: "channel", platform: "tiktok", lists: {}, kpis: [{ label: "Dépense", value: "300 €" }] };
+    expect(html(sanitizeMonthlyDoc({ ...base, sections: [...base.sections, back] })!)).toContain("Écrire les textes manquants");
+    expect(html(sanitizeMonthlyDoc({ ...base, sections: [...base.sections, { ...back, title: "TikTok démarre" }] })!)).not.toContain("Écrire les textes manquants");
+    expect(html(base)).not.toContain("Écrire les textes manquants");
+  });
   it("partage : l'extérieur à part, avec son domaine ; pas d'accès avant « J'ai relu le deck » ; l'agence directement", () => {
     const panel = (emails: string[]) => html({ ...base, deck, share: { emails, role: "reader" } });
     const out = panel(["claire@naturalia.fr", "paul@impulse-analytics.com"]);

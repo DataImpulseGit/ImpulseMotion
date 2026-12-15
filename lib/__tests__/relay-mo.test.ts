@@ -114,6 +114,15 @@ describe("relay — HQ de Mo", () => {
     }
   });
 
+  it("Google Workspace : le partage est fermé dans toute conversation de Mo, inchangé ailleurs", async () => {
+    const flag = async (body: Record<string, unknown>) => { const c = await turn(body); expect(Object.keys(c.mcp)).toContain("gws"); return c.mcp.gws.env?.GWS_NO_SHARING; };
+    expect(await flag({ sessionKey: "mo:board0000001:wide", mo, allowedServers: ["mo", "gws"] })).toBe("1");
+    // Le contexte de Mo manque ou ne vaut rien : ses outils sont retirés, la règle reste.
+    expect(await flag({ sessionKey: "mo:board0000001:wide", allowedServers: ["mo", "gws"] })).toBe("1");
+    expect(await flag({ sessionKey: "autre:abcdef", mo, allowedServers: ["mo", "gws"] })).toBe("1");
+    expect(await flag({ sessionKey: "console:abcdef", allowedServers: ["gws"] })).toBeUndefined();
+  });
+
   it("la console de l'équipe garde son HQ", async () => {
     const c = await turn({ sessionKey: "console:abcdef", allowedServers: ["hq"] });
     expect(Object.keys(c.mcp)).toEqual(["hq"]);

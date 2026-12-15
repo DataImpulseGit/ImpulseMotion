@@ -824,7 +824,7 @@ function hqLocalEntry(token) {
   return { type: "http", url: HQ_MCP_URL, headers: { Authorization: `Bearer ${token}` } };
 }
 
-function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountScope, ga4PropertyId, hqToken = null, n8nToken = null, workspaceDir = null, gwsAuthState = null, clientBot = false, dataTools = null, figcraftLink = null, photocraft = false, mo = null }) {
+function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountScope, ga4PropertyId, hqToken = null, n8nToken = null, workspaceDir = null, gwsAuthState = null, clientBot = false, dataTools = null, figcraftLink = null, photocraft = false, mo = null, moConversation = false }) {
   let base;
   try { base = JSON.parse(fs.readFileSync(MCP_CONFIG, "utf8")); }
   catch (err) { console.error("[chat] mcp-config illisible:", err.message); return null; }
@@ -912,6 +912,8 @@ function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountSc
         env: {
           ...(gwsAuthState.token ? { GWS_ACCESS_TOKEN: gwsAuthState.token, GWS_TOKEN_EXPIRES_AT: String(gwsAuthState.expiresAt) } : {}),
           ...(gwsAuthState.error ? { GWS_AUTH_ERROR: gwsAuthState.error } : {}),
+          // In Mo, access to a file is given by a click on the card only: the CLI refuses it whatever the model confirms.
+          ...(mo || moConversation ? { GWS_NO_SHARING: "1" } : {}),
           // Same workspace as the sandbox: uploads/attachments come from it,
           // downloads land in out/ and are served by /api/files.
           ...(workspaceDir ? { WORKSPACE_DIR: workspaceDir } : {}),
@@ -1350,7 +1352,7 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
     servers = servers.filter((s) => s !== BROWSER_SERVER);
     console.error(`[chat] browser retiré — ${!moCtx ? "contexte mo absent" : "navigateur piloté non activé (MO_BROWSER=1)"}`);
   }
-  const scopedMcp = buildScopedMcpConfig({ servers, clientKey, clientKeys, accountScope, ga4PropertyId, hqToken, n8nToken, workspaceDir, gwsAuthState, clientBot, dataTools, figcraftLink, photocraft: photocraftOn, mo: moCtx });
+  const scopedMcp = buildScopedMcpConfig({ servers, clientKey, clientKeys, accountScope, ga4PropertyId, hqToken, n8nToken, workspaceDir, gwsAuthState, clientBot, dataTools, figcraftLink, photocraft: photocraftOn, mo: moCtx, moConversation: !!options.mo || moBeltOf(sessionKey) !== null });
   if (scopedMcp) servers = scopedMcp.servers;
   const mcpConfigPath = scopedMcp ? scopedMcp.path : MCP_CONFIG;
   // A persistent process takes the file over for its whole life (below).

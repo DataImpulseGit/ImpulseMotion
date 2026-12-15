@@ -72,6 +72,8 @@ export interface MonthlySection {
   lists: Partial<Record<MonthlyListKey, string[]>>;
   /** Why the figures (or the creatives) of this section are missing, as said to the person (« TikTok Ads n'a pas répondu »). */
   error?: string;
+  /** What the figures shown lack, without stopping anything (« Novembre 2025 n'a pas pu être lu pour Google Ads »). Never in the deck. */
+  note?: string;
   /** The texts of this section Mo wrote and nobody touched since. */
   byMo?: MonthlyField[];
 }
@@ -176,10 +178,10 @@ function sanitizeSection(raw: unknown, i: number): MonthlySection | null {
     if (columns.length && rows.length) table = { columns, rows };
   }
   const creatives = (Array.isArray(r.creatives) ? r.creatives : []).map(sanitizeMonthlyCreative).filter((c): c is MonthlyCreative => !!c).slice(0, MONTHLY_MAX.creatives);
-  const error = str(r.error, 200);
+  const error = str(r.error, 200); const note = str(r.note, 200);
   const byMo = (Array.isArray(r.byMo) ? r.byMo : []).filter((f): f is MonthlyField => f === "title" || (MONTHLY_LISTS[kind] as string[]).includes(String(f)) && !!lists[f as MonthlyListKey]?.length);
   return {
-    id, kind, ...(platform ? { platform } : {}), title: str(r.title, 140) || defaultTitle({ kind, platform }), ...(error ? { error } : {}), ...(byMo.length ? { byMo: [...new Set(byMo)] } : {}),
+    id, kind, ...(platform ? { platform } : {}), title: str(r.title, 140) || defaultTitle({ kind, platform }), ...(error ? { error } : {}), ...(note ? { note } : {}), ...(byMo.length ? { byMo: [...new Set(byMo)] } : {}),
     ...(kpis.length ? { kpis } : {}), ...(table ? { table } : {}), ...(kind === "creatives" ? { creatives } : {}), lists,
   };
 }
@@ -415,6 +417,7 @@ export function monthlyChecks(doc: MonthlyDoc): MonthlyCheck[] {
   for (const s of doc.sections) {
     const label = s.title;
     if (s.error && s.kind !== "creatives") out.push({ level: "block", section: s.id, message: `${s.error} : réessaie, ou retire la section.` });
+    if (s.note) out.push({ level: "warn", section: s.id, message: `${s.note}. « Réessayer » relit les chiffres.` });
     const doubts = textsOf(s).filter((t) => TO_CONFIRM.test(t)).length;
     if (doubts) out.push({ level: "warn", section: s.id, message: `« ${label} » : ${doubts} point${doubts > 1 ? "s" : ""} à confirmer avant de montrer le deck au client.` });
     if (s.title === MONTHLY_KIND_LABELS[s.kind] || /^(performances?|panorama|bilan|r[ée]sultats?|vue|d[ée]tail|cr[ée]as?|top cr[ée]as?)\b/i.test(s.title) && !hasFigure(s.title)) out.push({ level: "warn", section: s.id, message: `« ${label} » : un titre = un message, pas un thème (« En octobre, un CPL 13 % sous l'objectif »).` });
@@ -448,7 +451,7 @@ export function describeMonthly(doc: MonthlyDoc): string {
     const kpis = s.kpis?.length ? ` — chiffres : ${s.kpis.map((k) => `${k.label} ${k.value}${k.delta ? ` (${[k.delta, k.year].filter(Boolean).join(", ")})` : ""}`).join(", ")}` : "";
     const table = s.table ? ` — tableau ${s.table.columns.join("/")} : ${s.table.rows.slice(0, 8).map((r) => r.join(" · ")).join(" ‖ ")}` : "";
     const creas = s.kind === "creatives" ? ` — créas : ${(s.creatives ?? []).map((c) => `${c.name}${c.badge ? ` [${MONTHLY_BADGES[c.badge].label}]` : ""} (${Object.entries(c.metrics).map(([k, v]) => `${k} ${v}`).join(", ")})`).join(" ; ") || "(aucune)"}` : "";
-    return `  · section ${s.id} [${s.kind}${s.platform ? ` ${s.platform}` : ""}] titre « ${s.title} »${kpis}${table}${creas} ${s.error ? ` — CHIFFRES MANQUANTS : ${s.error}` : ""} — ${lists}`;
+    return `  · section ${s.id} [${s.kind}${s.platform ? ` ${s.platform}` : ""}] titre « ${s.title} »${kpis}${table}${creas} ${s.error ? ` — CHIFFRES MANQUANTS : ${s.error}` : ""}${s.note ? ` — ATTENTION : ${s.note} ; n'en conclus rien sur l'an dernier` : ""} — ${lists}`;
   });
   return `monthly ${doc.clientName} ${monthLabel(doc.month)} (${doc.compareLabel || "sans comparaison"}) ; contexte du consultant : ${doc.context ? `« ${doc.context.slice(0, 400)} »` : "(non renseigné)"} ; prochain monthly : ${doc.nextDate || "(non renseigné)"}\n${sec.join("\n")}`;
 }

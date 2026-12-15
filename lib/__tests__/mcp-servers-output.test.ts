@@ -803,6 +803,61 @@ describe("mcp-gws — gws_run", () => {
   });
 });
 
+describe("mcp-gws — GWS_NO_SHARING (conversation de Mo) : l'accès à un fichier se donne au clic, jamais ici", () => {
+  const body = { type: "user", role: "reader", emailAddress: "claire@exemple.test" };
+  const sharing: Array<Record<string, unknown>> = [
+    { command: "drive permissions create", params: { fileId: "id-1" }, body },
+    { command: "drive permissions create", params: { fileId: "id-1" }, body: { type: "anyone", role: "reader" } },
+    { command: "drive permissions update", params: { fileId: "id-1", permissionId: "p" }, body: { role: "writer" } },
+    { command: "drive permissions delete", params: { fileId: "id-1", permissionId: "p" } },
+    { command: "Drive Permissions create", params: { fileId: "id-1" }, body },
+    // Le dernier mot est une lecture, la commande non ; la méthode glissée par une option.
+    { command: "drive permissions create get", params: { fileId: "id-1" }, body },
+    { command: "drive permissions", params: { fileId: "id-1" }, flags: { x: "create" }, body },
+    { command: "drive permissions create", params: { fileId: "id-1" }, body, dry_run: true },
+    { command: "drive accessproposals resolve", params: { fileId: "id-1", proposalId: "x" }, body: { action: "ACCEPT", role: ["reader"] } },
+    { command: "drive drives update", params: { driveId: "d" }, body: { restrictions: { domainUsersOnly: false } } },
+    { command: "drive revisions update", params: { fileId: "id-1", revisionId: "1" }, body: { published: true, publishedOutsideDomain: true } },
+    { command: "drive files update", params: { fileId: "id-1", addParents: "dossier-partage" } },
+    { command: "drive files update", params: { fileId: "id-1" }, body: { writersCanShare: true } },
+    { command: "drive files copy", params: { fileId: "id-1" }, body: { parents: ["dossier-partage"] } },
+    { command: "drive files update", params: { fileId: "id-1" }, flags: { "api-version": "v2" }, body: { name: "x" } },
+    { command: "script scripts run", params: { scriptId: "s" }, body: { function: "partage" } },
+    { command: "script +push", flags: { script: "s" } },
+  ];
+  const allowed: Array<Record<string, unknown>> = [
+    { command: "drive permissions list", params: { fileId: "id-1" } },
+    { command: "drive files list", params: { pageSize: 5, fields: "files(id,permissions)" } },
+    { command: "drive files create", body: { name: "note.txt", parents: ["dossier"] }, upload: "uploads/note.txt", confirm_write: true },
+    { command: "drive files update", params: { fileId: "id-1" }, body: { name: "Nouveau nom" }, confirm_write: true },
+    { command: "sheets spreadsheets values update", params: { spreadsheetId: "s", range: "A1" }, body: { values: [["published"]] }, confirm_write: true },
+  ];
+
+  it("refuse tout ce qui change un accès, même avec confirm_write=true, sans lancer le CLI", async () => {
+    const { gws, log } = await gwsFixture({ env: { GWS_NO_SHARING: "1" } });
+    for (const args of sharing) {
+      const r = await call(gws, "gws_run", { ...args, confirm_write: true });
+      expect(r.isError, JSON.stringify(args)).toBe(true);
+      expect(r.text, JSON.stringify(args)).toMatch(/^Refusé : dans une conversation de Mo.*panneau « Partager » de la carte monthly/);
+    }
+    expect(readLines(log)).toEqual([]);
+  });
+
+  it("laisse lire les droits et travailler sur les fichiers", async () => {
+    const { gws } = await gwsFixture({ env: { GWS_NO_SHARING: "1" } });
+    for (const args of allowed) expect((await call(gws, "gws_run", args)).isError, JSON.stringify(args)).toBe(false);
+  });
+
+  it("hors de Mo, rien ne change : la commande confirmée part, sans confirmation elle est refusée comme avant", async () => {
+    const { gws, log } = await gwsFixture();
+    const share = { command: "drive permissions create", params: { fileId: "id-1" }, body };
+    expect((await call(gws, "gws_run", share)).text).toMatch(/^Refusé : « create » modifie/);
+    expect((await call(gws, "gws_run", { ...share, confirm_write: true })).isError).toBe(false);
+    expect((await call(gws, "gws_run", { command: "drive files update", params: { fileId: "id-1", addParents: "d" }, confirm_write: true })).isError).toBe(false);
+    expect(readLines(log).filter((l) => l.startsWith("ARGS: drive"))).toHaveLength(2);
+  });
+});
+
 describe("mcp-gws — liens symboliques posés par le conteneur", () => {
   it("n'envoie pas vers Drive un fichier de l'hôte visé par un lien (upload, pièce jointe)", async () => {
     const { gws, work, outside } = await gwsFixture();

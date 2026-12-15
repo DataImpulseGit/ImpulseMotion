@@ -14,6 +14,10 @@
  *   WORKSPACE_DIR          — workspace de la conversation (le même que le bac à
  *                            sable, monté en /work) : source des uploads et
  *                            pièces jointes, destination des téléchargements
+ *   GWS_NO_SHARING         — « 1 » dans une conversation de Mo : aucune commande
+ *                            ne change qui a accès à un fichier (sharingRefusal).
+ *                            Le partage y passe par un clic sur la carte, et
+ *                            confirm_write, que le modèle remplit, n'est pas un clic
  *
  * Accès complet au CLI, comme un consultant sur Claude Code : lecture, création,
  * modification, envoi, upload et download. Garde-fous : jamais `auth` ni de
@@ -67,6 +71,7 @@ const FLAG_NAME_RE = /^[a-z][a-z0-9-]{0,30}$/;
 const FLAG_DENY = new Set(["params", "json", "upload", "upload-content-type", "output", "o", "attach", "a", "sanitize", "page-all", "page-limit", "page-delay", "dry-run", "format", "help", "h", "version"]);
 const FLAG_DENY_RE = /token|credential|secret|config|log|keyring|project/i;
 const PATH_DIRS = (process.env.PATH || "/usr/local/bin:/usr/bin:/bin").split(":").filter(Boolean);
+const NO_SHARING = process.env.GWS_NO_SHARING === "1";
 const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
 
@@ -369,6 +374,40 @@ function parseCommand(command) {
   return { tokens, isWrite, method: helper || last };
 }
 
+// Resources whose writes give, change or open access to a Drive file: permissions (Drive, Keep), the answer to a
+// « demande d'accès », a shared drive and its restrictions, a revision published on the web, the parents of API v2.
+const SHARING_RESOURCES = new Set(["permissions", "accessproposals", "drives", "teamdrives", "revisions", "parents"]);
+const SHARING_FIELDS = new Set(["permissions", "permissionids", "writerscanshare", "inheritedpermissionsdisabled", "published", "publishedoutsidedomain", "publishauto"]);
+const PARENT_PARAMS = new Set(["addparents", "removeparents"]);
+const bare = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
+const keysOf = (v) => (v && typeof v === "object" ? (Array.isArray(v) ? v.flatMap(keysOf) : Object.keys(v).map(bare)) : []);
+
+/**
+ * GWS_NO_SHARING : pourquoi cette commande est refusée, ou null. Lu sur la
+ * commande elle-même, jamais sur ce que le modèle dit d'elle. Une ressource de
+ * partage n'est permise qu'en lecture exacte (« drive permissions list »).
+ * Déplacer ou copier un fichier vers un autre dossier lui donne les accès de ce
+ * dossier : c'est un partage aussi. Un script Apps Script peut tout faire.
+ */
+function sharingRefusal({ tokens, params, body, flags }) {
+  if (!NO_SHARING) return null;
+  const service = bare(tokens[0]);
+  if (READ_SERVICES.has(service)) return null;
+  const rest = tokens.slice(1).map(bare);
+  const at = rest.findIndex((t) => SHARING_RESOURCES.has(t));
+  const exactRead = at === rest.length - 2 && READ_METHODS.has(tokens[tokens.length - 1]);
+  const fields = keysOf(body); const given = keysOf(params);
+  const shares = (at >= 0 && !exactRead)
+    || (service === "script" && !READ_METHODS.has(tokens[tokens.length - 1]))
+    || (service === "drive" && (
+      keysOf(flags).includes("apiversion")
+      || given.some((k) => PARENT_PARAMS.has(k) || SHARING_FIELDS.has(k))
+      || fields.some((k) => SHARING_FIELDS.has(k) || PARENT_PARAMS.has(k))
+      || (fields.includes("parents") && !(rest[0] === "files" && rest[1] === "create" && rest.length === 2) && !rest[0]?.startsWith("upload"))
+    ));
+  return shares ? `Refusé : dans une conversation de Mo, aucune commande ne change qui a accès à un fichier du Drive (droits, lien ouvert, déplacement ou copie vers un autre dossier, publication, script), même avec confirm_write=true et même si la personne vient de le demander. Pour un monthly : elle donne l'accès elle-même, d'un clic, dans le panneau « Partager » de la carte monthly. Pour un autre fichier : depuis Google Drive. Dis-le-lui en une phrase, n'essaie pas un autre chemin.` : null;
+}
+
 function jsonArg(value, label, cap = 200_000) {
   if (value === undefined || value === null) return null;
   if (typeof value !== "object") throw new Error(`${label} doit être un objet ou un tableau JSON.`);
@@ -485,7 +524,8 @@ server.registerTool(
       "ÉCRITURE (create, update, delete, insert, batchUpdate, +send, +reply, upload…) : confirm_write=true OBLIGATOIRE, et tu ne le passes que si le consultant a demandé explicitement cette action dans la conversation ; " +
       "pour un envoi de mail ou une suppression, récapitule d'abord (destinataires, objet, contenu / fichier visé) et attends son accord ; dry_run=true permet de prévisualiser sans exécuter. " +
       "La sortie reprend les données du CLI sans les modifier, sous forme compacte : une liste d'objets devient un tableau (ligne « # nom : n lignes », ligne d'en-tête, puis une ligne par élément, colonnes séparées par des tabulations, cellule vide = champ absent), le reste est du JSON minifié ; coupée au-delà de 30 000 caractères : demande des champs précis (fields) et une pageSize raisonnable. gws_help / « schema … » pour la syntaxe exacte. " +
-      "Appelle gws_status d'abord si tu n'as pas encore confirmé la connexion dans cette conversation.",
+      "Appelle gws_status d'abord si tu n'as pas encore confirmé la connexion dans cette conversation." +
+      (NO_SHARING ? " ICI, aucun changement d'accès à un fichier (drive permissions, déplacement, lien ouvert) : refusé par le serveur ; la personne partage un monthly d'un clic sur sa carte." : ""),
     inputSchema: {
       command: z.string().min(3).max(120).describe("Service, ressource et méthode (ou +helper) séparés par des espaces"),
       params: z.record(z.string(), z.any()).optional().describe("Paramètres d'URL/requête de l'API Google (--params)"),
@@ -507,6 +547,8 @@ server.registerTool(
     let stage = null;
     try {
       const { tokens, isWrite, method } = parseCommand(command);
+      const refusal = sharingRefusal({ tokens, params, body, flags });
+      if (refusal) return { content: [{ type: "text", text: refusal }], isError: true };
       const paramsJson = jsonArg(params, "params", 8000);
       const bodyJson = jsonArg(body, "body");
       const extra = flagArgs(flags);

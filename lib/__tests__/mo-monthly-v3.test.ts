@@ -31,6 +31,8 @@ describe("S2.1 « Fais le monthly de X pour novembre », sans modèle", () => {
     ["lance le rapport mensuel de LPEV du mois dernier", "c7", "2026-11"],
     ["monthly Naturalia novembre", "dash_nat", "2026-11"],
     ["fais le mensuel de natu pour octobre 2025 stp", "dash_nat", "2025-10"],
+    ["Je voudrais le monthly de Naturalia", "dash_nat", null],
+    ["il me faut le monthly de Naturalia pour octobre", "dash_nat", "2026-10"],
     ["sors le monthly de Naturalia de ce mois-ci", "dash_nat", "2026-12"],
     ["fais le monthly de Saveurs & Vie pour décembre", "c5", "2026-12"],
   ])("%s", (text, id, month) => {
@@ -41,7 +43,7 @@ describe("S2.1 « Fais le monthly de X pour novembre », sans modèle", () => {
 
   it.each([
     "le monthly de Naturalia est-il prêt ?", "le monthly de Naturalia est prêt", "où en est le monthly de Naturalia", "quand est le monthly de Naturalia ?", "monthly de Naturalia ?",
-    "ne fais pas le monthly de Naturalia", "relis le monthly de Naturalia", "fais le compte rendu du monthly de Naturalia", "ouvre le monthly", "ferme le monthly de Naturalia",
+    "ne fais pas le monthly de Naturalia", "je ne veux pas le monthly de Naturalia", "je voudrais savoir si le monthly de Naturalia part demain", "relis le monthly de Naturalia", "fais le compte rendu du monthly de Naturalia", "ouvre le monthly", "ferme le monthly de Naturalia",
     "fais le monthly de Naturalia en insistant sur TikTok", "fais un mail pour annoncer le monthly de Naturalia", "fais les créas de Naturalia", "partage le monthly à claire@naturalia.fr",
   ])("n'est pas un départ : %s", (text) => { expect(start(text)).toBeNull(); });
 
@@ -132,6 +134,32 @@ describe("S2.3 les chiffres : N-1 absent, plateforme muette", () => {
     expect(fresh.sections.some((s) => s.id === "creas-tiktok")).toBe(false);
     // Encore muette : les chiffres déjà lus ne disparaissent pas.
     expect(withFreshFigures(fresh, (await monthlyFigures(ALL, ranges, down))!).sections.find((s) => s.id === "tiktok")!.kpis).toEqual(back.kpis);
+  });
+
+  it("N-1 non lu pour une plateforme : aucune évolution sur un an au total, les autres gardent la leur, la carte le dit", async () => {
+    const two = ALL.slice(0, 2); const flat = [day("2025-11-10", 1000, 20), day("2026-11-10", 1000, 20)];
+    const noYear = reads({ days: async (p, id, range) => { if (p === "google" && range.since.startsWith("2025")) throw new Error("503"); return reads({}, flat).days(p, id, range); } });
+    const full = await build(reads({}, flat), two);
+    expect(full.sections[1].kpis![0]).toMatchObject({ label: "Dépense totale", year: "= vs nov. 2025" });
+    const figures = (await monthlyFigures(two, ranges, noYear))!;
+    expect(figures).toMatchObject({ silent: [], yearUnread: ["Google Ads"] });
+    const d = await build(noYear, two); const at = (id: string) => d.sections.find((s) => s.id === id)!;
+    const tiles = at("global").kpis!;
+    expect(tiles[0]).toMatchObject({ label: "Dépense totale" }); expect(tiles[1]).toMatchObject({ label: "Impressions" });
+    expect(tiles.slice(0, 2).some((k) => k.year)).toBe(false);
+    expect(JSON.stringify(d)).not.toContain("+100 %");
+    expect(tiles.find((k) => k.label === "Dépense Meta")!.year).toBe("= vs nov. 2025");
+    expect(tiles.find((k) => k.label === "Dépense Google")!.year).toBeUndefined();
+    expect(at("global").table!.rows.map((r) => r.at(-1))).toEqual(["=", "non lu"]);
+    expect(at("global").note).toBe("Novembre 2025 n'a pas pu être lu pour Google Ads : pas d'évolution sur un an pour le total");
+    expect(at("google").note).toBe("Novembre 2025 n'a pas pu être lu pour Google Ads"); expect(at("meta").note).toBeUndefined();
+    // Signalé, sans bloquer ; le rédacteur le sait aussi.
+    const said = monthlyChecks(d);
+    expect(said.filter((c) => c.level === "block")).toEqual([]); expect(said.some((c) => c.level === "warn" && c.message.includes("n'a pas pu être lu pour Google Ads"))).toBe(true);
+    expect(buildWritingPrompt(d, "").user).toContain("n'en conclus rien sur l'an dernier");
+    // « Réessayer » : tout revient, la remarque part.
+    const back = withFreshFigures(d, (await monthlyFigures(two, ranges, reads({}, flat)))!);
+    expect(back.sections.some((s) => s.note)).toBe(false); expect(back.sections[1].kpis![0].year).toBe("= vs nov. 2025");
   });
 
   it("toutes muettes : le document existe quand même ; rien dépensé : pas de monthly ; compte au repos : pas de section", async () => {

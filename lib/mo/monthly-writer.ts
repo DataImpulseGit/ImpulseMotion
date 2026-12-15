@@ -54,9 +54,9 @@ Ne donne à chaque section que les listes qu'elle accepte.`;
 
 // ── Checking the answer ─────────────────────────────────────────────────────
 const toNumber = (s: string) => Math.abs(Number(s.replace(/[\s  ]/g, "").replace(",", ".")));
-/** The figures of a text that mean something: a percentage, an amount, a multiple. A date or « 3 visuels » is not one. */
+/** The figures of a text that mean something: a percentage, an amount, a multiple, a count of results. A date or « 3 visuels » is not one. */
 function figuresOf(text: string): number[] {
-  return [...text.matchAll(/(\d[\d\s  ]*(?:[.,]\d+)?)\s*(%|€|k€|×|x\b|euros?\b|pour ?cent|points?\b|fois\b)/gi)].map((m) => toNumber(m[1]) * (m[2].toLowerCase() === "k€" ? 1000 : 1)).filter(Number.isFinite);
+  return [...text.matchAll(/(\d[\d\s  ]*(?:[.,]\d+)?)\s*(%|€|k€|×|x\b|euros?\b|pour ?cent|points?\b|fois\b|(?:conversions?|achats?|ventes?|commandes?|leads?|prospects?|clics?|impressions?|vues?)(?!\p{L}))/giu)].map((m) => toNumber(m[1]) * (m[2].toLowerCase() === "k€" ? 1000 : 1)).filter(Number.isFinite);
 }
 const numbersOf = (text: string) => [...text.matchAll(/\d[\d\s  ]*(?:[.,]\d+)?/g)].map((m) => toNumber(m[0])).filter(Number.isFinite);
 /** Everything written on the card that a sentence may quote. */

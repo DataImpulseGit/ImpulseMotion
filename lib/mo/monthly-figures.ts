@@ -16,7 +16,7 @@
 import { deriveMetrics, type Metrics } from "@/lib/ads-warehouse/query";
 import { sumDays, type DaySums } from "@/lib/account-days";
 import { int, money, pct, times } from "@/lib/mo/format";
-import { PLATFORM_LABELS, compareLabelOf, defaultTitle, shortMonthLabel, type MonthlyCreative, type MonthlyDoc, type MonthlyKpi, type MonthlyRange, type MonthlyRanges, type MonthlySection, type MonthlyTable, type MonthlyTone } from "@/lib/mo/monthly";
+import { PLATFORM_LABELS, capitalize, compareLabelOf, defaultTitle, monthLabel, shortMonthLabel, type MonthlyCreative, type MonthlyDoc, type MonthlyKpi, type MonthlyRange, type MonthlyRanges, type MonthlySection, type MonthlyTable, type MonthlyTone } from "@/lib/mo/monthly";
 
 export interface FigureReads {
   /** One row per day of an account, live; rejects when the platform does not answer. */
@@ -29,7 +29,7 @@ export interface FigureReads {
 /** How long each reading took, for the logs: no client, no figure in there. */
 export type StepLog = (step: string, ms: number, ok: boolean) => void;
 
-interface Channel { platform: string; currency: string | null; month: Metrics; previous: Metrics | null; year: Metrics | null; ytd: Metrics | null; table?: MonthlyTable; creatives: MonthlyCreative[] | null; failed?: boolean }
+interface Channel { platform: string; currency: string | null; month: Metrics; previous: Metrics | null; year: Metrics | null; ytd: Metrics | null; table?: MonthlyTable; creatives: MonthlyCreative[] | null; failed?: boolean; /** Last year was asked for and did not come: not the same as « nothing spent last year » (`year` null). */ yearUnread?: boolean }
 
 const near = (a: number, b: number) => Math.abs(a - b) < 0.5;
 const change = (now: number, before: number | undefined): number | null => (now && before ? Math.round(((now - before) / before) * 100) : null);
@@ -71,7 +71,9 @@ function overview(channels: Channel[], key: "month" | "ytd", silent: string[], y
   if (list.length === 1 && !silent.length) return { kpis: channelKpis(list[0].platform, list[0][key]!, previousOf(list[0]), yearOf(list[0]), list[0].currency, yearName) };
   const cur = list[0].currency; const oneCurrency = new Set(list.map((c) => c.currency ?? "EUR")).size === 1;
   const sum = (ms: Array<Metrics | null>) => { const found = ms.filter((m): m is Metrics => !!m); return found.length ? { ...found[0], spend: found.reduce((n, m) => n + m.spend, 0), impressions: found.reduce((n, m) => n + m.impressions, 0) } : null; };
-  const total = sum(list.map((c) => c[key]))!; const p = sum(list.map(previousOf)); const y = sum(list.map(yearOf));
+  const total = sum(list.map((c) => c[key]))!; const p = sum(list.map(previousOf)); 
+  // One last year missing and the total would compare two platforms with one: no change is shown rather than a false one.
+  const y = key === "month" && list.some((c) => c.yearUnread) ? null : sum(list.map(yearOf));
   const missing = silent.length ? ` (sans ${silent.join(", ")})` : "";
   const kpis = [
     ...(oneCurrency ? [tile(SPEND(cur, `Dépense totale${missing}`), total, p, y, yearName)] : []),
@@ -89,7 +91,7 @@ function overview(channels: Channel[], key: "month" | "ytd", silent: string[], y
       result ? cell(c, { label: "", format: (v) => money(v, c.currency), of: (m) => (result.of(m) > 0 ? m.spend / result.of(m) : 0), better: "down" }) : "—",
       c.platform !== "tiktok" && !c[key]!.roasUnavailable ? cell(c, { label: "", format: times, of: (m) => m.roas, better: "up" }) : "—",
       // A column for last year only when there was one.
-      ...(withYear ? [dy === null ? "—" : signed(dy)] : []),
+      ...(withYear ? [c.yearUnread ? "non lu" : dy === null ? "—" : signed(dy)] : []),
     ];
   });
   return { kpis, table: { columns: ["Plateforme", "Dépense", "Résultats", "Coût / résultat", "ROAS", ...(withYear ? [`Dépense vs ${yearName}`] : [])], rows } };
@@ -104,7 +106,7 @@ const timed = async <T,>(step: string, log: StepLog, fn: () => Promise<T>): Prom
  * Reads the channels of a client and lays the sections out. Null when nobody spent anything on the month.
  * Never throws for a channel: a platform that fails is a section with its reason.
  */
-export async function monthlyFigures(accounts: Array<{ platform: string; id: string }>, ranges: MonthlyRanges, reads: FigureReads, log: StepLog = () => undefined): Promise<{ sections: MonthlySection[]; compareLabel: string; silent: string[] } | null> {
+export async function monthlyFigures(accounts: Array<{ platform: string; id: string }>, ranges: MonthlyRanges, reads: FigureReads, log: StepLog = () => undefined): Promise<{ sections: MonthlySection[]; compareLabel: string; silent: string[]; /** Platforms read for the month, not for last year. */ yearUnread: string[] } | null> {
   const platforms = [...new Set(accounts.map((a) => a.platform))].filter((p) => p in PLATFORM_LABELS);
   const from = ranges.ytd && ranges.ytd.since < ranges.previous.since ? ranges.ytd.since : ranges.previous.since;
   const all = await Promise.all(platforms.map(async (platform): Promise<Channel> => {
@@ -112,14 +114,14 @@ export async function monthlyFigures(accounts: Array<{ platform: string; id: str
     const read = (range: MonthlyRange) => Promise.all(ids.map((id) => reads.days(platform, id, range))).then((l) => l.flat());
     const [days, lastYear, campaigns, creatives] = await Promise.all([
       timed(`chiffres ${platform}`, log, () => read({ since: from, until: ranges.period.until })).catch(() => null),
-      // Last year is a plus: without an answer there is no comparison with it, the month stays.
-      timed(`chiffres ${platform} N-1`, log, () => read(ranges.year)).catch(() => [] as DaySums[]),
+      // Last year is a plus: without an answer the month stays, and the card says the comparison is missing.
+      timed(`chiffres ${platform} N-1`, log, () => read(ranges.year)).catch(() => null),
       timed(`campagnes ${platform}`, log, () => reads.campaigns(platform)).catch(() => ({ currency: null }) as { table?: MonthlyTable; currency: string | null }),
       platform === "google" ? Promise.resolve([] as MonthlyCreative[]) : timed(`créas ${platform}`, log, () => reads.creatives(platform)).catch(() => null),
     ]);
     const of = (rows: DaySums[], range: MonthlyRange | null) => { if (!range) return null; const s = sumDays(rows, range); return s.spend > 0 ? deriveMetrics(s, null) : null; };
     const none = deriveMetrics(sumDays([], ranges.period), null);
-    return { platform, currency: campaigns.currency, month: (days && of(days, ranges.period)) ?? none, previous: days && of(days, ranges.previous), year: of(lastYear, ranges.year), ytd: days && of(days, ranges.ytd), ...(campaigns.table ? { table: campaigns.table } : {}), creatives, ...(days ? {} : { failed: true }) };
+    return { platform, currency: campaigns.currency, month: (days && of(days, ranges.period)) ?? none, previous: days && of(days, ranges.previous), year: lastYear && of(lastYear, ranges.year), ytd: days && of(days, ranges.ytd), ...(campaigns.table ? { table: campaigns.table } : {}), creatives, ...(days ? {} : { failed: true }), ...(days && !lastYear ? { yearUnread: true } : {}) };
   }));
   // An account at rest is not a channel of this month; one that stopped since the month before is.
   const channels = all.filter((c) => c.failed || c.month.spend > 0 || c.previous);
@@ -127,20 +129,23 @@ export async function monthlyFigures(accounts: Array<{ platform: string; id: str
   const read = channels.filter((c) => !c.failed);
   const silent = channels.filter((c) => c.failed).map((c) => PLATFORM_LABELS[c.platform]);
   const yearName = shortMonthLabel(ranges.year.since.slice(0, 7));
+  const yearUnread = read.filter((c) => c.yearUnread).map((c) => PLATFORM_LABELS[c.platform]);
+  const unread = (names: string[]) => `${capitalize(monthLabel(ranges.year.since.slice(0, 7)))} n'a pas pu être lu pour ${names.join(" et ")}`;
+  const totalNote = yearUnread.length ? { note: `${unread(yearUnread)}${read.length > 1 ? " : pas d'évolution sur un an pour le total" : ""}` } : {};
   const sections: MonthlySection[] = [{ id: "contexte", kind: "context", title: defaultTitle({ kind: "context" }), lists: {} }];
   const nobody = silent.length > 1 ? `${silent.slice(0, -1).join(", ")} et ${silent[silent.length - 1]} n'ont pas répondu` : `${silent[0]} n'a pas répondu`;
-  sections.push({ id: "global", kind: "overview", title: defaultTitle({ kind: "overview" }), ...overview(read, "month", silent, yearName), ...(read.length ? {} : { error: nobody }), lists: {} });
+  sections.push({ id: "global", kind: "overview", title: defaultTitle({ kind: "overview" }), ...overview(read, "month", silent, yearName), ...(read.length ? {} : { error: nobody }), ...totalNote, lists: {} });
   if (ranges.ytd && read.length) sections.push({ id: "annee", kind: "ytd", title: defaultTitle({ kind: "ytd" }), ...overview(read, "ytd", silent, yearName), lists: {} });
   for (const c of channels) {
     const { platform } = c; const name = PLATFORM_LABELS[platform];
     sections.push({
       id: platform, kind: "channel", platform, title: defaultTitle({ kind: "channel", platform }), lists: {},
-      ...(c.failed ? { error: `${name} n'a pas répondu` } : { kpis: channelKpis(platform, c.month, c.previous, c.year, c.currency, yearName), ...(c.table ? { table: c.table } : {}) }),
+      ...(c.failed ? { error: `${name} n'a pas répondu` } : { kpis: channelKpis(platform, c.month, c.previous, c.year, c.currency, yearName), ...(c.table ? { table: c.table } : {}), ...(c.yearUnread ? { note: unread([name]) } : {}) }),
     });
     if (platform !== "google") sections.push({ id: `creas-${platform}`, kind: "creatives", platform, title: defaultTitle({ kind: "creatives", platform }), creatives: c.creatives ?? [], lists: {}, ...(c.creatives ? {} : { error: `Les créas ${name} n'ont pas pu être lues` }) });
   }
   sections.push({ id: "suite", kind: "next", title: defaultTitle({ kind: "next" }), lists: {} });
-  return { sections, compareLabel: compareLabelOf(`${ranges.period.since.slice(0, 7)}`, ranges, { previous: read.some((c) => c.previous), year: read.some((c) => c.year) }), silent };
+  return { sections, compareLabel: compareLabelOf(`${ranges.period.since.slice(0, 7)}`, ranges, { previous: read.some((c) => c.previous), year: read.some((c) => c.year) }), silent, yearUnread };
 }
 
 /**
@@ -155,8 +160,8 @@ export function withFreshFigures(doc: MonthlyDoc, fresh: { sections: MonthlySect
       if (!f) return s;
       // Still silent: what was read before is better than nothing, unless there was nothing.
       if (f.error && (s.kpis?.length || s.creatives?.length)) return s;
-      const { error: _old, kpis: _k, table: _t, ...kept } = s; void _old; void _k; void _t;
-      return { ...kept, ...(f.kpis ? { kpis: f.kpis } : {}), ...(f.table ? { table: f.table } : {}), ...(f.error ? { error: f.error } : {}), ...(s.kind === "creatives" ? { creatives: s.creatives?.length ? s.creatives : f.creatives ?? [] } : {}) };
+      const { error: _old, note: _n, kpis: _k, table: _t, ...kept } = s; void _old; void _n; void _k; void _t;
+      return { ...kept, ...(f.kpis ? { kpis: f.kpis } : {}), ...(f.table ? { table: f.table } : {}), ...(f.error ? { error: f.error } : {}), ...(f.note ? { note: f.note } : {}), ...(s.kind === "creatives" ? { creatives: s.creatives?.length ? s.creatives : f.creatives ?? [] } : {}) };
     }),
   };
 }
