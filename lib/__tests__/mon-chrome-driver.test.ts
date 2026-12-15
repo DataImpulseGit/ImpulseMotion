@@ -8,17 +8,17 @@ import { CLICKABLE_LABELS, RESERVED_LABELS, button, el, type El } from "./mon-ch
 /** A page made of one element after another, and Chrome's protocol around it: what the driver sends is kept. */
 function fakePage(elements: El[], opts: { url?: string; focus?: El } = {}) {
   const sent: Array<{ method: string; params: Record<string, unknown> }> = []; const notes: Array<{ event: string; data: Record<string, unknown> }> = [];
-  const page = { url: opts.url ?? "https://ads.google.com/aw/campaigns", elements, focus: opts.focus ?? elements[0], /** What is really under the mouse, when it is not the element aimed at. */ cover: null as El | null };
+  const page = { url: opts.url ?? "https://ads.google.com/aw/campaigns", elements, focus: opts.focus ?? elements[0], /** What is really under the mouse, when it is not the element aimed at. */ cover: null as El | null, /** False: the document is there, its script has not answered yet. */ hearing: true, told: [] as boolean[], /** Plays something at the moment the driver looks under the mouse. */ looked: () => undefined as void };
   const at = (y: number) => elements[Math.floor((y - 5) / 10)];
   const script: Record<string, (...a: never[]) => unknown> = {
     survey: () => ({ elements: elements.map((e, i) => ({ ref: i, role: e.role, name: e.name, x: 50, y: 5 + i * 10 })), sensitive: elements.some((e) => e.secret), title: "Campagnes", body: "Texte", w: 1200, h: 5000, scrollY: 0, height: 5000 }),
     locate: ((ref: number) => (elements[ref] ? { x: 50, y: 5 + ref * 10, el: elements[ref] } : { gone: true })) as never,
-    reaches: () => page.cover === null, hit: ((_x: number, y: number) => page.cover ?? at(y) ?? null) as never,
-    focusInfo: () => page.focus, focusRef: ((ref: number) => { page.focus = elements[ref]; return true; }) as never, prepare: () => true, quiet: () => true, paint: () => true, rectOfRef: () => ({ x: 1, y: 1, w: 9, h: 9 }),
+    reaches: () => page.cover === null, hit: ((_x: number, y: number) => { page.looked(); return page.cover ?? at(y) ?? null; }) as never,
+    focusInfo: () => page.focus, focusRef: ((ref: number) => { page.focus = elements[ref]; return true; }) as never, prepare: () => true, quiet: () => true, paint: () => true, listen: ((on: boolean) => { page.told.push(on); return on && page.hearing; }) as never, rectOfRef: () => ({ x: 1, y: 1, w: 9, h: 9 }),
     beat: () => ({ title: "Campagnes", w: 1200, h: 5000, dpr: 1 }), choose: ((t: string) => ({ ok: true, text: t, index: 1 })) as never, setOption: () => true,
   };
   const driver = new TabDriver({
-    timings: { settle: 1, quiet: 1, first: 0 },
+    timings: { settle: 1, quiet: 1, first: 0, hear: 150 },
     notify: (event: string, data?: Record<string, unknown>) => { notes.push({ event, data: data ?? {} }); },
     send: async (method: string, given: object = {}) => {
       const params = given as Record<string, unknown>;
@@ -68,6 +68,10 @@ describe("Mon Chrome — mêmes refus dans l'extension et dans le relais", () =>
   const reserved = [...RESERVED_LABELS.map((l) => button(l)), el({ name: "Campagne", kind: "switch", role: "switch" }), button(""), button(""), el({ name: "Suivant", labels: ["Suivant", "Publier"] }), el({ name: "Mot de passe", kind: "field", role: "input:password", secret: true })];
   const free = CLICKABLE_LABELS.map((l) => button(l));
   it(`clic : ${reserved.length} refusés, ${free.length} permis, par numéro et par coordonnées`, async () => {
+    // Several pages: a relevé stops at 140 elements.
+    for (let from = 0; from < reserved.length; from += 60) await play(reserved.slice(from, from + 60), from ? [] : free);
+  }, 30_000);
+  const play = async (reserved: El[], free: El[]) => {
     const all = [...reserved, ...free];
     const { driver, inputs } = await open(all);
     const relay = accomplice(all);
@@ -82,7 +86,7 @@ describe("Mon Chrome — mêmes refus dans l'extension et dans le relais", () =>
       expect(inputs().length - before).toBe(wanted ? 4 : 0);
       expect(relay.received.filter((r) => r.action === "click" && r.args.index === i).length).toBe(wanted ? 1 : 0);
     }
-  });
+  };
   it("saisie et touches", async () => {
     const field = el({ name: "Nom", kind: "field" }), search = el({ name: "Rechercher", kind: "search", role: "input:search" }), next = button("Suivant"), secret = el({ name: "Code de vérification", kind: "field" });
     const cases: Array<[El, string, Record<string, unknown>, boolean]> = [
@@ -120,6 +124,45 @@ describe("Mon Chrome — extension", () => {
     await expect(f.driver.run("snapshot")).resolves.toBeTruthy();
     f.press({ k: "k", key: "" });
     expect(f.driver.human).toBe(true);
+  });
+  it("une page qui vient de s'ouvrir : sa réponse part aussitôt, sans attendre le battement ; rien n'est écouté hors liste", async () => {
+    const f = await open([button("Suivant")]); const asked = () => f.sent.filter((s) => /^__mo\.listen/.test(String(s.params.expression))).map((s) => s.params.expression);
+    f.sent.length = 0;
+    f.driver.onEvent("Runtime.bindingCalled", { name: "moPartageSignal", executionContextId: 9, payload: '{"k":"h"}' });
+    expect(asked()).toEqual(["__mo.listen(true)"]); // the same instant
+    f.driver.onEvent("Page.frameNavigated", { frame: { id: "TOP", url: "https://accounts.google.com/signin" } });
+    f.sent.length = 0;
+    f.driver.onEvent("Runtime.bindingCalled", { name: "moPartageSignal", executionContextId: 9, payload: '{"k":"h"}' });
+    expect(asked()).toEqual(["__mo.listen(false)"]);
+    f.press({ k: "p", x: 1, y: 1 }); // a late word of a page Mo may not see
+    expect(f.driver.human).toBe(false);
+  });
+  it("aucune action tant que la page affichée n'a pas dit qu'elle écoute la personne", async () => {
+    const f = await open([button("Suivant"), el({ name: "Nom", kind: "field" })]);
+    await f.driver.run("snapshot");
+    f.page.hearing = false;
+    f.driver.onEvent("Page.frameNavigated", { frame: { id: "TOP", url: "https://ads.google.com/aw/adgroups" } });
+    for (const [a, args] of [["click", { x: 50, y: 5 }], ["type", { text: "a" }], ["press", { key: "Tab" }], ["scroll", {}], ["snapshot", {}], ["probe", { focus: true }]] as const) await expect(f.driver.run(a, args), a).rejects.toMatchObject({ code: "changed" });
+    expect(f.inputs()).toEqual([]);
+    f.page.hearing = true;
+    await expect(f.driver.run("click", { x: 50, y: 5 })).resolves.toBeTruthy();
+  });
+  it("un clic fait pendant que la page de Mo charge l'arrête : open s'arrête là, l'action suivante aussi", async () => {
+    const f = await open([button("Suivant")]);
+    f.page.hearing = false;
+    const opening = f.driver.run("open", { url: "https://ads.google.com/aw/adgroups" }); const said = expect(opening).rejects.toMatchObject({ code: "human" });
+    f.driver.onEvent("Page.frameNavigated", { frame: { id: "TOP", url: "https://ads.google.com/aw/adgroups" } });
+    setTimeout(() => { f.page.hearing = true; f.press({ k: "p", x: 400, y: 400 }); }, 20); // what the page kept comes with its answer
+    await said;
+    await expect(f.driver.run("click", { x: 50, y: 5 })).rejects.toMatchObject({ code: "human" });
+    expect(f.inputs()).toEqual([]);
+  });
+  it("la page change entre le jugement et le clic : rien n'est cliqué", async () => {
+    const f = await open([button("Suivant")]);
+    await f.driver.run("snapshot");
+    f.page.looked = () => { f.page.hearing = false; f.driver.onEvent("Page.frameNavigated", { frame: { id: "TOP", url: "https://ads.google.com/aw/adgroups" } }); };
+    await expect(f.driver.run("click", { index: 0 })).rejects.toMatchObject({ code: "changed" });
+    expect(f.inputs()).toEqual([]);
   });
   it("élément changé ou recouvert depuis le relevé : rien n'est cliqué", async () => {
     const list = [button("Suivant")]; const f = await open(list);

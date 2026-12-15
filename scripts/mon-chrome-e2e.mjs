@@ -77,6 +77,8 @@ const server = https.createServer({ key: fs.readFileSync(`${certDir}/k.pem`), ce
   r.setHeader("Content-Type", "text/html; charset=utf-8");
   if (host === "impulsemotion.ai" && q.url.startsWith("/carte")) { r.end(cardPage(q.url.includes("sombre"), q.url.includes("sans"))); return; }
   if (host === "ads.google.com" && q.url.startsWith("/aw")) r.setHeader("Content-Security-Policy", "style-src 'self' 'unsafe-inline'; require-trusted-types-for 'none'");
+  // A page still being written: its first lines, then the rest 1.5 s later.
+  if (host === "ads.google.com" && q.url === "/aw/lente") { r.write(ADS.slice(0, ADS.indexOf("<label>Budget")).padEnd(4096, " ")); setTimeout(() => r.end(ADS.slice(ADS.indexOf("<label>Budget"))), 1500); return; }
   r.end(host === "impulsemotion.ai" ? MO : host === "ads.google.com" ? ADS : host === "ads.tiktok.com" ? FRAME("TikTok") : host === "tagmanager.google.com" ? FRAME("GTM") : `<!doctype html><title>${host}</title><h1>Page privée ${host}</h1><input>`);
 });
 server.on("upgrade", (q, s, h) => {
@@ -183,6 +185,26 @@ try {
   await ads.keyboard.press("a"); await sleep(400);
   check("une touche de la personne arrête Mo", (await mo.evaluate(() => state.human)) === true);
   await mo.evaluate(() => port.postMessage({ t: "hand", human: false })); await sleep(300);
+
+  // The person's hand from the first instant of a page: no beat is waited for (S4.8).
+  const human = () => mo.evaluate(() => state.human); const giveBack = async () => { await mo.evaluate(() => port.postMessage({ t: "hand", human: false })); await sleep(300); };
+  const CAMPAIGNS = "https://ads.google.com/aw/campaigns";
+  const stopped = async (name) => { await refused(`${name} : action suivante refusée`, act("click", { x: 60, y: 60 }), /a la main/); await sleep(150); check(`${name} : Mo est arrêté`, (await human()) === true); await giveBack(); };
+  for (const ms of [0, 100, 400, 800]) { await ads.goto(`${CAMPAIGNS}?n=${ms}`, { waitUntil: "domcontentloaded" }); await sleep(ms); await ads.mouse.click(30, 60); await stopped(`clic ${ms} ms après une navigation`); }
+  await ads.goto(`${CAMPAIGNS}?n=touche`, { waitUntil: "domcontentloaded" }); await ads.keyboard.press("a"); await stopped("touche dès le chargement");
+  await act("open", { url: `${CAMPAIGNS}?n=mo` }); await ads.mouse.click(30, 60); await stopped("clic juste après un open de Mo");
+  const gone = new Promise((r) => ads.once("framenavigated", r)); const opening = act("open", { url: "https://ads.google.com/aw/lente" }).then(() => "accepté", (e) => e.message);
+  await gone; await ads.mouse.click(30, 60); const during = await opening; check("clic pendant que la page de Mo s'écrit : open s'arrête", /a la main/.test(during), during); await stopped("clic pendant un open");
+  await ads.waitForSelector("#budget"); check("page écrite en deux fois : entière, pastille posée après", await ads.evaluate(() => document.documentElement.tagName === "HTML" && !!document.body.querySelector("#obj") && document.querySelectorAll("mo-partage").length === 1));
+  for (const [what, src] of [["de la liste", "https://ads.tiktok.com/cadre?neuf"], ["hors liste", "https://exemple.fr/cadre"]]) {
+    await ads.goto(`${CAMPAIGNS}?n=cadre`, { waitUntil: "load" }); await act("snapshot");
+    const box = await ads.evaluate((src) => new Promise((done) => { const f = document.createElement("iframe"); f.src = src; f.style.cssText = "position:fixed;left:500px;top:20px;width:300px;height:120px;z-index:9"; f.onload = () => { const b = f.getBoundingClientRect(); done({ x: b.x + 200, y: b.y + 90 }); }; document.body.append(f); }), src);
+    await ads.mouse.click(box.x, box.y); await stopped(`clic dans un cadre ${what}, ajouté à l'instant`);
+  }
+  await ads.goto("https://exemple.fr/privee", { waitUntil: "domcontentloaded" }); await ads.mouse.click(30, 60); await ads.keyboard.press("a"); await sleep(400);
+  check("page hors liste : un clic ou une touche n'est pas rapporté", (await human()) === false);
+  await ads.goto(CAMPAIGNS); snap = await act("snapshot"); await act("click", { index: idx(/« Suivant »/) });
+  check("pages neuves : Mo ne s'arrête pas lui-même", (await log()) === "suivant" && (await human()) === false, await log());
 
   // Zoomed page: the click must still fall on the right button.
   await worker.evaluate(async () => { const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); await chrome.tabs.setZoom(t.id, 1.25); }); await sleep(600);

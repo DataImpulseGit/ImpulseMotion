@@ -12,6 +12,8 @@
  * Before ANY input: the page is on the list, the person does not hold the hand,
  * and the element really under the point — through shadow roots and frames — has
  * just been described and judged (rules.mjs). What cannot be read is refused.
+ * And the page now displayed has answered that it listens to the person: until it
+ * has, Mo waits, so a click during a loading is never missed (hear(), ready()).
  */
 import { ELEMENTS_MAX, KEYS, Ledger, SECRET_SOURCE, SITE_REFUSAL, frameAllowed, judgeClick, judgeKey, judgeType, openAddress, plainUrl, sameElement, siteVerdict } from "./rules.mjs";
 import { installPage } from "./page.mjs";
@@ -19,26 +21,29 @@ import { installPage } from "./page.mjs";
 export class GuardError extends Error { constructor(code, message, label = "") { super(message); this.code = code; this.label = label; } }
 const WORLD = "mo-partage"; const BINDING = "moPartageSignal";
 const SOURCE = `(${installPage.toString()})(${JSON.stringify({ secret: SECRET_SOURCE, keys: KEYS, binding: BINDING })})`;
-const FRAMES_MAX = 14; const BEAT_MS = 2000; const HIDDEN_SHOT_MS = 1500;
+const FRAMES_MAX = 14; const BEAT_MS = 2000; const HEAR_MS = 8000; const HIDDEN_SHOT_MS = 1500;
 const SHOT_MAX_WIDTH = 1280;
 const KEYCODES = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, PageUp: 33, PageDown: 34, Home: 36, End: 35 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const within = (p, ms, message) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new GuardError("timeout", message)), ms); })]).finally(() => clearTimeout(t)); };
 const num = (v, min, max) => (typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : null);
+const MOVED = "La page vient de changer : rien n'a été fait. Reprends un relevé.";
 const SLOW = "L'onglet ne répond pas (il est peut-être caché). Demande à la personne de l'afficher, par exemple avec « Côte à côte » dans la carte.";
 const TAKEN = "La personne a la main dans son onglet : dis-le-lui en une phrase et arrête-toi. Tu reprendras quand elle dira « Mo, continue » ou cliquera « Rendre la main à Mo ».";
 
 export class TabDriver {
   /**
-   * @param {{ send: (method: string, params?: object, sessionId?: string) => Promise<any>, notify: (event: string, data?: any) => void, shrink?: (base64: string, maxWidth: number) => Promise<{ data: string, width: number }>, timings?: { settle?: number, quiet?: number, first?: number } }} deps
+   * @param {{ send: (method: string, params?: object, sessionId?: string) => Promise<any>, notify: (event: string, data?: any) => void, shrink?: (base64: string, maxWidth: number) => Promise<{ data: string, width: number }>, timings?: { settle?: number, quiet?: number, first?: number, hear?: number } }} deps
    */
   constructor({ send, notify, shrink, timings = {} }) {
     this.raw = send; this.notify = notify; this.shrink = shrink ?? (async (data) => ({ data, width: 0 }));
-    this.settleMs = timings.settle ?? 1200; this.quietMs = timings.quiet ?? 250; this.firstMs = timings.first ?? 120;
+    this.settleMs = timings.settle ?? 1200; this.quietMs = timings.quiet ?? 250; this.firstMs = timings.first ?? 120; this.hearMs = timings.hear ?? HEAR_MS;
     this.url = ""; this.title = ""; this.human = false; this.closed = false; this.dialog = false; this.hidden = false; this.loading = false; this.unseen = { tab: false, cast: false };
     this.working = ""; this.yours = null; this.elements = []; this.shot = null; this.view = { w: 1280, h: 800 };
     this.sessions = new Map([["", { parent: null, frameId: null }]]); this.contexts = new Map(); this.contextFrames = new Map();
-    this.ledger = new Ledger(); this.chain = Promise.resolve(); this.beatTimer = null; this.hiddenTimer = null; this.casting = false;
+    this.ledger = new Ledger(); this.chain = Promise.resolve(); this.beatTimer = null;
+    /** Counts the pages of the tab; `heard` is the last one that said it listens to the person. */
+    this.epoch = 1; this.heard = 0; this.hiddenTimer = null; this.casting = false;
   }
   send(method, params = {}, session = "") { return within(Promise.resolve(this.raw(method, params, session || undefined)), 12_000, SLOW); }
 
@@ -58,7 +63,7 @@ export class TabDriver {
     for (const domain of ["Page", "Runtime", "DOM"]) await this.send(`${domain}.enable`, {}, session);
     await this.send("Runtime.addBinding", { name: BINDING, executionContextName: WORLD }, session);
     await this.send("Page.addScriptToEvaluateOnNewDocument", { source: SOURCE, worldName: WORLD }, session);
-    await this.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, session).catch(() => undefined);
+    await this.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }] }, session).catch(() => undefined);
   }
   /** The tab is already out of reach (closed, or cut from Chrome's banner): the page script notices by itself. */
   gone() { this.closed = true; clearInterval(this.beatTimer); clearTimeout(this.hiddenTimer); this.ledger.clear(); }
@@ -82,24 +87,47 @@ export class TabDriver {
 
   /** The frame, the pill, the title; and the sign of life that keeps them on the page. */
   async beat() {
-    if (this.closed || this.beating) return;
+    if (this.closed) return;
+    if (this.beating) { this.again = true; return; } // the page moved meanwhile: once more, at once
     this.beating = true;
     try {
       const frames = await this.frames();
       // Also in the frames Mo may not read: the person's click there stops Mo too (only « a click happened » comes back).
-      for (const f of frames) if (f.parent && this.allowed) await this.call(f, "paint", { listen: true, top: false }).catch(() => undefined);
+      await this.listen(frames);
       await this.paintTop(frames[0]);
       const b = await this.call(frames[0], "beat").catch(() => null);
       if (b) { this.view = { w: b.w, h: b.h, dpr: b.dpr }; const title = this.allowed ? b.title : ""; if (title !== this.title) { this.title = title; this.changed(); } }
     } catch { /* the page is changing: next beat */ } finally { this.beating = false; }
+    if (this.again) { this.again = false; await this.beat(); }
   }
+  /** Tells every frame whether the person is listened to there. → the top page said yes. */
+  async listen(frames) {
+    const epoch = this.epoch; const on = this.allowed;
+    // Off the list, every script already in the tab is silenced, in the frames as well.
+    if (!on) { await Promise.all(Array.from(this.contexts, ([key, contextId]) => this.raw("Runtime.evaluate", { expression: "__mo.listen(false)", contextId, returnByValue: true }, key.split("|")[0] || undefined).catch(() => undefined))); return false; }
+    // A frame that does not answer delays nobody: it is asked again at the next beat, and before anything lands in it.
+    const said = await Promise.all(frames.map((f) => (f.parent ? within(this.call(f, "listen", true), 1500, SLOW) : this.call(f, "listen", true)).catch(() => null)));
+    if (epoch !== this.epoch || !this.allowed || said[0] !== true) return false;
+    this.heard = epoch;
+    return true;
+  }
+  /** Waits until the page now displayed listens to the person. What they did while it loaded has then arrived too. */
+  async hear() {
+    for (const end = Date.now() + this.hearMs; ; await sleep(80)) {
+      if (this.closed || this.human || this.dialog || !this.allowed) return; // ready() says why
+      if (await this.frames().then((f) => this.listen(f), () => false)) return;
+      if (Date.now() > end) throw new GuardError("changed", "La page est encore en train de charger : rien n'a été fait. Attends, puis reprends un relevé.");
+    }
+  }
+  /** The frame that is about to receive a click or a text: it must listen as well. */
+  async sure(frame) { if ((await this.call(frame, "listen", true).catch(() => false)) !== true) throw new GuardError("changed", MOVED); }
   async paintTop(top) {
     if (this.closed) return;
     // Away from the list, nothing listens in the page: only the pill says that Mo does not see it.
     const s = this.state();
-    if (!s.allowed) { await this.call(top, "paint", { top: true, mute: true, text: "Mo ne voit pas cette page.", human: this.human }).catch(() => undefined); return; }
+    if (!s.allowed) { await this.call(top, "paint", { text: "Mo ne voit pas cette page.", human: this.human }).catch(() => undefined); return; }
     const text = s.human ? "Tu as la main. Mo attend." : this.yours ? "C'est prêt. Vérifie, puis clique toi-même." : s.working ? s.working : "Mo voit cet onglet.";
-    await this.call(top, "paint", { top: true, text, human: s.human, working: !!s.working, yours: !!this.yours, ...(this.yours?.mark ? { mark: this.yours.mark } : {}) }).catch(() => undefined);
+    await this.call(top, "paint", { text, human: s.human, working: !!s.working, yours: !!this.yours, ...(this.yours?.mark ? { mark: this.yours.mark } : {}) }).catch(() => undefined);
     if (this.yours) this.yours.mark = null;
   }
   async setHuman(human) {
@@ -151,7 +179,7 @@ export class TabDriver {
         else void this.raw("Page.screencastFrameAck", { sessionId: p.sessionId }, undefined).catch(() => undefined);
         return;
       case "Page.screencastVisibilityChanged": this.unseen = { ...this.unseen, cast: !p.visible }; this.setHidden(); return;
-      case "Page.frameNavigated": if (!session && !p.frame.parentId) this.moved(this.address(p.frame)); return;
+      case "Page.frameNavigated": if (!session && !p.frame.parentId) this.moved(this.address(p.frame), true); return;
       case "Page.navigatedWithinDocument": if (!session && p.frameId === this.topFrame) this.moved(p.url); return;
       case "Page.frameStartedLoading": if (!session && p.frameId === this.topFrame) this.loading = true; return;
       case "Page.frameStoppedLoading": if (!session && p.frameId === this.topFrame) this.loading = false; return;
@@ -161,9 +189,12 @@ export class TabDriver {
       case "Runtime.executionContextDestroyed": this.forget(session, (id) => id === p.executionContextId); return;
       case "Runtime.executionContextsCleared": this.forget(session, () => true); return;
       case "Target.attachedToTarget":
-        if (p.targetInfo?.type !== "iframe") return;
-        this.sessions.set(p.sessionId, { parent: session, frameId: p.targetInfo.targetId });
-        void this.setup(p.sessionId).catch(() => undefined);
+        // Held by Chrome until the script is in place, then let go whatever happened.
+        void (async () => {
+          if (p.targetInfo?.type === "iframe") { this.sessions.set(p.sessionId, { parent: session, frameId: p.targetInfo.targetId }); await this.setup(p.sessionId).catch(() => undefined); }
+          await this.raw("Runtime.runIfWaitingForDebugger", {}, p.sessionId);
+          await this.beat();
+        })().catch(() => undefined);
         return;
       case "Target.detachedFromTarget": this.sessions.delete(p.sessionId); this.forget(p.sessionId, () => true); return;
       case "Runtime.bindingCalled": if (p.name === BINDING) this.signal(p, session); return;
@@ -171,16 +202,20 @@ export class TabDriver {
     }
   }
   forget(session, test) { for (const [key, id] of this.contexts) if (key.startsWith(`${session}|`) && test(id)) this.contexts.delete(key); }
-  moved(url) {
+  /** `fresh`: another document, whose script has everything to learn. */
+  moved(url, fresh = false) {
     const before = this.allowed;
+    if (fresh) this.epoch++;
     this.url = url; this.elements = []; this.shot = null;
     if (!this.allowed) { this.title = ""; void this.blank(); } else if (!before || !this.casting) void this.cast();
     this.changed();
-    if (before !== this.allowed) void this.beat();
+    if (fresh || before !== this.allowed) void this.beat();
   }
   /** A click, a key or a button of the pill, reported by the page script (never what was typed). */
   signal(p, session) {
     let m; try { m = JSON.parse(p.payload); } catch { return; }
+    // A document has just begun: told at once, without waiting for a beat.
+    if (m.k === "h") { void this.raw("Runtime.evaluate", { expression: `__mo.listen(${this.allowed})`, contextId: p.executionContextId, returnByValue: true }, session || undefined).catch(() => undefined); return; }
     if (m.k === "b") {
       // Mo never reaches the pill (judgeClick refuses it): a press is the person's.
       if (m.b === "stop") this.notify("stop", { why: "person" });
@@ -188,6 +223,7 @@ export class TabDriver {
       else if (m.b === "resume") void this.setHuman(false);
       return;
     }
+    if (!this.allowed) return;
     const frame = Array.from(this.contexts).find(([key, id]) => key.startsWith(`${session}|`) && id === p.executionContextId)?.[0] ?? `${session}|?`;
     if (this.ledger.seen({ ...m, frame }) === "person") void this.setHuman(true);
   }
@@ -271,6 +307,7 @@ export class TabDriver {
     const site = siteVerdict(this.url);
     if (!site.ok) throw new GuardError("site", SITE_REFUSAL[site.why]);
     if (this.dialog) throw new GuardError("dialog", "Une fenêtre de confirmation de Chrome est ouverte dans l'onglet : c'est à la personne d'y répondre.");
+    if (this.heard !== this.epoch) throw new GuardError("changed", MOVED);
   }
   hold(verdict) { if (!verdict.ok) throw new GuardError(verdict.code, verdict.message, verdict.label); }
   async markYours(label, at) {
@@ -287,6 +324,7 @@ export class TabDriver {
     return next;
   }
   async perform(action, args) {
+    await this.hear();
     this.ready();
     this.opened = false;
     if (action === "probe") return this.probe(args);
@@ -299,7 +337,7 @@ export class TabDriver {
         case "type": return await this.type(args);
         case "press": return await this.press(args);
         case "scroll": return await this.scroll(args);
-        case "wait": await sleep(num(args.ms, 200, 8000) ?? 2000); this.ready(); return await this.snapshot();
+        case "wait": await sleep(num(args.ms, 200, 8000) ?? 2000); return await this.snapshot();
         case "screenshot": return await this.screenshot();
         default: throw new GuardError("action", "action inconnue");
       }
@@ -308,6 +346,7 @@ export class TabDriver {
   say(text, done) { this.working = text; this.changed(); if (done) this.notify("did", { text: done }); }
 
   async snapshot() {
+    await this.hear();
     this.ready();
     const frames = await this.frames();
     this.elements = []; let top = null; const texts = []; this.sensitive = false;
@@ -370,6 +409,7 @@ export class TabDriver {
     const verdict = judge(hit.el);
     if (!verdict.ok) { if (verdict.code === "reserved" && !hit.el?.own) await this.markYours(verdict.label, t.ref !== undefined ? t : null); this.hold(verdict); }
     if (t.ref !== undefined && (hit.frame.session !== t.frame.session || hit.frame.id !== t.frame.id)) throw new GuardError("changed", "La page a bougé : rien n'a été cliqué. Reprends un relevé.");
+    await this.sure(hit.frame);
     this.ready();
     const p = { x: t.x, y: t.y, button: "left", clickCount: 1 };
     this.notify("cursor", { x: t.x / this.view.w, y: t.y / this.view.h, label: hit.el?.name ?? "" });
@@ -411,8 +451,9 @@ export class TabDriver {
     const focus = await this.focusAt();
     this.hold(judgeType(focus.el, text, { enter }));
     name ||= focus.el.name;
-    this.say(`Mo remplit « ${name.slice(0, 40)} »`, `Mo a rempli « ${name.slice(0, 60)} »`);
+    await this.sure(focus.frame);
     this.ready();
+    this.say(`Mo remplit « ${name.slice(0, 40)} »`, `Mo a rempli « ${name.slice(0, 60)} »`);
     if (focus.el.kind === "select") {
       const pick = await this.call(focus.frame, "choose", text);
       if (!pick?.ok) throw new GuardError("field", `Option introuvable dans « ${name} ».${pick?.options?.length ? ` Options : ${pick.options.join(", ")}.` : ""}`);
@@ -432,6 +473,7 @@ export class TabDriver {
   async key(key) {
     const focus = await this.focusAt();
     this.hold(judgeKey(key, focus.el));
+    await this.sure(focus.frame);
     this.ready();
     this.ledger.expect({ k: "k", key, frame: `${focus.frame.session}|${focus.frame.id}` });
     const p = { key, code: key, windowsVirtualKeyCode: KEYCODES[key], nativeVirtualKeyCode: KEYCODES[key] };

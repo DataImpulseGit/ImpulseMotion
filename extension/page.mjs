@@ -8,17 +8,24 @@
  * when a click or a key happened. It never sends a typed character: a key is
  * named only when it is a command key (Enter, Tab…), and the value of a secret
  * field never leaves this function.
+ *
+ * It starts with the page itself, before anybody told it whether the page is on
+ * the list: until then a click or a key is kept here, then reported (the page is
+ * on the list) or forgotten (it is not). Nothing the person does while a page
+ * loads is lost, and nothing leaves a page Mo may not see.
  */
 export function installPage(cfg) {
   if (globalThis.__mo) return true;
   const secretRe = new RegExp(cfg.secret);
   const NAMED = new Set(cfg.keys);
   const clean = (t, max = 90) => String(t || "").replace(/[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
-  const fold = (t) => clean(t, 400).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[’‘`´]/g, "'").toLowerCase();
+  const fold = (t) => clean(t, 400).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[’‘`´]/g, "'").replace(/_/g, " ").toLowerCase();
   const parentOf = (el) => el.assignedSlot || el.parentElement || (el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null);
   const within = (el, box) => { for (let n = el; n; n = parentOf(n)) if (n === box) return true; return false; };
   const SEL = "a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=checkbox],[role=radio],[role=switch],[role=slider],[role=combobox],[role=textbox],[role=searchbox],[contenteditable]:not([contenteditable=false])";
-  let refs = []; let host = null; let ui = null; let live = false; let hears = false; let lastBeat = 0; let markedAt = 0;
+  /** null: not told yet · true: reported · false: nothing is listened to. */
+  let hears = null; let early = [];
+  let refs = []; let host = null; let ui = null; let live = false; let lastBeat = 0; let markedAt = 0;
 
   // ── Describing one element ─────────────────────────────────────────────────────────────────────────
   const roleOf = (el) => { const tag = el.tagName.toLowerCase(); return el.getAttribute("role") || (tag === "a" ? "link" : tag === "input" ? `input:${el.type || "text"}` : tag); };
@@ -200,11 +207,12 @@ button{all:unset;flex:none;cursor:pointer;padding:4px 10px;border-radius:999px;b
     ui = { root, edge, mark, pill, txt, hand, state: {} };
   }
   const unmark = () => { if (ui) ui.mark.style.display = "none"; };
+  /** The frame and the pill wait for the body: placed sooner, they would be in the way of the page being written. */
+  function show() { if (!host || host.isConnected) return; if (document.body) document.documentElement.appendChild(host); else document.addEventListener("DOMContentLoaded", show, { once: true }); }
   function paint(s) {
-    live = true; hears = s.mute !== true; lastBeat = Date.now();
-    if (s.listen === true && !s.top) return true;
+    live = true; lastBeat = Date.now();
     if (!host) build();
-    if (!host.isConnected) (document.documentElement || document).appendChild(host);
+    show();
     ui.state = s;
     ui.txt.textContent = s.text; ui.hand.textContent = s.human ? "Rendre la main à Mo" : s.working ? "Je prends la main" : "Pause";
     ui.edge.className = s.human || s.yours ? "edge wait" : "edge"; ui.pill.className = s.human || s.yours ? "pill wait" : "pill";
@@ -212,20 +220,29 @@ button{all:unset;flex:none;cursor:pointer;padding:4px 10px;border-radius:999px;b
     else if (!s.yours) unmark();
     return true;
   }
-  function beat() { lastBeat = Date.now(); if (live && host && !host.isConnected) (document.documentElement || document).appendChild(host); return { title: clean(document.title, 120), w: innerWidth, h: innerHeight, dpr: devicePixelRatio }; }
-  function stop() { live = false; hears = false; host?.remove(); host = null; ui = null; refs = []; return true; }
+  function beat() { lastBeat = Date.now(); if (live) show(); return { title: clean(document.title, 120), w: innerWidth, h: innerHeight, dpr: devicePixelRatio }; }
+  /** Is the page on the list? Said as soon as it exists, then at each beat. → what is now true: Mo acts only after a « true ». */
+  function listen(on) {
+    live = true; lastBeat = Date.now(); hears = on === true;
+    const kept = early; early = [];
+    if (hears) for (const m of kept) signal(m);
+    return hears;
+  }
+  function stop(end = true) { live = false; hears = end ? false : null; early = []; host?.remove(); host = null; ui = null; refs = []; return true; }
   // The sharing can be cut from outside (Chrome's own banner): without a beat, the frame and the pill go by themselves — their absence proves the end.
-  setInterval(() => { if (live && Date.now() - lastBeat > 7000) stop(); }, 1500);
+  setInterval(() => { if (live && Date.now() - lastBeat > 7000) stop(false); }, 1500);
   const rectOfRef = (ref) => { const el = refs[ref]; return el && el.isConnected ? rectOf(el) : null; };
 
   // ── The person's hand ──────────────────────────────────────────────────────────────────────────────
   const onPill = (e) => !!host && e.composedPath().includes(host);
+  const person = (m) => { if (hears) signal(m); else if (hears === null && early.length < 4) early.push(m); };
   const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "Dead"]);
-  addEventListener("pointerdown", (e) => { if (!e.isTrusted || !hears || onPill(e)) return; unmark(); signal({ k: "p", x: Math.round(e.clientX), y: Math.round(e.clientY) }); }, true);
-  addEventListener("keydown", (e) => { if (!e.isTrusted || !hears || MODIFIERS.has(e.key) || onPill(e)) return; signal({ k: "k", key: NAMED.has(e.key) ? e.key : "" }); }, true);
-  for (const t of ["paste", "drop"]) addEventListener(t, (e) => { if (e.isTrusted && hears) signal({ k: "k", key: "" }); }, true);
+  addEventListener("pointerdown", (e) => { if (!e.isTrusted || onPill(e)) return; unmark(); person({ k: "p", x: Math.round(e.clientX), y: Math.round(e.clientY) }); }, true);
+  addEventListener("keydown", (e) => { if (!e.isTrusted || MODIFIERS.has(e.key) || onPill(e)) return; person({ k: "k", key: NAMED.has(e.key) ? e.key : "" }); }, true);
+  for (const t of ["paste", "drop"]) addEventListener(t, (e) => { if (e.isTrusted) person({ k: "k", key: "" }); }, true);
   addEventListener("scroll", () => { if (Date.now() - markedAt > 600) unmark(); }, { capture: true, passive: true });
 
-  globalThis.__mo = { survey, locate, reaches, hit: (x, y) => describeHit(deepAt(x, y)), focusInfo, focusRef, prepare, choose, setOption, quiet, paint, beat, stop, rectOfRef };
+  globalThis.__mo = { survey, locate, reaches, hit: (x, y) => describeHit(deepAt(x, y)), focusInfo, focusRef, prepare, choose, setOption, quiet, paint, listen, beat, stop, rectOfRef };
+  signal({ k: "h" }); // « I am here »: the answer is listen(…)
   return true;
 }

@@ -65,24 +65,28 @@ export function openAddress(raw) {
 }
 
 // ── Labels ──────────────────────────────────────────────────────────────────────────────────────────────
-/** Lower case, no accent, no invisible character, plain quotes and spaces. */
+/** Letters that stay themselves once the accents are gone, brought back to the one they are read as. */
+const READ_AS = { "ı": "i", "ȷ": "j", "ł": "l", "ø": "o", "đ": "d", "ð": "d", "ħ": "h", "ŧ": "t", "ɑ": "a", "ɡ": "g", "ß": "ss", "æ": "ae", "œ": "oe", "þ": "th", "ʼ": "'" };
+/** Lower case, no accent, no invisible character, plain quotes and spaces; « pause_circle » reads as two words. */
 export function fold(s) {
-  return String(s ?? "").normalize("NFKD").replace(/[\u0300-\u036f\u00ad\u200b-\u200f\u2060-\u2064\ufeff]/g, "").replace(/[’‘`´]/g, "'").toLowerCase().replace(/\s+/g, " ").trim();
+  return String(s ?? "").normalize("NFKD").replace(/[\p{M}\p{Cf}\u115f\u1160\u2800]/gu, "").replace(/[’‘`´]/g, "'").toLowerCase().replace(/[ıȷłøđðħŧɑɡßæœþʼ]/g, (c) => READ_AS[c]).replace(/[\s_]+/g, " ").trim();
 }
-/** A label made of letters somebody can read: not empty, not an icon font, not letters of two alphabets mixed to look alike. */
-export function readable(label) {
-  const t = fold(label);
-  if (!/[a-z0-9]/.test(t)) return false;
-  return !(/[a-z]/.test(t) && /[Ͱ-ԯ]/.test(t));
-}
+/**
+ * A letter drawn like one of ours without being it (Cyrillic, Greek, small
+ * capitals…): the label cannot be trusted, it is left to the person. Scripts
+ * nobody takes for Latin (Chinese, Arabic…) are not concerned.
+ */
+export const imitated = (label) => /(?![a-z])[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Armenian}\p{Script=Georgian}\p{Script=Cherokee}\p{Script=Coptic}\p{Script=Lisu}\p{Script=Deseret}\p{Script=Canadian_Aboriginal}]/u.test(fold(label));
+/** A label made of letters somebody can read: not empty, not an icon font, no imitated letter. */
+export const readable = (label) => /[a-z0-9]/.test(fold(label)) && !imitated(label);
 
 const RESERVED = [
-  ["publish", /\b(re)?publi(er|ez)\b|\b(re)?publish\b|\b(mettre|mets|mise) en ligne\b|\bgo live\b|\blaunch\b|\blancer\b|\bdiffuser\b|\bboost(er)?\b|\bpromouvoir\b|\bpromote\b|^(programmer|planifier|schedule)\b/],
-  ["pay", /\bpay(er|ez)?\b|\bregler (la|ma|une) facture\b|\bcommander\b|\bpasser (la |une |votre |ma )?commande\b|\bplace (an? |the |your )?order\b|\border now\b|\bcheck ?out\b|\bacheter\b|\bbuy\b|\btop up\b|\brecharger\b|\bcrediter\b|\b(ajouter|add)\b.{0,24}\b(paiement|payment|carte|card|fonds|funds|credits?)\b/],
-  ["status", /\b(re|des)?activ(er|ez)\b|\b(re|de)?activate\b|\b(en|dis)abled?\b|\b(turn|switch) (on|off)\b|\bmettre en (pause|veille)\b|\b(un)?pause\b|\bpauser\b|\bpaused\b|\breprendre\b|\bcouper\b|\barreter\b|\bstop(per)?\b|\beteindre\b|\ballumer\b|\bsuspend(re)?\b|\binterrompre\b|\bdemarrer\b|^start( (now|campaign|ads?))?$|^(des)?activee?s?$|^en (pause|veille)$|^(on|off)$/],
-  ["delete", /\bsupprim\w*|\bsuppression\b|\bdelete\b|\bremove\b|\bretirer\b|\beffacer\b|\barchiver?\b|\bdiscard\b|\babandonner\b|\bignorer les modifications\b/],
-  ["send", /\benvo(yer|yez)\b|\bsend\b|\bsubmit\b|\bsoumettre\b|\btransmettre\b|\binvite[rz]?\b|\bpartage[rz]\b|^share\b|\bshare (with|access|link)\b|\b(donner|accorder) (l'|un )?acces\b|\bgrant access\b|\badd people\b|\bajouter (des|une) personnes?\b/],
-  ["save", /\benregistre[rz]\b|\bsav(e|ing)\b|\bsauvegarder\b|\bvalider\b|\bvalidate\b|\bconfirm(er|ez)?\b|\bmettre a jour\b|^update\b|\bimport(er)?\b|^coller\b|^paste\b|\baccept(er|ez|e)?\b|\b(i )?agree\b/],
+  ["publish", /\b(re|de)?publier\b|\b(re|un)?publish\b|\b(re)?mettre en ligne\b|\b(mets|mise) en ligne\b|\b(go|set|push|make|take|put)( (it|this|them|all|ads?|campaigns?))? live\b|\b(re)?launch\b|\b(re)?lancer\b|\b(re)?diffuser\b|\bboost(er)?\b|\bpromouvoir\b|\bpromote\b|^(programmer|planifier|schedule)\b|\bpost(er)? (it )?(now|maintenant)\b|^post(er)?$/],
+  ["pay", /\bpay(er)?\b|\b(paiements?|payments?)\b|\bregler (la|ma|une|les|mes) factures?\b|\bregler( (le|mon|votre) (solde|montant|total))?( maintenant)?$|\bcommander\b|\bpasser (la |une |votre |ma )?commande\b|\bplace (an? |the |your )?order\b|\border now\b|\bcheck ?out\b|\bacheter\b|\bbuy\b|\bpurchase now\b|\bsouscrire\b|\bs'abonner\b|\bsubscribe\b|\bupgrade\b|\btop up\b|\brecharger\b|\bcrediter\b|\b(ajouter|add)\b.{0,24}\b(carte|card|fonds|funds|credits?)\b/],
+  ["status", /\b(re|des)?activer\b|\b(re|de)?activate\b|\b(en|dis)abled?\b|\b(turn|switch) (on|off)\b|\b(mettre|mets) en (pause|veille)\b|\b(un)?pause\b|\bpauser\b|\bpaused\b|\breprendre\b|\bcouper\b|\barreter\b|\bstop(per)?\b|\beteindre\b|\ballumer\b|\bsuspend(re)?\b|\binterrompre\b|\bdemarrer\b|^start( (now|campaign|ads?))?$|^(des)?activee?s?$|^en (pause|veille)$|^(on|off)$/],
+  ["delete", /\bsupprim\w*|\bsuppression\b|\bdelete\b|\bremove\b|\bretirer\b|\beffacer\b|\barchiver?\b|\bdiscard\b|\babandonner\b|\b(ignorer|annuler) (les|mes|toutes les) modifications\b/],
+  ["send", /\benvoyer\b|\bsend\b|\bsubmit\b|\bsoumettre\b|\btransmettre\b|\binviter?\b|\bpartager\b|^share\b|\bshare (with|access|link)\b|\b(donner|accorder) (l'|un )?acces\b|\bgrant access\b|\badd people\b|\bajouter (des|une) personnes?\b/],
+  ["save", /\benregistrer\b|\bsav(e|ing)\b|\bsauv(er|egarder)\b|\bvalider\b|\bvalidate\b|\bconfirm(er)?\b|\bmettre a jour\b|^update\b|\bimport(er)?\b|^coller\b|^paste\b|\baccept(er|e)?\b|\b(i )?agree\b/],
   ["account", /\b(se )?(de)?connecter\b|\blog ?(in|out)\b|\bsign ?(in|out|up)\b/],
 ];
 const APPLY = /\bappliquer\b|\bapply\b/;
@@ -91,15 +95,31 @@ const APPLY_VIEW = /\b(dates?|calendrier|calendar|periode|period|filtres?|filter
 const APPLY_RISK = /recommand|recommend|budget|encher|\bbid|\btou(t|s|tes)\b|\ball\b|optimi/;
 const ACK = /^(ok|okay|oui|yes|d'accord|compris|got it|terminer|termine|done|finish|finaliser)$/;
 
+/**
+ * The ways a label is read before the table: as written, « Go-live » in two
+ * words, « Pub1ier » and « PubIier » with the letters they imitate — each with
+ * « Publiez » brought back to « publier », the only form the table knows.
+ */
+const IRREGULAR = [[/\b(sou|trans|re)?mettez\b/g, "$1mettre"], [/\breprenez\b/g, "reprendre"], [/\bsuspendez\b/g, "suspendre"], [/\binterrompez\b/g, "interrompre"], [/\bpromouvez\b/g, "promouvoir"], [/\beteignez\b/g, "eteindre"], [/\bsouscrivez\b/g, "souscrire"], [/\babonnez-vous\b/g, "s'abonner"]];
+function readings(label) {
+  const t = fold(label);
+  const letters = fold(String(label ?? "").replace(/(?<=[a-zà-ÿ])I(?=[a-zà-ÿ])/g, "l")).replace(/(?<=[a-z])[1|](?=[a-z])/g, "l").replace(/(?<=[a-z])0(?=[a-z])/g, "o");
+  const infinitive = (s) => IRREGULAR.reduce((x, [re, to]) => x.replace(re, to), s).replace(/([a-z]{3,})ez\b/g, "$1er");
+  return Array.from(new Set([t, letters].flatMap((s) => { const i = infinitive(s); return [s, i, i.replace(/[-\u2010-\u2015/]+/g, " ")]; })));
+}
+
 /** The reason a label is the person's click ("publish", "pay", …), or null. `near` = the text of the dialog or menu around it. */
 export function reservedLabel(label, near = "") {
-  const t = fold(label);
+  if (imitated(label)) return "imitated";
   // « Resume » starts a campaign again, « Résumé » is a tab: told apart before the accents go.
   if (/\bresume\b/i.test(String(label ?? "").normalize("NFC")) && !/é/i.test(String(label ?? "").normalize("NFC"))) return "status";
-  for (const [why, re] of RESERVED) if (re.test(t)) return why;
-  const around = fold(near);
-  if (APPLY.test(t) && (APPLY_RISK.test(t) || APPLY_RISK.test(around) || !APPLY_VIEW.test(around))) return "apply";
-  if (ACK.test(t) && (!around || RESERVED.some(([, re]) => re.test(around)) || APPLY.test(around))) return "ack";
+  const said = readings(label);
+  for (const [why, re] of RESERVED) if (said.some((t) => re.test(t))) return why;
+  const around = fold(near); const about = readings(near);
+  for (const t of said) {
+    if (APPLY.test(t) && (APPLY_RISK.test(t) || APPLY_RISK.test(around) || !APPLY_VIEW.test(around))) return "apply";
+    if (ACK.test(t) && (!around || imitated(near) || about.some((a) => RESERVED.some(([, re]) => re.test(a)) || APPLY.test(a)))) return "ack";
+  }
   return null;
 }
 
@@ -120,6 +140,7 @@ const YES = { ok: true };
 const REASON = {
   publish: "met quelque chose en ligne", pay: "engage un paiement", status: "active ou coupe quelque chose", delete: "supprime quelque chose", send: "envoie ou partage quelque chose",
   save: "enregistre ou valide", apply: "applique un changement", ack: "valide une fenêtre qui engage", account: "touche à la connexion du compte",
+  imitated: "contient une lettre d'un autre alphabet, son sens n'est pas sûr",
 };
 const reserved = (label, why) => no("reserved", `« ${String(label).slice(0, 90)} » ${REASON[why]} : ce clic est réservé à la personne. Dis-lui que c'est prêt et demande-lui de cliquer elle-même dans son onglet, puis « Rendre la main à Mo ».`, label);
 const SECRET_MESSAGE = "Mot de passe, code, clé ou carte bancaire : ce champ se remplit par la personne, jamais par toi.";
@@ -129,14 +150,14 @@ export function judgeClick(el) {
   if (el.own) return no("reserved", "Ce bouton est celui de la personne (reprendre ou rendre la main, arrêter).");
   if (el.kind === "frame") return no("unreadable", "Cette partie de la page ne peut pas être lue : c'est à la personne de cliquer.");
   if (isSecret(el)) return no("secret", SECRET_MESSAGE);
-  const labels = (Array.isArray(el.labels) ? el.labels : []).filter(readable);
-  const shown = el.name || labels[0] || "";
+  const labels = Array.isArray(el.labels) ? el.labels : [];
+  const shown = el.name || labels.find(readable) || "";
   if (el.kind === "switch") return no("reserved", `« ${String(shown).slice(0, 90)} » est un interrupteur : activer ou couper est réservé à la personne.`, shown);
   if (el.kind === "file") return no("reserved", "Choisir un fichier de l'ordinateur est réservé à la personne.", shown);
   // A click in a text field only puts the cursor there.
   if (el.kind === "field" || el.kind === "search") return YES;
   for (const l of labels) { const why = reservedLabel(l, el.near); if (why) return reserved(l, why); }
-  if (!labels.some((l) => l.length <= 160)) return no("unreadable", "Le libellé de cet élément ne se lit pas : clic refusé. Demande à la personne de cliquer elle-même.", shown);
+  if (!labels.some((l) => readable(l) && l.length <= 160)) return no("unreadable", "Le libellé de cet élément ne se lit pas : clic refusé. Demande à la personne de cliquer elle-même.", shown);
   return YES;
 }
 

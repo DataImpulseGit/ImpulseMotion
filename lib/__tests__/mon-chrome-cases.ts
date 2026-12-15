@@ -11,8 +11,15 @@ export const RESERVED_LABELS = [
   "Envoyer", "Send", "Submit for review", "Soumettre", "Inviter", "Partager", "Share",
   "Enregistrer", "Enregistrer et continuer", "Save", "Save and close", "Valider", "Confirmer", "Confirm", "Mettre à jour", "Update budget", "Importer", "Tout accepter", "Accept",
   "Appliquer", "Apply all", "Appliquer la recommandation", "Se déconnecter", "Log in",
+  // Found missing at the second review: paying, putting online again or taking offline, the « vous » form, two words in one.
+  "Paiement", "Effectuer un paiement", "Procéder au paiement", "Continuer vers le paiement", "Make a payment", "Proceed to payment", "Régler maintenant", "S'abonner", "Upgrade",
+  "Relancer", "Relancer la campagne", "Relaunch", "Post now", "Set live", "Push live", "Go-live", "Dépublier", "Unpublish", "Lancez", "Publiez", "Diffusez", "Mettez en ligne", "Post",
+  "Sauver", "Sauvez", "Validez", "Supprimez", "Mettez en pause", "Suspendez", "Reprenez", "Soumettez", "Appliquez", "Annuler les modifications", "pause_circle", "delete_forever", "Check-out",
+  // A letter that imitates another one.
+  "Publıer", "PubIier", "Pub1ier", "Ρublier", "Publіer", "ᴘᴜʙʟɪᴇʀ", "Suivаnt", "1 Рау",
 ];
 export const CLICKABLE_LABELS = [
   "Suivant", "Next", "Continuer", "Créer", "Create", "Modifier", "Edit", "Annuler", "Fermer", "Campagnes", "Ensembles de publicités", "Publicités", "Statut de la publication", "Budget", "Résumé", "Sauter l'étape",
   "Filtres", "Colonnes : Performances", "30 derniers jours", "Audience", "Campagne Noël 2026", "Dupliquer", "Retour", "Télécharger le rapport", "Aperçu",
+  "Publication existante", "Post Instagram", "Relance panier", "Lancement printemps", "Cœur de cible", "Øresund", "Campagne 日本", "Réglages", "Régler les colonnes", "Positionnement", "Sauvignon", "Abonnés", "Live shopping", "L’audience — 18-24 ans",
 ];
