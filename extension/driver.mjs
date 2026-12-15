@@ -6,7 +6,9 @@
  *
  *   attach(), stop()                  one tab, from the person's click to the end of the sharing
  *   onEvent(method, params, session)  what Chrome reports
- *   run(action, args)                 one action of Mo: probe | open | snapshot | look | click | type | press | scroll | wait | screenshot
+ *   run(action, args, id)             one action of Mo: probe | open | snapshot | look | click | type | press | scroll | wait | screenshot
+ *   cancel(id)                        that action is no longer wanted: if nothing of it was played yet, nothing will be
+ *   allow(id, ms), revoke()           the person asked for a campaign to be created: one click, in this tab, for a short time
  *   setHuman(bool)                    the person takes, or gives back, the hand
  *
  * Before ANY input: the page is on the list, the person does not hold the hand,
@@ -14,6 +16,7 @@
  * just been described and judged (rules.mjs). What cannot be read is refused.
  * That judgement is the LAST thing asked to the page before the input: everything else (its frames, its counters,
  * the mouse over the element) is done before, since the page can redraw itself during any of these exchanges.
+ * Once an input HAS left (sent()), no error may say that nothing was done: it is « played », whatever came after.
  * And the page now displayed has answered that it listens to the person: until it
  * has, Mo waits, so a click during a loading is never missed (hear(), ready()).
  * For the fast loop (server/pilot-loop.mjs): « look » is the relevé with the lasting number of each element, kept
@@ -23,7 +26,7 @@
  * Reading and acting stop at FRAMES_MAX frames of the list; listening to the
  * person does not: every frame of the tab is told, whatever holds it (plant(), tell()).
  */
-import { ELEMENTS_MAX, KEYS, Ledger, SECRET_SOURCE, SITE_REFUSAL, frameAllowed, judgeClick, judgeKey, judgeType, maskTokens, openAddress, plainUrl, sameElement, siteVerdict } from "./rules.mjs";
+import { CREATE_MS, ELEMENTS_MAX, KEYS, Ledger, SECRET_SOURCE, SITE_REFUSAL, frameAllowed, judgeClick, judgeKey, judgeType, maskTokens, openAddress, plainUrl, sameElement, siteVerdict } from "./rules.mjs";
 import { installPage } from "./page.mjs";
 import { PACE, PAGE_PACE, waitReaction } from "./reaction.mjs";
 
@@ -40,6 +43,9 @@ const within = (p, ms, message) => { let t; return Promise.race([p, new Promise(
 const num = (v, min, max) => (typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : null);
 const MOVED = "La page vient de changer : rien n'a été fait. Reprends un relevé.";
 const SLOW = "L'onglet ne répond pas (il est peut-être caché). Demande à la personne de l'afficher, par exemple avec « Côte à côte » dans la carte.";
+const PLAYED = "Le geste est parti dans l'onglet, mais la page n'a pas fini de répondre : il est peut-être fait. Reprends un relevé avant de recommencer.";
+/** After an input, these say more than « played » and none of them says that nothing was done. */
+const SAYS_MORE = new Set(["human", "closed", "site", "timeout"]);
 const TAKEN = "La personne a la main dans son onglet : dis-le-lui en une phrase et arrête-toi. Tu reprendras quand elle dira « Mo, continue » ou cliquera « Rendre la main à Mo ».";
 
 const sameFrame = (a, b) => a.session === b.session && a.id === b.id;
@@ -60,6 +66,10 @@ export class TabDriver {
     /** Counts the pages of the tab; `heard` is the last one that said it listens to the person. */
     /** The relevé ready to be given (look), and until when it is worth keeping. `places` numbers the documents of the tab. */
     this.kept = null; this.keepUntil = 0; this.keepTimer = null; this.places = new Map(); this.lastKeep = 0;
+    /** The action being played, those waiting, and whether an input of it has left. `done`: what the card will say once it has. */
+    this.job = null; this.jobs = new Set(); this.left = false; this.done = "";
+    /** The right to create a campaign: { id, until }, or null. */
+    this.right = null;
     this.epoch = 1; this.heard = 0; this.hiddenTimer = null; this.casting = false;
   }
   send(method, params = {}, session = "") { return within(Promise.resolve(this.raw(method, params, session || undefined)), 12_000, SLOW); }
@@ -85,7 +95,7 @@ export class TabDriver {
     await this.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }] }, session).catch(() => undefined);
   }
   /** The tab is already out of reach (closed, or cut from Chrome's banner): the page script notices by itself. */
-  gone() { this.closed = true; clearInterval(this.beatTimer); clearTimeout(this.hiddenTimer); clearTimeout(this.keepTimer); this.kept = null; this.ledger.clear(); }
+  gone() { this.closed = true; clearInterval(this.beatTimer); clearTimeout(this.hiddenTimer); clearTimeout(this.keepTimer); this.kept = null; this.right = null; this.ledger.clear(); }
   async stop() {
     if (this.closed) return;
     this.gone();
@@ -164,7 +174,7 @@ export class TabDriver {
   /** Waits until the page now displayed listens to the person. What they did while it loaded has then arrived too. */
   async hear() {
     for (const end = Date.now() + this.hearMs; ; await sleep(80)) {
-      if (this.closed || this.human || this.dialog || !this.allowed) return; // ready() says why
+      if (this.closed || this.human || this.dialog || !this.allowed || this.job?.stopped) return; // ready() says why
       if (await this.frames().then((f) => this.listen(f), () => false)) return;
       if (Date.now() > end) throw new GuardError("changed", "La page est encore en train de charger : rien n'a été fait. Attends, puis reprends un relevé.");
     }
@@ -367,6 +377,7 @@ export class TabDriver {
   ready() {
     if (this.closed) throw new GuardError("closed", "Le partage de l'onglet est terminé.");
     if (this.human) throw new GuardError("human", TAKEN);
+    if (this.job?.stopped) throw new GuardError("stopped", "Demande arrêtée : rien n'a été fait.");
     const site = siteVerdict(this.url);
     if (!site.ok) throw new GuardError("site", SITE_REFUSAL[site.why]);
     if (this.dialog) throw new GuardError("dialog", "Une fenêtre de confirmation de Chrome est ouverte dans l'onglet : c'est à la personne d'y répondre.");
@@ -381,11 +392,26 @@ export class TabDriver {
   }
 
   // ── Actions ─────────────────────────────────────────────────────────────────────────────────────────
-  run(action, args = {}) {
-    const next = this.chain.then(() => this.perform(action, args));
+  run(action, args = {}, id = null) {
+    const job = { id, stopped: false }; this.jobs.add(job);
+    const next = this.chain.then(async () => {
+      this.job = job; this.left = false; this.done = "";
+      try { return await this.perform(action, args); } catch (e) {
+        if (!this.left || (e instanceof GuardError && SAYS_MORE.has(e.code))) throw e;
+        throw new GuardError("played", e instanceof GuardError && e.code === "dialog" ? `${PLAYED} ${e.message}` : PLAYED);
+      } finally { this.job = null; this.jobs.delete(job); }
+    });
     this.chain = next.catch(() => undefined);
     return next;
   }
+  /** Read outside the queue: the action may be waiting in it, or for the page. */
+  cancel(id) { for (const job of this.jobs) if (id !== null && job.id === id) job.stopped = true; }
+  /** Right before an input is sent: from here on, it is done as far as anybody can tell. */
+  sent() { this.left = true; if (this.done) this.notify("did", { text: this.done }); this.done = ""; }
+  allow(id, ms) { this.right = typeof id === "string" && id.length >= 16 && ms > 0 ? { id, until: Date.now() + Math.min(ms, CREATE_MS) } : null; }
+  revoke() { this.right = null; }
+  /** The verdict on a click, with the right the relay named if it is the one this tab holds. Only in the page itself, not in a frame. */
+  judge(el, args, frame) { const r = this.right; return judgeClick(el, { create: !!r && args.create === r.id && Date.now() < r.until && !frame?.parent, url: this.url }); }
   async perform(action, args) {
     await this.hear();
     this.ready();
@@ -407,7 +433,8 @@ export class TabDriver {
       }
     } finally { if (this.working) { this.working = ""; this.changed(); } }
   }
-  say(text, done) { this.working = text; this.changed(); if (done) this.notify("did", { text: done }); }
+  /** `done` is written in the card when the input leaves (sent()), not before: a refused click was not a click. */
+  say(text, done = "") { this.working = text; this.done = done; this.changed(); }
 
   async snapshot() {
     await this.hear();
@@ -498,7 +525,7 @@ export class TabDriver {
   async probe(args) {
     if (args.focus === true) return { url: plainUrl(this.url), el: (await this.focusAt()).el ?? null };
     const t = await this.target(args);
-    if (args.click === true) { const v = judgeClick(t.el); if (v.code === "reserved" && !t.el?.own) await this.markYours(v.label, t.ref !== undefined ? t : null); }
+    if (args.click === true) { const v = this.judge(t.el, args, t.frame); if (v.code === "reserved" && !t.el?.own) await this.markYours(v.label, t.ref !== undefined ? t : null); }
     const el = t.el;
     return { url: plainUrl(this.url), el: el ?? null };
   }
@@ -521,8 +548,11 @@ export class TabDriver {
     const verdict = judge(hit.el);
     if (!verdict.ok) { if (verdict.code === "reserved" && !hit.el?.own) await this.markYours(verdict.label, t.ref !== undefined ? t : null); this.hold(verdict); }
     still();
+    // Used up by the click it was given for, whatever becomes of it.
+    if (verdict.creates) this.right = null;
     const p = { x: t.x, y: t.y, button: "left", clickCount: 1 };
     this.ledger.expect({ k: "p", frame: `${hit.frame.session}|${hit.frame.id}`, x: t.x - hit.frame.ox, y: t.y - hit.frame.oy });
+    this.sent();
     await this.send("Input.dispatchMouseEvent", { type: "mousePressed", buttons: 1, ...p });
     await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...p });
     return hit.el;
@@ -549,34 +579,36 @@ export class TabDriver {
       const moved = all.filter((s) => s.changes > 0);
       return all.length ? { changes: moved.length, idle: moved.length ? Math.min(...moved.map((s) => s.idle)) : 0, busy: all.some((s) => s.busy) } : null;
     };
-    this.reacted = await waitReaction({ sample, loading: () => this.loading, stopped: () => this.closed || this.human || this.dialog || !this.allowed, pace: this.pace, page: this.pagePace });
+    this.reacted = await waitReaction({ sample, loading: () => this.loading, stopped: () => this.closed || this.human || this.dialog || !this.allowed || this.job?.stopped === true, pace: this.pace, page: this.pagePace });
     if (this.epoch !== epoch) this.reacted.moved = true;
     return this.reacted;
   }
   async click(args) {
     const t = await this.target(args);
-    const verdict = judgeClick(t.el);
+    const verdict = this.judge(t.el, args, t.frame);
     if (!verdict.ok) { if (verdict.code === "reserved" && !t.el?.own) await this.markYours(verdict.label, t.ref !== undefined ? t : null); this.hold(verdict); }
     const name = t.el?.name || t.el?.labels?.[0] || "";
     this.say(`Mo clique « ${name.slice(0, 40)} »`, `Mo a cliqué « ${name.slice(0, 60)} »`);
-    await this.strike(t, judgeClick);
+    await this.strike(t, (el) => this.judge(el, args, t.frame));
     await this.settle();
     return this.after(args, { clicked: name.slice(0, 90) });
   }
   async type(args) {
     const text = typeof args.text === "string" ? args.text.slice(0, 5000) : "";
     const enter = args.enter === true;
-    let name = "";
+    let name = ""; let aimed = null;
     if (Number.isInteger(args.index)) {
       const t = await this.target(args);
       this.hold(judgeType(t.el, text, { enter }));
-      name = t.el.name;
+      name = t.el.name; if (t.el.kind === "field" || t.el.kind === "search") aimed = t;
       this.say(`Mo remplit « ${name.slice(0, 40)} »`);
       if (t.el.kind === "select") { if (!(await this.call(t.frame, "focusRef", t.ref))) throw new GuardError("changed", "Cette liste ne prend pas le focus : clique-la."); } else await this.strike(t, (el) => judgeType(el, text, { enter }));
     }
     // The field that really has the focus decides, not the one that was aimed at.
     const focus = await this.focusAt();
     this.hold(judgeType(focus.el, text, { enter }));
+    // A plain field was aimed at and the page put the cursor in another one: that one is not to be replaced.
+    if (aimed && aimed.ref !== undefined && focus.el.ref !== undefined && (!sameFrame(focus.frame, aimed.frame) || focus.el.ref !== aimed.ref)) throw new GuardError("changed", MOVED);
     name ||= focus.el.name;
     const still = await this.sure(focus.frame);
     still();
@@ -589,13 +621,15 @@ export class TabDriver {
       await this.mark(focus.frame);
       this.hold(judgeType((await this.stillFocused(focus)).el, pick.text));
       still();
+      this.sent();
       // The page compares the option with the one judged, in the same breath as it chooses it.
-      if ((await this.call(focus.frame, "setOption", pick.index, pick.text, focus.el.ref)) !== true) throw new GuardError("changed", "La liste a changé : rien n'a été choisi. Reprends un relevé.");
+      if ((await this.call(focus.frame, "setOption", pick.index, pick.text, focus.el.ref)) !== true) { this.left = false; throw new GuardError("changed", "La liste a changé : rien n'a été choisi. Reprends un relevé."); }
     } else {
       await this.call(focus.frame, "prepare", args.replace === true);
       await this.mark(focus.frame);
       this.hold(judgeType((await this.stillFocused(focus)).el, text, { enter }));
       still();
+      this.sent();
       await this.send("Input.insertText", { text });
       // The list of a search field answers the text before Enter chooses in it.
       if (enter) { await this.settle(); await this.key("Enter"); }
@@ -614,6 +648,7 @@ export class TabDriver {
     still();
     this.ledger.expect({ k: "k", key, frame: `${focus.frame.session}|${focus.frame.id}` });
     const p = { key, code: key, windowsVirtualKeyCode: KEYCODES[key], nativeVirtualKeyCode: KEYCODES[key] };
+    this.sent();
     await this.send("Input.dispatchKeyEvent", { type: key === "Enter" ? "keyDown" : "rawKeyDown", ...p, ...(key === "Enter" ? { text: "\r", unmodifiedText: "\r" } : {}) });
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...p });
   }
@@ -629,6 +664,7 @@ export class TabDriver {
     const dy = num(args.dy, -3000, 3000) ?? 600;
     this.say("Mo fait défiler la page");
     await this.mark();
+    this.sent();
     await this.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: num(args.x, 0, this.view.w - 1) ?? Math.round(this.view.w / 2), y: num(args.y, 0, this.view.h - 1) ?? Math.round(this.view.h / 2), deltaX: num(args.dx, -3000, 3000) ?? 0, deltaY: dy });
     await this.settle();
     return this.after(args);
@@ -639,8 +675,9 @@ export class TabDriver {
       if (!url) throw new GuardError("site", SITE_REFUSAL.site);
       this.say("Mo ouvre une page", `Mo a ouvert ${new URL(url).hostname}`);
       await this.mark();
+      this.sent();
       const r = await this.send("Page.navigate", { url });
-      if (r?.errorText && !/ERR_ABORTED/.test(r.errorText)) throw new GuardError("page", `La page ne s'est pas ouverte (${r.errorText}).`);
+      if (r?.errorText && !/ERR_ABORTED/.test(r.errorText)) { this.left = false; throw new GuardError("page", `La page ne s'est pas ouverte (${r.errorText}).`); }
       if (this.epoch === this.marked.epoch) this.loading = true; // until Chrome says the new page is there
       await this.settle();
     }
@@ -650,7 +687,7 @@ export class TabDriver {
     // Looked at afresh: a secret field or a frame Mo may not read keeps the whole picture here.
     await this.snapshot();
     if (this.sensitive) throw new GuardError("secret", "Un champ réservé à la personne (mot de passe, code, carte), un jeton, une clé ou un cadre d'un autre site est à l'écran : pas d'image. Travaille avec le relevé.");
-    this.say("Mo regarde une image de la page", "Mo a regardé une image de la page");
+    this.say("Mo regarde une image de la page"); this.notify("did", { text: "Mo a regardé une image de la page" });
     const url = this.url;
     const { data } = await this.send("Page.captureScreenshot", { format: "jpeg", quality: 60 });
     this.ready();

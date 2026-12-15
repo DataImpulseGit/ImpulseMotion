@@ -462,6 +462,8 @@ export function MoPage() {
       const next = enqueuePhrase(queuedRef.current, { id: ++queuedId.current, text: t, via, at: Date.now() - (opts.waitedMs ?? 0) }, correction);
       if (!next.accepted) { setError(`${QUEUE_MAX} phrases attendent déjà : « ${t.length > 60 ? `${t.slice(0, 59)}…` : t} » n'a pas été prise. Retires-en une, ou attends la fin.`); return; }
       setQueued(next.queue);
+      // « Crée la campagne » is no longer their last sentence: the relay takes the right to that click back, even while Mo works.
+      if (myChrome.sharing()) void fetch(`/api/mo/${board.id}/early`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ newer: true }) }).catch(() => undefined);
       setError(correction && !stopTurn() ? "Ce qui est en cours ne peut plus être arrêté : ta correction part juste après." : null);
       return;
     }

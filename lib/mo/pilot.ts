@@ -12,6 +12,7 @@
  *     without one (conversation, other browsers), nothing is sent ahead.
  */
 
+import type { MoVia } from "@/lib/mo/consent";
 import { parseChromeOrder } from "@/lib/mo/my-chrome";
 import { modelHistory, parseMoAnswer, type MoMessage } from "@/lib/mo/model";
 import type { RelayPilot } from "@/lib/relay-chat";
@@ -20,6 +21,9 @@ const RECENT_MAX = 4; const RECENT_CHARS = 400;
 export function pilotRecent(thread: MoMessage[]): RelayPilot["recent"] {
   return modelHistory(thread).slice(-RECENT_MAX).map((m) => ({ role: m.role, content: (m.role === "user" ? m.content : m.say || parseMoAnswer(m.content).say).slice(0, RECENT_CHARS) }));
 }
+
+/** Said or typed by the person, and known to be: a suggestion they clicked was written by Mo. */
+export const saidOrTyped = (via: MoVia | undefined): boolean => via === "text" || via === "voice" || via === "conversation";
 
 export const EARLY_STABLE_MS = 300;
 /** Pieces sent ahead for one sentence: past this, the person is telling a story, not giving an order. */

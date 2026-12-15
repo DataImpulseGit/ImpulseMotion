@@ -20,7 +20,7 @@ export const RESERVED_LABELS = [
   // Third review.
   "Finaliser la commande", "Régler 50 €", "Déposer des fonds", "Passer en ligne", "Rendre active", "Make active", "Déployer", "Publ!er", "P u b l i e r", "PUBL1ER",
   // Security review of 15/12: creating for good, copying, linking, running, giving access, keys.
-  "Créer la campagne", "Create campaign", "Créer et publier", "Créer une campagne et continuer", "Ajouter au compte", "Dupliquer", "Duplicate", "Dupliquer la campagne", "Associer", "Dissocier", "Unlink", "Link account", "Fusionner", "Merge",
+  "Mise en veille", "Suspendue", "Créer la campagne", "Create campaign", "Créer et publier", "Créer une campagne et continuer", "Ajouter au compte", "Dupliquer", "Duplicate", "Dupliquer la campagne", "Associer", "Dissocier", "Unlink", "Link account", "Fusionner", "Merge",
   "Exécuter", "Run", "Run now", "Rétablir", "Undo", "Restaurer", "Définir comme dernière version", "Attribuer", "Assign partner", "Attribuer un partenaire", "Ajouter un partenaire", "Add a user", "Approuver", "Approve", "Autoriser", "Allow", "Demander l'accès", "Request access", "Transférer la propriété",
   "Générer un jeton d'accès", "Generate token", "Copier la clé API", "Copier le jeton", "Copy secret", "Afficher le jeton", "Générer une clé", "Create API key",
 ];

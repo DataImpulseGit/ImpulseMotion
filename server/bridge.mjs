@@ -8,6 +8,7 @@
  *   handleBridgeUpgrade(req, …)        the extension's WebSocket: the token is in the first message, never in the address
  *   bridgeOf(userId) / lostBridge      is their tab linked? was it, and is it gone?
  *   bridgeAct(userId, action, args)    one action of Mo in the tab
+ *   allowCreation / revokeCreation     « crée la campagne », said by the person: one click on Google Ads, in this tab, for this board, a few minutes
  *   onLinked / watchBridge             for the fast loop (pilot.mjs): a tab has just been shared; the hand was taken, the tab is gone
  *
  * The rules of the extension (extension/rules.mjs) are applied here as well, on
@@ -20,7 +21,7 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { ELEMENTS_MAX, IDLE_MS, KEYS, PROTOCOL, SITE_REFUSAL, formatSnapshot, judgeClick, judgeKey, judgeType, maskTokens, openAddress, plainUrl, sameElement, siteVerdict } from "../extension/rules.mjs";
+import { CREATE_MS, ELEMENTS_MAX, IDLE_MS, KEYS, PROTOCOL, SITE_REFUSAL, formatSnapshot, judgeClick, judgeKey, judgeType, maskTokens, openAddress, plainUrl, sameElement, siteVerdict } from "../extension/rules.mjs";
 
 export class BrowserError extends Error { constructor(message, status = 400, { code = "", label = "" } = {}) { super(message); this.status = status; this.code = code; this.label = label; } }
 
@@ -56,7 +57,7 @@ export function useBridgeToken(secrets, token, now = Date.now()) {
 }
 
 // ── The linked tabs ─────────────────────────────────────────────────────────────────────────────────────
-/** @typedef {{ userId: string, ws: any, state: { url: string, allowed: boolean, why: string, human: boolean }, elements: any[], waiting: Map<number, any>, nextId: number, chain: Promise<any>, lastAt: number, startedAt: number, acts: number, timer: any, closed: boolean, watchers: Set<() => void> }} Bridge */
+/** @typedef {{ userId: string, ws: any, state: { url: string, allowed: boolean, why: string, human: boolean }, elements: any[], waiting: Map<number, any>, nextId: number, chain: Promise<any>, lastAt: number, startedAt: number, acts: number, timer: any, closed: boolean, watchers: Set<() => void>, right: null | { id: string, boardId: string, until: number, spent: boolean, stopped: () => boolean } }} Bridge */
 /** @type {Map<string, Bridge>} */
 const bridges = new Map();
 /** People whose tab was linked and is gone: Mo says so, and never goes on in another browser by itself. */
@@ -74,6 +75,28 @@ const linkedHooks = new Set();
 /** `fn(userId)` runs each time a tab is linked. → stop */
 export function onLinked(fn) { linkedHooks.add(fn); return () => { linkedHooks.delete(fn); }; }
 const tellWatchers = (b) => { for (const fn of [...b.watchers]) { try { fn(); } catch { /* theirs */ } } };
+
+// ── The right to create a campaign ──────────────────────────────────────────────────────────────────────
+/** The person said something else since, or the turn is over: the right is gone, here and in the extension. */
+export function revokeCreation(userId) {
+  const b = bridges.get(userId); if (!b?.right) return;
+  b.right = null;
+  try { b.ws.send('{"t":"revoke"}'); } catch { /* gone */ }
+}
+/**
+ * Called by the relay alone, on the person's last sentence (pilot.mjs creationTurn). Bound to this person, this
+ * shared tab and this board; one click; gone at the end of the turn. → take it back
+ */
+export function allowCreation(userId, boardId, stopped = () => false, ms = CREATE_MS) {
+  revokeCreation(userId);
+  const b = bridges.get(userId); if (!b || !boardId) return () => undefined;
+  const right = { id: randomBytes(16).toString("base64url"), boardId, until: Date.now() + ms, spent: false, stopped };
+  b.right = right;
+  try { b.ws.send(JSON.stringify({ t: "allow", id: right.id, ms })); } catch { /* gone */ }
+  return () => { if (b.right === right) revokeCreation(userId); };
+}
+const rightOf = (b, board) => (b.right && !b.right.spent && board && b.right.boardId === board && !b.right.stopped() && Date.now() < b.right.until ? b.right : null);
+
 export const bridgeStatus = () => ({ linked: bridges.size });
 
 const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
@@ -106,7 +129,7 @@ export function attachBridge(ws, userId, { pingMs = PING_MS, idleMs = IDLE_MS } 
   const before = bridges.get(userId);
   if (before) drop(before, "remplacé", { tell: "replaced" });
   /** @type {Bridge} */
-  const b = { userId, ws, state: { url: "", allowed: false, why: "site", human: false }, elements: [], waiting: new Map(), nextId: 1, chain: Promise.resolve(), lastAt: Date.now(), startedAt: Date.now(), acts: 0, timer: null, closed: false, watchers: new Set() };
+  const b = { userId, ws, state: { url: "", allowed: false, why: "site", human: false }, elements: [], waiting: new Map(), nextId: 1, chain: Promise.resolve(), lastAt: Date.now(), startedAt: Date.now(), acts: 0, timer: null, closed: false, watchers: new Set(), right: null };
   bridges.set(userId, b); lost.delete(userId);
   b.timer = setInterval(() => {
     if (Date.now() - b.lastAt > idleMs) { drop(b, "inactif", { tell: "idle" }); return; }
@@ -151,17 +174,19 @@ export function handleBridgeUpgrade(req, socket, head, secrets, WebSocketServer)
   });
 }
 
-/** One message to the extension, its answer awaited. */
-function ask(b, action, args, ms) {
+/** One message to the extension, its answer awaited. Stopped meanwhile (`signal`): the extension is told, and what it has not played yet is never played. */
+function ask(b, action, args, ms, signal = null) {
   return new Promise((resolve, reject) => {
     const id = b.nextId++;
     const timer = setTimeout(() => { b.waiting.delete(id); reject(new BrowserError("L'onglet de la personne n'a pas répondu à temps (il est peut-être caché). Reprends un relevé, ou demande-lui de l'afficher.", 504, { code: "timeout" })); }, ms);
-    const settle = (fn) => (v) => { clearTimeout(timer); fn(v); };
+    const cancel = () => { try { b.ws.send(JSON.stringify({ t: "cancel", id })); } catch { /* gone */ } };
+    const settle = (fn) => (v) => { clearTimeout(timer); signal?.removeEventListener("abort", cancel); fn(v); };
     b.waiting.set(id, { fail: settle(reject), done: settle((m) => (m.ok === true && m.result && typeof m.result === "object" ? resolve(m.result) : reject(new BrowserError(str(m.error, 600) || "L'onglet a refusé.", STATUS[m.code] ?? 400, { code: str(m.code, 20), label: str(m.label, 120) })))) });
-    try { b.ws.send(JSON.stringify({ t: "do", id, action, args })); } catch { drop(b, "lien perdu"); }
+    try { b.ws.send(JSON.stringify({ t: "do", id, action, args })); } catch { drop(b, "lien perdu"); return; }
+    if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
   });
 }
-const STATUS = { human: 423, reserved: 403, secret: 403, unreadable: 403, site: 403, key: 400, changed: 409, dialog: 409, timeout: 504, closed: 410 };
+const STATUS = { human: 423, reserved: 403, secret: 403, unreadable: 403, site: 403, key: 400, changed: 409, played: 409, stopped: 409, dialog: 409, timeout: 504, closed: 410 };
 
 const ACTIONS = new Set(["open", "snapshot", "look", "click", "type", "press", "scroll", "wait", "screenshot"]);
 const hold = (v) => { if (!v.ok) throw new BrowserError(v.message, STATUS[v.code] ?? 400, { code: v.code, label: v.label }); };
@@ -180,29 +205,33 @@ const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefin
  * `light: true` gives the page's reaction instead of a relevé; `guard()` is asked at the last moment, after the
  * checks: false = the request was stopped meanwhile, nothing leaves. It is told which time it is asked: « check » before
  * the checks, « send » when nothing but its answer stands between the order and the tab.
- * @param {string} userId @param {string} action @param {Record<string, any>} [args] @param {{ guard?: (when: "check" | "send") => boolean }} [o]
+ * @param {string} userId @param {string} action @param {Record<string, any>} [args] @param {{ guard?: (when: "check" | "send") => boolean, signal?: AbortSignal | null, board?: string }} [o]
+ *   `signal`: the request is stopped, also once the order has left · `board`: whose turn it is, for the right to create (never named by the model)
  */
-export function bridgeAct(userId, action, args = {}, { guard = () => true } = {}) {
+export function bridgeAct(userId, action, args = {}, { guard = () => true, signal = null, board = "" } = {}) {
   const b = bridges.get(userId);
   if (!b) return Promise.reject(new BrowserError(LOST_MESSAGE, 410));
   if (!ACTIONS.has(action)) return Promise.reject(new BrowserError("action inconnue", 400));
-  const next = b.chain.then(() => perform(b, action, args, guard));
+  const next = b.chain.then(() => perform(b, action, args, { guard, signal, board }));
   b.chain = next.catch(() => undefined);
   return next;
 }
 
-async function perform(b, action, args, guard) {
-  const go = (when) => { ready(b); if (!guard(when)) throw new BrowserError("Demande arrêtée : rien n'a été fait.", 409, { code: "stopped" }); };
+/** The extension said no before touching anything: the right to create was not used. */
+const UNTOUCHED = new Set(["reserved", "secret", "unreadable", "changed", "stopped", "dialog"]);
+
+async function perform(b, action, args, { guard, signal, board }) {
+  const go = (when) => { ready(b); if (signal?.aborted || !guard(when)) throw new BrowserError("Demande arrêtée : rien n'a été fait.", 409, { code: "stopped" }); };
   go("check");
   b.lastAt = Date.now(); b.acts++;
   const known = typeof args.key === "string" && (action === "click" || action === "type") ? b.elements.findIndex((e) => e.key && e.key === args.key) : -1;
   if (known < 0 && typeof args.key === "string" && (action === "click" || action === "type")) throw new BrowserError("Cet élément n'est plus dans le relevé : rien n'a été fait. Reprends un relevé.", 409, { code: "changed" });
   const index = known >= 0 ? known : Number.isInteger(args.index) ? args.index : undefined;
   const at = index !== undefined ? { index } : { x: finite(args.x), y: finite(args.y) };
-  let send = {};
+  let send = {}; let where = ""; let creates = null;
   /** The element as it is now, still the one of the relevé the model has read. */
   const probe = async (what) => {
-    const r = await ask(b, "probe", what, PROBE_TIMEOUT_MS);
+    const r = await ask(b, "probe", what, PROBE_TIMEOUT_MS, signal); where = plainUrl(r.url);
     const el = cleanElement(r.el);
     if (what.index !== undefined && !sameElement(b.elements[what.index], el)) throw new BrowserError("Cet élément a changé depuis le relevé : rien n'a été fait. Reprends un relevé.", 409, { code: "changed" });
     ready(b);
@@ -216,8 +245,11 @@ async function perform(b, action, args, guard) {
     case "click": {
       if (index === undefined && (at.x === undefined || at.y === undefined)) throw new BrowserError("Donne l'index d'un élément du dernier relevé (ou x et y).", 400);
       // A refused click is never sent; `click: true` lets the extension show the person where to click.
-      hold(judgeClick(await probe({ ...at, click: true })));
-      send = at;
+      const right = rightOf(b, board);
+      const verdict = judgeClick(await probe({ ...at, click: true, ...(right ? { create: right.id } : {}) }), { create: !!right, url: where });
+      hold(verdict);
+      if (verdict.creates) creates = right;
+      send = { ...at, ...(creates ? { create: creates.id } : {}) };
       break;
     }
     case "type": {
@@ -238,13 +270,19 @@ async function perform(b, action, args, guard) {
     case "wait": send = { ms: finite(args.ms) }; break;
     default:
   }
+  if (creates && rightOf(b, board) !== creates) throw new BrowserError("La demande de créer la campagne n'est plus valable : ce clic revient à la personne.", 403, { code: "reserved", label: "Créer la campagne" });
   go("send");
+  if (creates) creates.spent = true;
   const light = args.light === true && action !== "look" && action !== "snapshot" && action !== "screenshot";
-  const r = await ask(b, action, light ? { ...send, light: true } : send, ACT_TIMEOUT_MS);
+  const r = await ask(b, action, light ? { ...send, light: true } : send, ACT_TIMEOUT_MS, signal).catch((e) => {
+    if (creates) { if (UNTOUCHED.has(e.code)) creates.spent = false; else e.creates = true; }
+    throw e;
+  });
+  if (creates) log(`campagne créée à la demande de la personne — ${b.userId.slice(-6)}`);
   b.lastAt = Date.now();
   // The answer is believed only for a page of the list.
   if (!siteVerdict(r.url).ok) throw new BrowserError(SITE_REFUSAL.site, 403, { code: "site" });
-  if (light) return { url: plainUrl(r.url), react: finite(r.react) ?? 0, moved: r.moved === true, note: str(r.note, 300), ...(action === "click" ? { clicked: words(r.clicked, 90) } : {}), ...(typeof r.value === "string" ? { value: words(r.value, 400) } : {}) };
+  if (light) return { url: plainUrl(r.url), react: finite(r.react) ?? 0, moved: r.moved === true, note: str(r.note, 300), ...(creates ? { creates: true } : {}), ...(action === "click" ? { clicked: words(r.clicked, 90) } : {}), ...(typeof r.value === "string" ? { value: words(r.value, 400) } : {}) };
   if (action === "screenshot") {
     if (typeof r.image !== "string" || r.image.length > MAX_MESSAGE || !/^[A-Za-z0-9+/]+=*$/.test(r.image)) throw new BrowserError("Image illisible.", 502);
     return { image: r.image, mime: "image/jpeg", url: plainUrl(r.url) };

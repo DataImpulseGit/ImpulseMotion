@@ -7,11 +7,18 @@
  * The principle: Mo prepares, the person commits. Anything that publishes, pays,
  * switches on or off, deletes, sends or saves is the person's click. A label
  * that cannot be read is refused: in doubt, it is the person who clicks.
+ *
+ * One exception, decided by the owner: the final « Créer la campagne » of Google
+ * Ads, when the person's own last sentence asked for it (server/create-ask.mjs).
+ * The right to it is given by the relay, kept by the extension for this tab, and
+ * gone with the click (createsCampaign below).
  */
 
 export const PROTOCOL = 1;
 /** Nobody did anything for this long: the sharing ends (extension and relay). */
 export const IDLE_MS = 20 * 60_000;
+/** How long « crée la campagne » is worth, on both ends. */
+export const CREATE_MS = 3 * 60_000;
 
 // ── Sites ───────────────────────────────────────────────────────────────────────────────────────────────
 /** Exact hosts. google.com as a whole would open Gmail and Drive: never a suffix match here. */
@@ -89,7 +96,7 @@ export const readable = (label) => /[a-z0-9]/.test(fold(label)) && !imitated(lab
 const RESERVED = [
   ["publish", /\b(re|de)?publier\b|\b(re|un)?publish\b|\b(re)?(mettre|passer) en ligne\b|\b(mets|mise) en ligne\b|\b(re)?(deployer|deploy)\b|\b(go|set|push|make|take|put)( (it|this|them|all|ads?|campaigns?))? live\b|\b(re)?launch\b|\b(re)?lancer\b|\b(re)?diffuser\b|\bboost(er)?\b|\bpromouvoir\b|\bpromote\b|^(programmer|planifier|schedule)\b|\bpost(er)? (it )?(now|maintenant)\b|^post(er)?$/],
   ["pay", /\bpay(er)?\b|\b(paiements?|payments?)\b|\bregler (la|ma|une|les|mes) factures?\b|\bregler \d|\bfinaliser (la |ma |votre |l')?(commande|achat)\b|\bdeposer (des |les |de l')?(fonds|argent)\b|\bdeposit\b|\bregler( (le|mon|votre) (solde|montant|total))?( maintenant)?$|\bcommander\b|\bpasser (la |une |votre |ma )?commande\b|\bplace (an? |the |your )?order\b|\border now\b|\bcheck ?out\b|\bacheter\b|\bbuy\b|\bpurchase now\b|\bsouscrire\b|\bs'abonner\b|\bsubscribe\b|\bupgrade\b|\btop up\b|\brecharger\b|\bcrediter\b|\b(ajouter|add)\b.{0,24}\b(carte|card|fonds|funds|credits?)\b/],
-  ["status", /\b(re|des)?activer\b|\b(re|de)?activate\b|\b(en|dis)abled?\b|\b(rendre|passer) (en |a )?(in)?acti(f|ve)s?\b|\bmake( (it|this|them|all|ads?|campaigns?))? (in)?active\b|\b(turn|switch) (on|off)\b|\b(mettre|mets) en (pause|veille)\b|\b(un)?pause\b|\bpauser\b|\bpaused\b|\breprendre\b|\bcouper\b|\barreter\b|\bstop(per)?\b|\beteindre\b|\ballumer\b|\bsuspend(re)?\b|\binterrompre\b|\bdemarrer\b|^start( (now|campaign|ads?))?$|^(des)?activee?s?$|^en (pause|veille)$|^(on|off)$/],
+  ["status", /\b(re|des)?activer\b|\b(re|de)?activate\b|\b(en|dis)abled?\b|\b(rendre|passer) (en |a )?(in)?acti(f|ve)s?\b|\bmake( (it|this|them|all|ads?|campaigns?))? (in)?active\b|\b(turn|switch) (on|off)\b|\b(mettre|mets) en (pause|veille)\b|\b(un)?pause\b|\bpauser\b|\bpaused\b|\breprendre\b|\bcouper\b|\barreter\b|\bstop(per)?\b|\beteindre\b|\ballumer\b|\bsuspend(re)?\b|\binterrompre\b|\bdemarrer\b|^start( (now|campaign|ads?))?$|^(des)?activee?s?$|^(mise )?en (pause|veille)$|^suspendue?s?$|^(on|off)$/],
   ["delete", /\bsupprim\w*|\bsuppression\b|\bdelete\b|\bremove\b|\bretirer\b|\beffacer\b|\barchiver?\b|\bdiscard\b|\babandonner\b|\b(ignorer|annuler) (les|mes|toutes les) modifications\b/],
   ["send", /\benvoyer\b|\bsend\b|\bsubmit\b|\bsoumettre\b|\btransmettre\b|\binviter?\b|\bpartager\b|^share\b|\bshare (with|access|link)\b|\b(donner|accorder) (l'|un )?acces\b|\bgrant access\b|\badd people\b|\bajouter (des|une) personnes?\b/],
   ["save", /\benregistrer\b|\bsav(e|ing)\b|\bsauv(er|egarder)\b|\bvalider\b|\bvalidate\b|\bconfirm(er)?\b|\bmettre a jour\b|^update\b|\bimport(er)?\b|^coller\b|^paste\b|\baccept(er|e)?\b|\b(i )?agree\b/],
@@ -219,7 +226,32 @@ const REASON = {
 const reserved = (label, why) => no("reserved", `« ${String(label).slice(0, 90)} » ${REASON[why]} : ce clic est réservé à la personne. Dis-lui que c'est prêt et demande-lui de cliquer elle-même dans son onglet, puis « Rendre la main à Mo ».`, label);
 const SECRET_MESSAGE = "Mot de passe, code, clé ou carte bancaire : ce champ se remplit par la personne, jamais par toi.";
 
-export function judgeClick(el) {
+/** A list that filters also says « Actif »: it has « Tous » in it, or says it filters. Anywhere else the word is a state about to change. */
+const STATE = /^(in)?(actif|active)s?$/; const FILTERS = /\b(filtr\w*|filter\w*|tous|toutes|all|any)\b/;
+
+const CREATES = /^[^a-z0-9]*(creer|create) ((la|cette|ma|votre|une|the|this|my|your|a) )?((nouvelle|new) )?(campagne|campaign)$/;
+const CREATES_BARE = /^[^a-z0-9]*(creer|create)$/;
+const NEW_CAMPAIGN = /\b(creer|create|nouvelle|new) ((la|une|cette|votre|the|this|your|a|new|nouvelle) )*(campagne|campaign)\b/;
+/**
+ * The final button that creates a campaign, on Google Ads and nowhere else. Every label of it says so; a bare
+ * « Créer » only where a campaign is being created; and never in a window that speaks of publishing, paying, deleting…
+ */
+export function createsCampaign(el, url) {
+  let u; try { u = new URL(String(url)); } catch { return false; }
+  if (u.hostname !== "ads.google.com" || !siteVerdict(url).ok) return false;
+  if (!el || el.own || el.kind !== "button" || el.popup === true || el.menu === true || el.disabled === true) return false;
+  const labels = (Array.isArray(el.labels) ? el.labels : []).map(fold).filter(Boolean);
+  if (!labels.length || !labels.every((l) => CREATES.test(l) || CREATES_BARE.test(l))) return false;
+  if (fold(el.near) && (imitated(el.near) || readings(el.near).some((t) => APPLY.test(t) || RESERVED.some(([, re]) => re.test(t))))) return false;
+  return labels.some((l) => CREATES.test(l)) || NEW_CAMPAIGN.test(fold(el.near)) || (!fold(el.near) && /^\/aw\/campaigns\/(new|create)(\/|$)/.test(u.pathname));
+}
+
+/** `create` = the person asked for the campaign to be created, and that right is still there; `url` = the page of the tab. `creates: true` in the answer: this click uses it up. */
+export function judgeClick(el, { create = false, url = "" } = {}) {
+  const v = judgePlainClick(el);
+  return !v.ok && v.code === "reserved" && create === true && createsCampaign(el, url) ? { ok: true, creates: true } : v;
+}
+function judgePlainClick(el) {
   if (!el || typeof el !== "object") return no("unreadable", "Rien de lisible à cet endroit : clic refusé. Reprends un relevé.");
   if (el.own) return no("reserved", "Ce bouton est celui de la personne (reprendre ou rendre la main, arrêter).");
   if (el.kind === "frame") return no("unreadable", "Cette partie de la page ne peut pas être lue : c'est à la personne de cliquer.");
@@ -232,6 +264,7 @@ export function judgeClick(el) {
   if (el.kind === "field" || el.kind === "search") return YES;
   const opens = opensAssistant(el);
   for (const l of labels) { const why = reservedLabel(l, el.near, { opens }); if (why) return reserved(l, why); }
+  if ((el.kind === "option" || el.menu === true) && labels.some((l) => STATE.test(fold(l))) && !FILTERS.test(fold(el.near))) return reserved(shown, "status");
   // A window that speaks of deleting, paying, publishing…: no button of it but the way out, whatever is written on it.
   if (el.menu !== true && !CHOICE.has(el.kind) && el.popup !== true && windowCommits(el.near)) {
     const words = labels.filter(readable).map(fold);

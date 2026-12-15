@@ -90,7 +90,8 @@ const CALLS_NAME = /^(?:campagnes?|annonces?|pubs?|publicites?|ensembles?|groupe
 const courtesy = (t) => { const s = t.replace(HEAD, ""); const m = TAIL.exec(s); return m && !CALLS_NAME.test(m.groups.before) ? s.slice(0, m.index + m.groups.before.length) : s; };
 /** « 1,5 » and « 1.5 » are one amount; « 1,500 » and « 1.500 » may not be, they stay as written. */
 const numeral = (w) => (/\d/.test(w) ? `${amountOf(w) === null ? w : w.replace(/,/g, ".")}=${amountOf(w)}` : w);
-const tokens = (t) => courtesy(fold(String(t ?? "").slice(0, 2000))).replace(/€/g, " euros ").replace(/%/g, " pourcent ").match(/[+-]?\d+(?:[.,]\d+)*|\p{L}+|[^\s\p{L}\d.,;:!…"'’«»()-]/gu)?.map(numeral) ?? [];
+/** « - 10 % » is « -10 % », and neither is « 10 % ». */
+const tokens = (t) => courtesy(fold(String(t ?? "").slice(0, 2000))).replace(/([+-])\s+(?=\d)/g, "$1").replace(/€/g, " euros ").replace(/%/g, " pourcent ").match(/[+-]?\d+(?:[.,]\d+)*|\p{L}+|[^\s\p{L}\d.,;:!…"'’«»()-]/gu)?.map(numeral) ?? [];
 /**
  * The sentence heard in the end asks for exactly what was started early: same
  * words, same order, punctuation aside and courtesy where it can be nothing else. An amount, a name, a « pas »,

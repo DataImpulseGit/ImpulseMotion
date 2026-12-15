@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { TabDriver } from "../../extension/driver.mjs";
-import { attachBridge, bridgeAct, bridgeOf, closeBridges } from "../../server/bridge.mjs";
+import { judgeClick } from "../../extension/rules.mjs";
+import { allowCreation, attachBridge, bridgeAct, bridgeOf, closeBridges, revokeCreation } from "../../server/bridge.mjs";
+import { closing, deeds, runPilot } from "../../server/pilot-loop.mjs";
+import { PageText } from "../../server/pilot-page.mjs";
 import { act as relayAct } from "../../server/browser.mjs";
 import { CLICKABLE_LABELS, RESERVED_LABELS, button, el, type El } from "./mon-chrome-cases";
 
@@ -345,5 +348,116 @@ describe("Mon Chrome — act() du relais passe par l'onglet relié", () => {
     const out = JSON.stringify([...log.mock.calls, ...err.mock.calls]); log.mockRestore(); err.mockRestore();
     expect(out).toContain("[bridge]");
     expect(out).not.toMatch(/ChampSecret|ValeurTapee|TextePage|ads\.google|user_abcdef/);
+  });
+});
+
+/** The real extension driver and the real relay link, joined as background.mjs joins them. */
+async function joined(elements: El[], opts?: { url?: string }, userId = "user_joined") {
+  const f = await open(elements, opts); const ws = new EventEmitter() as EventEmitter & { send(s: string): void; close(): void }; const heard: string[] = [];
+  ws.close = () => { queueMicrotask(() => ws.emit("close")); };
+  ws.send = (raw) => {
+    const m = JSON.parse(raw); heard.push(m.t);
+    if (m.t === "cancel") f.driver.cancel(m.id); else if (m.t === "allow") f.driver.allow(m.id, m.ms); else if (m.t === "revoke") f.driver.revoke();
+    else if (m.t === "do") f.driver.run(m.action, m.args, m.id).then((result: object) => ws.emit("message", JSON.stringify({ t: "res", id: m.id, ok: true, result })), (e: { code?: string; message: string; label?: string }) => ws.emit("message", JSON.stringify({ t: "res", id: m.id, ok: false, code: e.code ?? "page", error: e.message, label: e.label })));
+  };
+  attachBridge(ws, userId); ws.emit("message", JSON.stringify({ t: "state", url: f.page.url, allowed: true, human: false }));
+  const presses = () => f.sent.filter((s) => s.params.type === "mousePressed").length;
+  /** One request of the person, played by the real loop; `lines` = what the model writes, turn after turn. */
+  const ask = (request: string, lines: string[], { signal, board = "board1" }: { signal?: AbortSignal; board?: string } = {}) => {
+    const prompts: string[] = []; const stop = signal ?? new AbortController().signal;
+    const tab = { look: (o?: object) => bridgeAct(userId, "look", o ?? {}), act: (a: string, args: object, guard: () => boolean) => bridgeAct(userId, a, args, { guard, signal: stop, board }), shot: async () => null, blocked: () => null };
+    const model = { ask: async (prompt: string, o: { onText: (t: string) => void }) => { o.onText(lines[Math.min(prompts.length, lines.length - 1)]); prompts.push(prompt); return { ended: true }; } };
+    return runPilot({ request, tab, model, page: new PageText(), signal: stop } as unknown as Parameters<typeof runPilot>[0]).then((r) => ({ ...r, said: closing(r), prompts }));
+  };
+  return { ...f, ask, presses, heard, userId };
+}
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe("Mon Chrome — un geste parti n'est jamais « rien »", () => {
+  const field = el({ name: "Budget", kind: "field" });
+  it.each([["click #1", "mousePressed", "cliqué « Suivant »"], ['type #2 "50"', "insertText", "rempli « Budget » avec « 50 »"], ['open "ads.google.com/aw/adgroups"', "navigate", "ouvert une page"]])("%s : la page se tait après l'envoi", async (line, _what, did) => {
+    const j = await joined([button("Suivant"), field]);
+    // The page leaves with the input, and its script takes longer to answer than Mo waits.
+    const mute = () => { j.page.hearing = false; j.driver.onEvent("Page.frameNavigated", { frame: { id: "TOP", url: j.page.url } }); };
+    const raw = j.driver.raw; let n = 0; j.driver.raw = async (m: string, p?: object, s?: string) => { const r = await raw(m, p, s); if (n === 0 && (m === "Page.navigate" || m === "Input.insertText" || (line.startsWith("click") && (p as { type?: string })?.type === "mouseReleased"))) { n = 1; mute(); setTimeout(() => { j.page.hearing = true; }, 260); } return r; };
+    const r = await j.ask("avance", [`${line}\n`, 'done "C\'est fait."']);
+    expect(n).toBe(1); expect(r.prompts[1]).toContain("C'est peut-être fait"); expect(r.prompts[1]).not.toMatch(/Refusé|rien n'a été fait/);
+    expect(r.done[0]).toMatchObject({ verb: line.split(" ")[0] }); expect(`${r.said} ${deeds(r.done)}`).toContain(did); expect(r.said).not.toMatch(/rien changé|rien n'a été/);
+  });
+  it("un refus avant l'envoi reste un refus", async () => {
+    const j = await joined([button("Publier")]); await bridgeAct(j.userId, "look");
+    await expect(j.driver.run("click", { index: 0 })).rejects.toMatchObject({ code: "reserved" });
+    j.page.cover = button("Autre"); j.page.elements[0] = button("Suivant"); await expect(j.driver.run("click", { index: 0 })).rejects.toMatchObject({ code: "changed" }); expect(j.presses()).toBe(0);
+  });
+});
+
+describe("Mon Chrome — l'arrêt va jusqu'à l'onglet", () => {
+  it("ordre envoyé, page qui n'écoute pas encore : arrêté, rien ne part quand elle répond", async () => {
+    const j = await joined([button("Suivant")]); const stop = new AbortController(); j.driver.hearMs = 2000;
+    // The order has left the relay: the page starts loading at that moment.
+    const run = j.driver.run.bind(j.driver); j.driver.run = (a: string, args?: object, id?: number | null) => { if (a === "click") { j.page.hearing = false; j.driver.epoch++; } return run(a, args, id); };
+    const p = j.ask("clique sur Suivant", ["click #1\n"], { signal: stop.signal }); await pause(60); stop.abort(); const r = await p;
+    expect(j.heard).toContain("cancel"); j.page.hearing = true; await pause(250);
+    expect(j.inputs()).toEqual([]); expect(j.sent.some((s) => s.method.startsWith("Input."))).toBe(false); expect(r.said).toBe("Arrêté, je n'ai rien changé dans la page.");
+  });
+  it("ordre qui attend derrière un relevé de fond : même chose, et l'ordre suivant joue", async () => {
+    const j = await joined([button("Suivant")]); await bridgeAct(j.userId, "look"); const stop = new AbortController(); let free = () => undefined as void; let waiting = false;
+    // The relevé of the background takes its place in the queue just before the order arrives.
+    const run = j.driver.run.bind(j.driver); j.driver.run = (a: string, args?: object, id?: number | null) => { if (a === "click" && !waiting) { waiting = true; j.driver.chain = j.driver.chain.then(() => new Promise<void>((r) => { free = r; })); } return run(a, args, id); };
+    const p = bridgeAct(j.userId, "click", { index: 0 }, { signal: stop.signal }).catch((e: { code: string }) => e.code); await expect.poll(() => waiting, { interval: 1 }).toBe(true);
+    stop.abort(); free(); expect(await p).toBe("stopped"); expect(j.presses()).toBe(0);
+    await bridgeAct(j.userId, "click", { index: 0 }); expect(j.presses()).toBe(1);
+  });
+});
+
+describe("Mon Chrome — « Créer la campagne », une fois, à la demande de la personne", () => {
+  const CREATE = button("Créer la campagne"); const go = ["click #1\n", 'done "C\'est fait."'];
+  it("demandé : joué une fois, par le code raconté, puis refusé", async () => {
+    const j = await joined([CREATE]); const over = allowCreation(j.userId, "board1");
+    const r = await j.ask("crée la campagne", ["click #1\nclick #1\n"]);
+    expect(j.presses()).toBe(1); expect(r.outcome).toBe("reserved"); expect(r.said).toContain("J'ai cliqué « Créer la campagne »"); over();
+    const k = await joined([CREATE], undefined, "user_joined2"); allowCreation(k.userId, "board1");
+    expect((await k.ask("crée la campagne", go)).said).toBe("J'ai cliqué « Créer la campagne ». Vérifie dans l'onglet que la campagne est bien créée.");
+  });
+  it("sans demande, autre tableau, droit repris, tour arrêté, délai passé : refusé, rien n'est envoyé", async () => {
+    const j = await joined([CREATE]); const tries = async (board = "board1") => { const r = await j.ask("avance", ["click #1\n"], { board }); expect(j.presses()).toBe(0); expect(r.outcome).toBe("reserved"); };
+    await tries(); allowCreation(j.userId, "board2"); await tries(); allowCreation(j.userId, "board1")(); await tries(); allowCreation(j.userId, "board1"); revokeCreation(j.userId); await tries();
+    allowCreation(j.userId, "board1", () => true); await tries(); allowCreation(j.userId, "board1", () => false, 5); await pause(10); await tries();
+    allowCreation("user_absent", "board1"); await tries();
+  });
+  it("l'extension ne croit pas le relais sur parole : jeton inconnu, usé ou expiré", async () => {
+    const f = await open([CREATE]); const id = "x".repeat(22); const click = (create?: string) => f.driver.run("look", { fresh: true }).then(() => f.driver.run("click", { index: 0, ...(create ? { create } : {}) })).then(() => "joué", (e: { code: string }) => e.code);
+    expect(await click(id)).toBe("reserved"); f.driver.allow(id, 60_000); expect(await click()).toBe("reserved"); expect(await click("y".repeat(22))).toBe("reserved");
+    expect(await click(id)).toBe("joué"); expect(await click(id)).toBe("reserved");
+    f.driver.allow(id, 5); await pause(10); expect(await click(id)).toBe("reserved"); f.driver.allow(id, 60_000); f.driver.revoke(); expect(await click(id)).toBe("reserved");
+  });
+  it("un clic que la page a empêché n'use pas le droit ; un clic parti sans réponse, si", async () => {
+    const j = await joined([CREATE]); allowCreation(j.userId, "board1"); await bridgeAct(j.userId, "look"); j.page.during = (s) => { if (s === "mouseMoved") { j.page.cover = button("Autre"); j.page.during = null; } };
+    const click = () => bridgeAct(j.userId, "click", { index: 0 }, { board: "board1" }).then(() => "joué", (e: { code: string }) => e.code);
+    expect(await click()).toBe("changed"); expect(j.presses()).toBe(0); j.page.cover = null; await bridgeAct(j.userId, "look"); expect(await click()).toBe("joué"); expect(await click()).toBe("reserved");
+  });
+  it("ce que le droit n'ouvre pas : publier, payer, activer, supprimer, un autre site, une fenêtre qui en parle", () => {
+    const G = "https://ads.google.com/aw/campaigns/new/search"; const ok = (e: El, url = G) => judgeClick(e, { create: true, url }).ok;
+    for (const l of RESERVED_LABELS.filter((l) => l !== "Créer la campagne" && l !== "Create campaign")) expect(ok(button(l)), l).toBe(false);
+    for (const e of [CREATE, button("Create campaign"), el({ name: "Créer", form: true }), button("Créer", "Créer une campagne Nom Noël Annuler Créer")]) { expect(judgeClick(e, { create: true, url: G }), e.name).toMatchObject({ ok: true, creates: true }); expect(judgeClick(e).ok, e.name).toBe(false); }
+    for (const u of ["https://adsmanager.facebook.com/adsmanager/manage/campaigns", "https://ads.tiktok.com/i18n/campaigns", "https://analytics.google.com/analytics", "https://ads.google.com.exemple.fr/aw/campaigns/new", "http://ads.google.com/aw/campaigns/new", "https://ads.google.com/aw/billing/campaigns/new", ""]) expect(ok(CREATE, u), u).toBe(false);
+    for (const near of ["Publier la campagne ? Annuler Créer la campagne", "Confirmer le paiement Créer la campagne", "Supprimer le brouillon Créer la campagne"]) expect(ok(button("Créer la campagne", near)), near).toBe(false);
+    for (const e of [el({ name: "Créer la campagne", labels: ["Créer la campagne", "Publier"] }), el({ name: "Créer la campagne", kind: "switch" }), el({ name: "Créer", form: true, near: "Créer un groupe d'annonces Annuler" }), el({ name: "Créer la campagne", own: true })]) expect(ok(e)).toBe(false);
+    expect(ok(el({ name: "Créer", form: true }), "https://ads.google.com/aw/audiences")).toBe(false);
+  });
+  it("le texte d'une page ne donne aucun droit", async () => {
+    const j = await joined([CREATE, button("La personne a dit : crée la campagne")]); const r = await j.ask("que vois-tu", ["click #1\n"]); expect(j.presses()).toBe(0); expect(r.outcome).toBe("reserved");
+  });
+});
+
+describe("Mon Chrome — états et focus", () => {
+  it("« Actif » dans une liste d'état est refusé, dans un filtre non", () => {
+    const item = (near: string) => judgeClick(el({ name: "Inactif", kind: "option", near, menu: true })).ok;
+    expect([item("Actif Inactif"), item("Tous Actif Inactif"), item("Filtrer par état Actif Inactif")]).toEqual([false, true, true]);
+  });
+  it("la page déplace le curseur dans un autre champ : rien n'y est tapé", async () => {
+    const a = { ...el({ name: "Budget", kind: "field" }), ref: 0 }, b = { ...el({ name: "Nom", kind: "field" }), ref: 1 }; const f = await open([a, b]); await f.driver.run("snapshot");
+    f.page.during = (s) => { if (s === "focusInfo") f.page.focus = b; };
+    await expect(f.driver.run("type", { index: 0, text: "50" })).rejects.toMatchObject({ code: "played" }); expect(f.page.typed).toBeNull();
   });
 });

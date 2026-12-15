@@ -28,7 +28,7 @@ import * as voice from "./voice.mjs";
 import * as adlib from "./adlib.mjs";
 import * as pilotBrowser from "./browser.mjs";
 import * as tabBridge from "./bridge.mjs";
-import { answerTurn, createPilot, readPilot } from "./pilot.mjs";
+import { answerTurn, createPilot, creationTurn, readPilot } from "./pilot.mjs";
 import { createPilotModel } from "./pilot-model.mjs";
 import * as gwsAuth from "./gws-auth.mjs";
 import { handleSheetsRequest } from "./sheets-direct.mjs";
@@ -895,7 +895,7 @@ function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountSc
       mcpServers[name] = {
         command: "node",
         args: [BROWSER_MCP_SCRIPT],
-        env: { BROWSER_ACT_URL: `http://127.0.0.1:${PORT}/api/browser/act`, BROWSER_TOKEN: RELAY_SHARED_SECRET, BROWSER_USER: mo.userId, BROWSER_NAME: mo.name || "" },
+        env: { BROWSER_ACT_URL: `http://127.0.0.1:${PORT}/api/browser/act`, BROWSER_TOKEN: RELAY_SHARED_SECRET, BROWSER_USER: mo.userId, BROWSER_BOARD: mo.boardId || "", BROWSER_NAME: mo.name || "" },
         // In the prompt from the start, like Mo's own tools: no ToolSearch before the first step in the page.
         alwaysLoad: true,
       };
@@ -2241,10 +2241,13 @@ const server = http.createServer(async (req, res) => {
       // (GET /api/jobs/:id); the answer here is only the job id. Closing a
       // reader never stops the turn — only POST /api/jobs/:id/stop does.
       if (body.detach === true) {
+        let creationOver = () => undefined;
         const job = jobs.createJob({
           meta: { sessionKey: typeof body.sessionKey === "string" ? body.sessionKey.slice(0, 200) : null, ...(body.jobMeta && typeof body.jobMeta === "object" ? { app: body.jobMeta } : {}) },
-          onFinished: jobFinished,
+          onFinished: (j) => { creationOver(); jobFinished?.(j); },
         });
+        // « Crée la campagne », read on the sentence of this very turn: the right is given before anything is played, and ends with the turn.
+        creationOver = creationTurn(body, { revoke: tabBridge.revokeCreation, allow: tabBridge.allowCreation }, () => job.sink.stopped);
         res.writeHead(202, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ jobId: job.id }));
         console.log(`[jobs] ${job.id} lancé (${job.meta.sessionKey ?? "sans session"})`);
@@ -2267,6 +2270,8 @@ const server = http.createServer(async (req, res) => {
       const reply = (status, json) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(json)); };
       if (!authorized(req)) return reply(401, { error: "unauthorized" });
       const body = await readBody(req).catch(() => null);
+      // They said something else while Mo works: « crée la campagne » is no longer their last sentence.
+      if (body?.cancel === true && typeof body.userId === "string") tabBridge.revokeCreation(body.userId);
       if (!pilot) return reply(200, { started: false, reason: "boucle rapide coupée" });
       if (body?.cancel !== true && activeTurns >= MAX_CONCURRENT_TURNS) return reply(200, { started: false, reason: "relais occupé" });
       return reply(200, pilot.early({ userId: body?.userId, boardId: String(body?.boardId ?? "").slice(0, 60), text: body?.text, recent: body?.recent, cancel: body?.cancel === true }));
@@ -2803,7 +2808,11 @@ const server = http.createServer(async (req, res) => {
           if (!pilotBrowser.bridgeConfigured()) return send(503, { error: "Mon Chrome n'est pas activé sur le relay." });
           return send(200, { ok: true, ...pilotBrowser.mintBridgeToken(RELAY_SHARED_SECRET, body.userId), path: "/browser/bridge" });
         }
-        if (url.pathname === "/api/browser/act") return send(200, { ok: true, result: await pilotBrowser.act(body.userId, body.action, body.args && typeof body.args === "object" ? body.args : {}) });
+        if (url.pathname === "/api/browser/act") {
+          // The turn was stopped, its tool server is gone: what has not been played yet in the tab is not.
+          const gone = new AbortController(); res.on("close", () => { if (!res.writableEnded) gone.abort(); });
+          return send(200, { ok: true, result: await pilotBrowser.act(body.userId, body.action, body.args && typeof body.args === "object" ? body.args : {}, { signal: gone.signal, board: typeof body.board === "string" ? body.board.slice(0, 60) : "" }) });
+        }
         if (url.pathname === "/api/browser/close") return send(200, await pilotBrowser.close(body.userId));
         return send(404, { error: "Not found" });
       } catch (e) {

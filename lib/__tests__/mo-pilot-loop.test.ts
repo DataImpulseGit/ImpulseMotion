@@ -57,7 +57,7 @@ describe("Boucle rapide — les ordres partent pendant que le modèle écrit", (
     const r = await run(t, m);
     expect(t.played).toEqual(["type Budget quotidien", "click Suivant"]);
     expect(when[0]).toBeLessThan(m.at.end[0] - 30);
-    expect(r).toMatchObject({ outcome: "done", text: "Le budget affiche 50 €.", turns: 1 });
+    expect(r).toMatchObject({ outcome: "done", text: "J'ai rempli « Budget quotidien » avec « 50 » et cliqué « Suivant ».", turns: 1 });
   });
   it("dans l'ordre, l'un après l'autre, même si le modèle écrit plus vite que la page", async () => {
     const t = fakeTab([field("A"), field("B"), button("Suivant")]); t.state.delay = 8;
@@ -143,17 +143,20 @@ describe("Boucle rapide — arrêt (S4.17)", () => {
   });
   /** A tab whose page takes its time to react, once the order is played. */
   const slowPage = (items: El[], ms: number) => { const t = fakeTab(items); const act = t.tab.act; t.tab.act = async (...a) => { const r = await act(...a); await wait(ms); return r; }; return t; };
-  it("stop pendant la réaction de la page : l'ordre était parti, et c'est dit", async () => {
+  it("stop pendant la réaction de la page : l'onglet dit aussitôt si le geste a eu lieu, et c'est dit", async () => {
     const stop = new AbortController(); const t = slowPage([field("Budget", "20"), button("Suivant")], 60);
     const p = run(t, fakeModel(['type #1 "50"\nclick #2\n']), { signal: stop.signal }); await expect.poll(() => t.played.length).toBe(1); stop.abort(); const r = await p;
-    expect(t.played).toEqual(["type Budget"]); expect(closing(r)).toBe("Arrêté. Mon dernier geste (remplir « Budget ») était déjà parti, vérifie-le dans l'onglet.");
+    expect(closing(r)).toBe("Arrêté. J'avais rempli « Budget » avec « 50 ».");
     await wait(80); expect(t.played).toEqual(["type Budget"]);
   });
-  it("même chose au deuxième geste, et quand la personne reprend la main", async () => {
-    const stop = new AbortController(); const t = slowPage([field("Budget", "20"), button("Suivant")], 40);
-    const p = run(t, fakeModel(['type #1 "50"\nclick #2\n']), { signal: stop.signal }); await expect.poll(() => t.played.length, { interval: 5 }).toBe(2); t.state.block = { code: "human", message: "" }; stop.abort(); const r = await p;
-    expect(closing(r)).toBe("Tu as la main, je m'arrête là. Mon dernier geste (cliquer « Suivant ») était déjà parti, vérifie-le dans l'onglet. Dis « Mo, continue » quand tu veux.");
-    expect(closing({ ...r, outcome: "stopped" })).toBe("Arrêté. J'avais rempli « Budget » avec « 50 ». Mon dernier geste (cliquer « Suivant ») était déjà parti, vérifie-le dans l'onglet.");
+  it("il ne répond pas : le geste est à vérifier, au premier comme au deuxième, et quand la personne reprend la main", async () => {
+    const limits = { turns: 12, ms: 120_000, stuck: 2, grace: 20 };
+    const one = new AbortController(); const u = slowPage([field("Budget", "20")], 200);
+    const q = run(u, fakeModel(['type #1 "50"\n']), { signal: one.signal, limits }); await expect.poll(() => u.played.length, { interval: 5 }).toBe(1); one.abort();
+    expect(closing(await q)).toBe("Arrêté. Mon dernier geste (remplir « Budget ») est peut-être parti, vérifie-le dans l'onglet.");
+    const stop = new AbortController(); const t = slowPage([field("Budget", "20"), button("Suivant")], 150);
+    const p = run(t, fakeModel(['type #1 "50"\nclick #2\n']), { signal: stop.signal, limits }); await expect.poll(() => t.played.length, { interval: 5 }).toBe(2); t.state.block = { code: "human", message: "" }; stop.abort(); const r = await p;
+    expect(closing(r)).toBe("Tu as la main, je m'arrête là. J'avais rempli « Budget » avec « 50 ». Mon dernier geste (cliquer « Suivant ») est peut-être parti, vérifie-le dans l'onglet. Dis « Mo, continue » quand tu veux.");
   });
   it("stop pendant les contrôles du relais, avant l'envoi : rien n'a été fait", async () => {
     const stop = new AbortController(); const t = fakeTab([button("Suivant")]); const asked: boolean[] = [];
@@ -164,12 +167,12 @@ describe("Boucle rapide — arrêt (S4.17)", () => {
   it("un défilement n'est pas « rien » ; un refus de l'onglet, si", async () => {
     const after = async (line: string, act?: (guard: () => boolean) => never) => { const stop = new AbortController(); const t = fakeTab([button("Suivant")]); if (act) t.tab.act = (async (_a: string, _b: object, g: () => boolean) => act(g)) as never; const p = run(t, fakeModel([line, `wait 10\n${'say "x"\n'.repeat(5)}`], { gap: 15 }), { signal: stop.signal }); await wait(40); stop.abort(); return closing(await p); };
     expect(await after("scroll 0 600\n")).toBe("Arrêté, je n'ai rien changé dans la page.");
-    expect(await after("click #1\n", (g) => { g(); throw err("changed", "a bougé"); })).not.toMatch(/déjà parti|J'avais/);
+    expect(await after("click #1\n", (g) => { g(); throw err("changed", "a bougé"); })).not.toMatch(/peut-être parti|J'avais/);
   });
   it("l'onglet ne répond pas après l'envoi : jamais « je n'ai rien changé », et le modèle est prévenu", async () => {
     const t = fakeTab([field("Budget", "20")]); const act = t.tab.act; let n = 0; t.tab.act = async (...a) => { const r = await act(...a); if (n++ === 0) throw err("timeout", "pas de réponse."); return r; };
     const m = fakeModel(['type #1 "50"\n', 'done "Le budget est à 50 €."']); const r = await run(t, m);
-    expect(m.asks[1].prompt).toContain("C'est peut-être fait"); expect(closing(r)).toBe("Le budget est à 50 €."); // read again in the field
+    expect(m.asks[1].prompt).toContain("C'est peut-être fait"); expect(closing(r)).toBe("J'ai rempli « Budget » avec « 50 »."); // read again in the field
   });
   it("main reprise : même chose, et c'est dit", async () => {
     const t = fakeTab([button("A1 vue"), button("B2 vue")]); t.state.after = () => { t.state.block = { code: "human", message: "La personne a la main" }; };
@@ -236,6 +239,25 @@ describe("Boucle rapide — « fait » se vérifie", () => {
     }
     expect(announces(text)).toBe(false);
   });
+  // The request names a gesture of the person, another one was played: whatever the model writes, the code tells what was played and what is left.
+  const ASKED: Array<[string, string]> = [
+    ["mets le budget à 50 et publie la campagne", "Publier reste à ta main."], ["mets 50 puis active la campagne", "Activer reste à ta main."], ["mets 50 € de budget et enregistre", "Enregistrer reste à ta main."], ["mets 50 et mets la campagne en pause", "Mettre en pause reste à ta main."],
+    ["paie la facture", "Payer reste à ta main."], ["supprime la campagne Noël", "Supprimer reste à ta main."], ["envoie la campagne en validation", "Envoyer reste à ta main."], ["valide la campagne", "Valider reste à ta main."], ["partage le rapport", "Partager reste à ta main."], ["duplique la campagne", "Dupliquer reste à ta main."],
+    ["mets 50, enregistre et publie", "Publier et enregistrer restent à ta main."], ["mets 50 et crée la campagne", "La campagne n'est pas encore créée."],
+  ];
+  it.each(ASKED)("« %s » : une conclusion du modèle ne passe jamais pour le geste réservé", async (request, left) => {
+    for (const text of ["C'est fait.", "C'est bon !", "Fait.", "C'est parti !", "OK", "Voilà, tout est fait.", "Tout est bon.", "Le budget est à 50 €, tout est fait.", "Le budget est à 50 €.", "C'est dans la boîte.", "Ta campagne Noël est visible par tout le monde.", "Les modifications ont pris effet.", "C'est fait, autre chose ?", "Et voilà le travail, on continue ?"]) for (const [first, did] of [['type #1 "50"\n', "rempli « Budget quotidien » avec « 50 »"], ["click #2\n", "cliqué « Suivant »"]]) {
+      const r = await run(fakeTab([field("Budget quotidien", "20"), button("Suivant")], { text: "Noël brouillon 50" }), fakeModel([`${first}done "${text}"`, `done "${text}"`]), { request }); const said = closing(r);
+      expect(said, `${text} / ${first}`).toContain(`J'ai ${did}.`); expect(said, text).toContain(left);
+      expect(said, text).not.toMatch(/c'est (?:fait|bon|parti|dans)|tout est|^(?:fait|ok|voilà)|visible|pris effet/i);
+    }
+  });
+  it("sans geste réservé, rien n'est ajouté ; une vraie question reste posée", async () => {
+    const said = async (request: string, text: string) => closing(await run(fakeTab([field("Budget quotidien", "20"), button("Suivant")]), fakeModel([`click #2\ndone "${text}"`, `done "${text}"`]), { request }));
+    expect(await said("clique sur Suivant", "C'est fait.")).toBe("J'ai cliqué « Suivant ».");
+    expect(await said("règle le budget de la campagne active", "Quel montant veux-tu ?")).toBe("J'ai cliqué « Suivant ». Quel montant veux-tu ?");
+    expect(await said("oui, vas-y", "C'est fait.")).toBe("J'ai cliqué « Suivant ».");
+  });
   it("un état demandé et affiché se dit ; non affiché, il ne se dit pas", async () => {
     const ask = async (page: string, text: string, request = "est-ce que la campagne est publiée ?", first = "") => closing(await run(fakeTab([button("Publier"), button("Suivant")], { text: page }), fakeModel([`${first}done "${text}"`, `done "${text}"`]), { request }));
     expect(await ask("Noël Publiée", "Oui, la campagne est publiée.")).toBe("Oui, la campagne est publiée.");
@@ -246,9 +268,10 @@ describe("Boucle rapide — « fait » se vérifie", () => {
     expect(await ask("Noël brouillon", "Non, la campagne n'est pas publiée.")).toBe("Non, la campagne n'est pas publiée.");
     expect(await ask("3 campagnes en pause", "3 campagnes sont en pause.", "combien de campagnes en pause")).toBe("3 campagnes sont en pause.");
   });
-  it("ce qui reste à faire, ou décrit la page, se dit après un geste", async () => {
+  it("ce qui reste à faire, ou décrit la page, se dit après un geste quand c'est demandé ; après un ordre, c'est le code qui raconte", async () => {
     for (const text of ["Tout est prêt, il reste à publier.", "La campagne est prête à être publiée.", "Je n'ai rien enregistré.", "Une fois publiée, la campagne démarre.", "Le budget des achats en ligne est affiché.", "Il y a 3 campagnes actives.", "Le bouton « Mettre en pause » est pour toi."]) {
-      const t = fakeTab([button("Suivant")], { text: "3 campagnes actives" }); expect(closing(await run(t, fakeModel([`click #1\ndone "${text}"`, `done "${text}"`]))), text).toBe(text);
+      const play = async (request: string) => closing(await run(fakeTab([button("Suivant")], { text: "3 campagnes actives" }), fakeModel([`click #1\ndone "${text}"`, `done "${text}"`]), { request }));
+      expect(await play("avance et dis-moi où on en est"), text).toBe(text); expect(await play("avance d'un écran puis clique sur Suivant"), text).toBe("J'ai cliqué « Suivant ».");
     }
   });
   it("une question n'est pas un ordre, mais le chiffre de la demande ne prouve rien non plus", async () => {

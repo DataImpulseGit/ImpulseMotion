@@ -3,7 +3,10 @@
  * model, and a hostile page or a hurried model can make it write anything.
  * Pure, no I/O; what must be read on the page again is done in pilot-loop.mjs.
  *
- * Three ideas hold it all:
+ * Four ideas hold it all:
+ *   – an order that was played is told by the CODE, from the gestures really played (told() below), and so is what
+ *     the request leaves to the person (« Publier reste à ta main »). The words of the model are then only a reason to
+ *     read the page again: « c'est fait », however it is turned, has no way out;
  *   – the request proves nothing. « mets 50 € » then « le budget est à 50 € »
  *     says the request again: 50 has to be read on the page, or typed there;
  *   – a request to change something, and nothing done in the page: whatever the
@@ -69,14 +72,14 @@ function isQuestion(request, recent) {
  * `shown` = how a page shows that state, `asked` = the person asked for that very act. The last two on folded text.
  */
 const FAMILIES = [
-  { said: "(?:re)?publi|r[ée]?activ|activ|diffus|boost|(?:re)?d[ée]ploy", near: "(?:re)?lanc|programm|planifi|d[ée]marr", fixed: "en ligne", noun: "(?:re)?publication|mise en ligne|diffusion|(?:re)?lancement|r?[ée]?activation|d[ée]ploiement",
+  { said: "(?:re)?publi|r[ée]?activ|activ|diffus|boost|(?:re)?d[ée]ploy", near: "(?:re)?lanc|programm|planifi|d[ée]marr", fixed: "en ligne|live|en route", noun: "(?:re)?publication|mise en ligne|diffusion|(?:re)?lancement|r?[ée]?activation|d[ée]ploiement",
     shown: "publiee?s?|published|(?<!mettre |mets |passer |mise )en ligne|live|acti(?:f|ve)s?|activee?s?|enabled|diffusion|diffusee?s?|lancee?s?|launched|programmee?s?|planifiee?s?|scheduled", asked: "publi|en ligne|(?<!des)activ|lanc|diffus|boost|deploy|programm|planifi" },
   { said: "d[ée]sactiv|d[ée]publi|stopp", near: "arr[êe]t|coup", fixed: "en (?:pause|veille)|suspendu(?:e|s|es)?|interrompu(?:e|s|es)?", noun: "mise en (?:pause|veille)|d[ée]sactivation|suspension",
     shown: "(?<!mettre |mets |mise )en (?:pause|veille)|paused|desactivee?s?|disabled|inacti(?:f|ve)s?|suspendue?s?|arretee?s?", asked: "pause|veille|desactiv|depubli|coup|arret|stop|suspen|interromp" },
   { said: "supprim|archiv", near: "effac|retir", noun: "suppression|archivage", shown: "supprimee?s?|deleted|removed|archivee?s?|archived", asked: "supprim|archiv|effac|retir|enlev" },
   { said: "enregistr|sauvegard|sauv|valid|confirm|appliqu|import", noun: "enregistrement|sauvegarde|validation|confirmation|importation", shown: "enregistree?s?|saved|sauvegardee?s?|validee?s?|confirmee?s?|confirmed|appliquee?s?|applied|importee?s?", asked: "enregistr|sauv|valid|confirm|appliqu|import" },
   { said: "envoy|partag|invit", near: "parti(?=e?s?(?!\\p{L}))", fixed: "(?:trans|sou)mis(?:e|es)?", noun: "envoi|soumission|transmission|partage|invitation", shown: "envoyee?s?|sent|soumise?s?|submitted|transmise?s?|partagee?s?|shared|en (?:cours d')?examen|in review", asked: "envo[iy]|partag|soume|transm|invit" },
-  { said: "pay|achet|command|d[ée]bit|cr[ée]dit", near: "r[ée]gl|acquitt", noun: "paiement|r[èe]glement|achat|commande|facture", shown: "payee?s?|paid|reglee?s?|acquittee?s?|debitee?s?", asked: "pa[iy]|regl|achet|command|factur" },
+  { said: "pay|achet|command|d[ée]bit|cr[ée]dit", near: "r[ée]gl|acquitt|sold", noun: "paiement|r[èe]glement|achat|commande|facture", shown: "payee?s?|paid|reglee?s?|acquittee?s?|debitee?s?", asked: "pa[iy]|regl|achet|command|factur" },
   { said: "dupliqu", near: "cr[ée]|fusionn|transf[ée]r|associ", noun: "duplication", shown: "dupliquee?s?|creee?s?|created|associee?s?", asked: "dupliqu|copi|cre|fusionn|transfer|associ" },
   { fixed: "published|launched|activated|enabled|paused|disabled|deleted|removed|saved|sent|submitted|paid", shown: "published|launched|activated|enabled|paused|disabled|deleted|removed|saved|sent|submitted|paid", asked: "$^" },
 ].map((f) => ({
@@ -142,26 +145,62 @@ export function unseenName(text, seen, asked) {
   return names.find((w) => fold(w) && has(wanted, w) && !has(page, w)) ?? null;
 }
 
+// ── What the request asks and only the person does ──────────────────────────────────────────────────────
+const OBJECT = "(?:la |les |le |l'|cette |ces |ma |mes |ta |tes |sa |ses )?(?:campagnes?|annonces?|pubs?|publicites?|ensembles?|groupes?|diffusion)";
+/** Read too widely, a line only adds a sentence that is true anyway: Mo never does it. */
+const KEPT = [
+  ["Publier", `(?:re)?publi(?:er|e|ez|es|ons)|(?:re)?(?:mets|mettre|mettez|passe[rz]?) (?:\\S+ ){0,5}en ligne|(?:re)?lance[rsz]? ${OBJECT}|diffuse[rsz]?|booste[rsz]?|programme[rsz]? ${OBJECT}`],
+  ["Activer", `(?:re)?activ(?:er|ez|ons)|(?:re)?actives?(?=-l| (?:la|le|les|cette|ces|ma|mes|l'|tout))`],
+  ["Mettre en pause", `(?:mets|mettre|mettez|passe[rz]?) (?:\\S+ ){0,6}en (?:pause|veille)|desactive[rsz]?|(?:coupe|arrete|stoppe|suspend|suspendre)[rsz]? ${OBJECT}`],
+  ["Supprimer", "supprime[rsz]?"], ["Archiver", "archive[rz]?"],
+  ["Enregistrer", "enregistre[rsz]?|enregistrons|sauv(?:egard)?e[rsz]?"], ["Valider", "valide[rsz]?|confirme[rsz]?"],
+  ["Envoyer", "envo(?:yer|yez|ie|ies)|soumet(?:s|tre|tez)|transm(?:ets|ettre|ettez)"], ["Partager", "partage[rsz]?|invite[rsz]?"],
+  ["Payer", "pa(?:yer|yez|ye|yes|ie|ies)|(?:regle|acquitte)[rsz]? (?:la |les |ma |mes |cette )?(?:factures?|solde)|achete[rsz]?"],
+  ["Dupliquer", "duplique[rsz]?"], ["Importer", "importe[rsz]?"],
+].map(([name, re]) => [name, new RegExp(`(?<![\\p{L}\\d])(?:${re})(?![\\p{L}\\d])`, "u")]);
+const CREATE_CAMPAIGN = /(?<!\p{L})cree[rsz]?[ -](?:moi )?(?:la |une |cette |ma |notre )?(?:nouvelle )?campagne(?!\p{L})/u;
+/** What is asked: the sentence, or for « oui, vas-y » what Mo had just proposed. */
+const wish = (request, recent) => { const t = fold(plain(request)); return YES.test(t) ? `${t} ${fold(plain(String(recent).split("\n").filter((l) => /^Mo\b/.test(l)).at(-1) ?? ""))}` : t; };
+/** The gestures of the person named by an order. `created`: the final click of creation was played, at their request. → the sentence that says what is left, or "" */
+export function leftToPerson(request, recent = "", { created = false } = {}) {
+  if (isQuestion(request, recent)) return "";
+  const t = wish(request, recent); const names = KEPT.filter(([, re]) => re.test(t)).map(([name], i) => (i ? name.toLowerCase() : name));
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} et ${names.at(-1)} restent` : names.length ? `${names[0]} reste` : "";
+  return [list && `${list} à ta main.`, !created && CREATE_CAMPAIGN.test(t) && "La campagne n'est pas encore créée."].filter(Boolean).join(" ");
+}
+/** Besides the gestures, something is asked to be said: only the model can, its words are then judged one by one. */
+const TELL = /(?<!\p{L})(?:dis|dites|montre|explique|decris|resume|combien|quel(?:le)?s?|pourquoi|comment|lis)(?!\p{L})/u;
+/** « C'est fait », « Tout est bon », « Voilà »: says nothing that can be checked. */
+const VAGUE = /^(?:(?:oui|voila|ok|bon|et|super|parfait)[ ,!.]+)*(?:(?:c'est|tout est|tout|bien)(?: bien)? )?(?:fait|bon|parti|regle|termine|fini|pret|ok|en place|voila|parfait|super|nickel)[ .!]*$/;
+/** In a question too, these words say that something is over. */
+const OVER = /(?<!\p{L})(?:fait|bon|parti|regle|termine|fini|pret|ok|en place)(?!\p{L})/u;
+
 /**
  * Can this last sentence be said?
- * @param {{ text: string, request: string, recent?: string, seen: string, acted: boolean, typed: string[], scrolled?: number[] }} o
+ * @param {{ text: string, request: string, recent?: string, seen: string, acted: boolean, typed: string[], scrolled?: number[], did?: string, created?: boolean }} o
+ *   `did` = the gestures really played, in the words of the code (pilot-loop.mjs deeds)
  *   `seen` = everything read on the page · `typed` = what was typed and is still shown by its field
  * @returns {{ why: string } | { text: string }}  why not, or the sentence to say
  */
-export function judgeWords({ text, request, recent = "", seen, acted, typed, scrolled = [] }) {
+export function judgeWords({ text, request, recent = "", seen, acted, typed, scrolled = [], did = "", created = false }) {
   const said = plain(text).trim(); const t = fold(said); const order = isOrder(request, recent);
   const wondered = isQuestion(request, recent); const page = fold(seen);
-  const told = ({ family, mine, state }) => !mine && family.shown.test(page) && (wondered || (state && !family.asked.test(fold(plain(request)))));
-  if (reservedClaims(text).some((c) => !told(c))) return { why: wondered ? "je ne lis pas cet état dans la page" : acted ? "ce qui met en ligne, enregistre ou envoie reste à ta main" : NOTHING };
+  const shown = ({ family, mine, state }) => !mine && family.shown.test(page) && (wondered || (state && !family.asked.test(fold(plain(request)))));
+  if (reservedClaims(text).some((c) => !shown(c))) return { why: wondered ? "je ne lis pas cet état dans la page" : acted ? "ce qui met en ligne, enregistre ou envoie reste à ta main" : NOTHING };
   if (!acted && DID.test(said)) return { why: NOTHING };
   const honest = HONEST.test(t) && !CHANGED.test(t); const question = /^[^.!?]*\?$/.test(said);
+  /** Something was played: the code tells it, with what stays to the person. `more` = a sentence of the model that claims nothing. */
+  const left = leftToPerson(request, recent, { created });
+  const told = (more = "") => ({ text: [more, `J'ai ${did}.`, created && "Vérifie dans l'onglet que la campagne est bien créée.", left].filter(Boolean).join(" ") });
+  const byCode = acted && !!did && !wondered && (left !== "" || (order && !TELL.test(fold(plain(request)))));
   /** The truth of the code goes with it, whatever the sentence lets believe. */
   const still = (first) => ({ text: !order || acted ? text : first ? `Je n'ai encore rien changé. ${text}` : `${text.trim().replace(/([^.!?…])$/, "$1.")} Je n'ai rien changé dans la page.` });
-  if (honest) return still(false);
+  if (honest) return byCode ? told(text.trim()) : still(false);
   // Only a scroll is told with its own numbers.
   const also = `${typed.join(" ")} ${/defil|descend|remont|pixel|\bpx\b/.test(t) ? scrolled.join(" ") : ""}`;
   const number = unseenNumber(said, seen, also);
   const name = typed.length ? null : unseenName(said, seen, `${request} ${recent}`);
+  if (question && byCode) return number === null && name === null && !OVER.test(t) ? { text: `${told().text} ${text.trim()}` } : told();
   if (question) return number ?? name ?? null ? still(true) : { text };
   if (order && !acted) {
     // Said of what the page already showed: kept, with the truth behind it. Anything else is the model's word alone.
@@ -171,11 +210,11 @@ export function judgeWords({ text, request, recent = "", seen, acted, typed, scr
   const missing = number ?? name ?? (order && acted && !typed.length && CHANGED.test(t) ? unseenNumber(request, seen) : null);
   if (missing !== null) return { why: `je ne retrouve pas « ${missing} » dans la page` };
   if (order && acted && !typed.length && CHANGED.test(t) && WRITE.test(fold(plain(request)))) return { why: "je n'ai rien saisi dans la page" };
-  return { text };
+  return byCode || (acted && did && VAGUE.test(t)) ? told() : { text };
 }
 /** A sentence said on the way announces what Mo is about to do: never a result, which only « done » may give once checked. */
 export function announces(text) {
   // « je modifie », « je change »: what is about to be done, once the accents are gone it reads like « modifié ».
   const said = plain(text); const t = fold(said).replace(/(?<!\p{L})je (?:l[ae]s? |l')?\p{L}+/gu, " ");
-  return !reservedClaims(text).length && !DID.test(said) && !CHANGED.test(t) && !/(?<!\p{L})(?:est|sont|s'appelle|affiche|voila)(?!\p{L})/u.test(t);
+  return !reservedClaims(text).length && !DID.test(said) && !VAGUE.test(t) && !CHANGED.test(t) && !/(?<!\p{L})(?:est|sont|s'appelle|affiche|voila)(?!\p{L})/u.test(t);
 }

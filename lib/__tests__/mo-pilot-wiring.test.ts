@@ -2,11 +2,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { EARLY_MS, answerTurn, answerWriter, continueInto, createPilot, readPilot } from "../../server/pilot.mjs";
+import { EARLY_MS, answerTurn, answerWriter, continueInto, createPilot, creationTurn, readPilot } from "../../server/pilot.mjs";
+import { asksCreation } from "../../server/create-ask.mjs";
 import { argsFor, createPilotModel } from "../../server/pilot-model.mjs";
 import { createJob, endedByStop } from "../../server/jobs.mjs";
 import * as pool from "../../server/sessions.mjs";
 import { parseMoAnswer } from "@/lib/mo/model";
+import { saidOrTyped } from "@/lib/mo/pilot";
 import { judgeClick } from "../../extension/rules.mjs";
 import { button, el, type El } from "./mon-chrome-cases";
 
@@ -80,7 +82,7 @@ describe("Boucle rapide — de bout en bout dans le relais", () => {
     const r = rig([field("Budget"), button("Suivant")]); const s = sink();
     expect(await r.pilot.serve(ask("mets 50 de budget"), s)).toEqual({ answered: true });
     expect(r.tab.played).toEqual(["type Budget", "click Suivant"]);
-    expect(parseMoAnswer(s.text).say).toBe("Je mets 50. Le budget affiche 50."); expect(s.writableEnded).toBe(true);
+    expect(parseMoAnswer(s.text).say).toBe("Je mets 50. J'ai rempli « Budget » avec « 50 » et cliqué « Suivant »."); expect(s.writableEnded).toBe(true);
     expect(s.events.map((e) => e.type)).toEqual(["activity", "delta", "delta", "usage", "done"]);
     expect(s.events.find((e) => e.type === "usage")).toMatchObject({ cost: 0.001, model: "claude-haiku-5-5", provider: "subscription" });
     expect(logs.join("\n")).not.toMatch(/Budget|50 de|ads\.google/);
@@ -191,7 +193,7 @@ describe("Boucle rapide — départ anticipé dans le relais (S4.21)", () => {
     script(S); const r = rig([field("Budget")]); expect(early(r, "mets 50 € de budget")).toMatchObject({ started: true });
     await expect.poll(() => asks().length).toBe(1); await wait(40); expect(r.tab.played).toEqual([]);
     const s = sink(); await r.pilot.serve(ask("Mets 50 euros de budget, s'il te plaît."), s);
-    expect(r.tab.played).toEqual(["type Budget"]); expect(asks().length).toBe(1); expect(s.text).toContain("Le budget affiche 50"); expect(logs.join()).toContain("départ anticipé de");
+    expect(r.tab.played).toEqual(["type Budget"]); expect(asks().length).toBe(1); expect(s.text).toContain("J'ai rempli « Budget » avec « 50 »."); expect(logs.join()).toContain("départ anticipé de");
   });
   it("montant, nom ou négation changés : jeté, et la vraie demande repart de zéro", async () => {
     for (const final of ["mets 500 € de budget", "mets 50 € de budget Merci", "mets 50 € de budget sur Noël", "ne mets pas 50 € de budget"]) {
@@ -211,5 +213,27 @@ describe("Boucle rapide — départ anticipé dans le relais (S4.21)", () => {
   it("sans texte partiel, ou onglet indisponible : parcours normal", async () => {
     script(S); const r = rig([field("Budget")]); expect(early(r, "")).toMatchObject({ started: false }); r.tab.link = null; expect(early(r, "mets 50")).toMatchObject({ started: false }); r.tab.link = {};
     await r.pilot.serve(ask("mets 50 de budget"), sink()); expect(r.tab.played).toEqual(["type Budget"]);
+  });
+});
+
+describe("« Crée la campagne » : la preuve vient de la phrase de la personne", () => {
+  it("demandé en clair : oui", () => {
+    for (const t of ["crée la campagne", "Crée la campagne.", "Mo, crée la campagne", "ok crée la campagne maintenant", "C'est bon, crée la campagne s'il te plaît", "mets le budget à 50 et crée la campagne", "Parfait, vas-y, crée-la", "crée une campagne Search Noël à 50 € par jour", "tu peux créer la campagne", "clique sur Créer la campagne", "créez la campagne", "oui, crée cette campagne"]) expect(asksCreation(t), t).toBe(true);
+  });
+  it("nié, demandé, remis à plus tard, raconté, cité, ou autre chose : non", () => {
+    for (const t of ["ne crée pas la campagne", "Ne crée pas la campagne !", "crée la campagne, non attends", "crée pas la campagne", "surtout ne crée rien", "crée la campagne ?", "tu peux créer la campagne ?", "est-ce que tu crées la campagne", "comment créer la campagne", "quand tu auras fini, crée la campagne", "crée la campagne demain", "crée la campagne si le budget est bon",
+      "la campagne est créée", "tu as créé la campagne", "crée la campagne en brouillon", "écris « crée la campagne » dans le titre", "écris dans le titre : crée la campagne", "il a dit crée la campagne", "crée un tableau de la campagne", "crée une audience", "crée les campagnes", "publie la campagne", "oui", "vas-y", "continue", "crée la campagne sur Meta", "prépare la campagne", "crée la camp", "", null]) expect(asksCreation(t as string), String(t)).toBe(false);
+  });
+  it("seule une phrase dite ou tapée compte ; la suivante reprend le droit", () => {
+    const seen: string[] = []; const bridge = { revoke: (u: string) => { seen.push(`reprend ${u}`); }, allow: (u: string, b: string) => { seen.push(`donne ${u} ${b}`); return () => { seen.push("fin"); }; } };
+    const turn = (pilot: object | undefined) => { seen.length = 0; creationTurn({ mo: { userId: USER, boardId: BOARD }, ...(pilot ? { pilot } : {}) }, bridge)(); return [...seen]; };
+    expect(turn({ message: "crée la campagne", real: true })).toEqual([`reprend ${USER}`, `donne ${USER} ${BOARD}`, "fin"]);
+    for (const p of [{ message: "crée la campagne" }, { message: "crée la campagne", real: "true" }, { message: "ne crée pas la campagne", real: true }, { message: "continue", recent: [{ role: "user", content: "crée la campagne" }], real: true }, undefined]) expect(turn(p)).toEqual([`reprend ${USER}`]);
+    expect([undefined, "click", "text", "voice", "conversation"].map((v) => saidOrTyped(v as never))).toEqual([false, false, true, true, true]);
+  });
+  it("une phrase anticipée ne donne aucun droit : le relais ne le lit que sur le tour fini", () => {
+    const src = fs.readFileSync(path.join(__dirname, "../../server/relay.mjs"), "utf8");
+    expect(src.match(/creationTurn\(/g)).toHaveLength(1); expect(src.match(/allowCreation/g)).toHaveLength(1);
+    const early = src.slice(src.indexOf('"/api/pilot/early"')); expect(early.slice(0, early.indexOf("pilot.early("))).toContain("revokeCreation"); expect(early.slice(0, early.indexOf("pilot.early("))).not.toContain("allow");
   });
 });

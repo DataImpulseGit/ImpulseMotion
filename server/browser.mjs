@@ -544,10 +544,10 @@ async function snapshot(s) {
 }
 
 /** One action of the AI on the consultant's browser → a compact result (a fresh snapshot after anything that changes the page). */
-export async function act(userId, action, args = {}) {
+export async function act(userId, action, args = {}, { signal = null, board = "" } = {}) {
   if (!AGENT_ACTIONS.has(action)) throw new BrowserError("action inconnue", 400);
   // The person's own tab first. Gone in the middle of the work: said so, never carried on in another browser.
-  if (bridgeOf(userId) || lostBridge(userId)) return bridgeAct(userId, action, args);
+  if (bridgeOf(userId) || lostBridge(userId)) return bridgeAct(userId, action, args, { signal, board });
   if (!session || session.userId !== userId) throw new BrowserError("Aucun onglet n'est partagé. La carte « Mon Chrome » est sur le tableau et guide la personne : installer l'extension la première fois, aller sur la plateforme, cliquer l'icône Mo puis « Partager cet onglet ». Dis-le-lui en une phrase et arrête-toi, ne réessaie pas.", 410);
   const s = mine(userId);
   if (s.human) throw new BrowserError("Le consultant a repris la main sur le navigateur : dis-le-lui et attends qu'il te la rende, ne réessaie pas.", 423);

@@ -216,10 +216,14 @@ async function fromRelay(s, ws, m) {
   // An application-level ping: the traffic also keeps this service worker awake.
   if (m?.t === "ping") { ws.send('{"t":"pong"}'); return; }
   if (m?.t === "close") { void end(m.why === "idle" ? "idle" : m.why === "replaced" ? "replaced" : "link"); return; }
+  // Out of the queue of actions: the one it names may be waiting there.
+  if (m?.t === "cancel") { if (Number.isInteger(m.id)) s.driver.cancel(m.id); return; }
+  if (m?.t === "allow") { s.driver.allow(m.id, Number(m.ms)); return; }
+  if (m?.t === "revoke") { s.driver.revoke(); return; }
   if (m?.t !== "do" || !Number.isInteger(m.id) || typeof m.action !== "string") return;
   touch();
   let out;
-  try { out = { ok: true, result: await s.driver.run(m.action, m.args && typeof m.args === "object" ? m.args : {}) }; } catch (e) {
+  try { out = { ok: true, result: await s.driver.run(m.action, m.args && typeof m.args === "object" ? m.args : {}, m.id) }; } catch (e) {
     out = { ok: false, code: e instanceof GuardError ? e.code : "page", ...(e instanceof GuardError && e.label ? { label: e.label } : {}), error: e instanceof GuardError ? e.message : "L'onglet n'a pas répondu comme prévu. Reprends un relevé." };
   }
   if (ws.readyState === 1) ws.send(JSON.stringify({ t: "res", id: m.id, ...out }));
