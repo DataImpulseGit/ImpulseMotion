@@ -50,7 +50,7 @@ const adRow = (ad: { platform?: string; adId: string }) => prisma.adCatalog.find
 
 /** An advertiser's page that is the client itself: the same name, at most with its country or « officiel ». */
 export const isOwnPage = (page: string, clientName: string): boolean => {
-  const bare = (s: string) => brandKey(s).replace(/ (?:france|fr|officiel|officielle|official)$/, "");
+  const bare = (s: string) => brandKey(s).replace(/ (?:france|fr|com|officiel|officielle|official)$/, "");
   return !!bare(clientName) && bare(page) === bare(clientName);
 };
 
@@ -80,7 +80,8 @@ export async function sourceFacts(item: MoCreative, client: Owner | null, scope:
       if (ad) return { kind: "own", names: [], phrases: [], ...(ad.imageUrl ? { image: ad.imageUrl } : {}) };
     }
     const t = await prisma.creativeTemplate.findFirst({ where: { sourceRef: `adlib:${ids.libraryId}` }, select: { brand: true, title: true, body: true } }).catch(() => null);
-    return { kind: "competitor", names: [...new Set(texts(page, item.brand, t?.brand))], phrases: texts(item.note, t?.title, t?.body) };
+    return { kind: "competitor", // « Greenweez.com » is also « Greenweez » in a sentence.
+    names: [...new Set(texts(page, page.replace(/\.[a-z]{2,4}$/i, ""), item.brand, t?.brand))], phrases: texts(item.note, t?.title, t?.body) };
   }
   if (ids.templateId) {
     const t = await prisma.creativeTemplate.findFirst({ where: { id: ids.templateId, deletedAt: null }, select: { source: true, brand: true, title: true, body: true, alertClientId: true, clientName: true } });

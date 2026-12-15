@@ -273,6 +273,17 @@ describe("axes et format (S3.9)", () => {
   });
 });
 
+describe("à qui est le visuel", () => {
+  it("la page du client : son nom, au plus son pays ou son adresse ; jamais une marque qui le contient", async () => {
+    const { isOwnPage, idsOf } = await import("@/lib/mo/variations-deps");
+    expect(["Naturalia", "Naturalia France", "naturalia.fr"].every((p) => isOwnPage(p, "Naturalia"))).toBe(true);
+    expect(["Naturalia Beauty", "Vic Plus Green avec Naturalia", "Greenweez.com", ""].some((p) => isOwnPage(p, "Naturalia"))).toBe(false);
+    expect(idsOf({ adId: "adlib:12345678", image: "https://x" })).toEqual({ libraryId: "12345678" });
+    expect(idsOf({ image: "/api/mo/ad-image/meta/120001" })).toEqual({ ad: { platform: "meta", adId: "120001" } });
+    expect(idsOf({ image: "https://x/y.jpg" })).toEqual({});
+  });
+});
+
 describe("les filtres et la relance de la bibliothèque", () => {
   const lib = () => board([adlib, { ...adlib, adId: "adlib:222222", video: true }], { library: { country: "FR", brands: [{ name: "Greenweez", count: 2, advertiser: true, at: AT }], media: "all", minDays: 0 } });
   it("un filtre ne relit rien ; une relance ratée garde ce qui était là", async () => {

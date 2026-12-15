@@ -72,7 +72,7 @@ export function VariationsBody({ card, width, selected, busy, onOp, onAction, on
       )}
 
       <div className="flex gap-3">
-        {source.image && <div className="w-28 shrink-0 self-start overflow-hidden rounded-lg border border-ui-line"><CreativeImage src={source.image} alt={source.name} gone={<span className="px-2 text-center text-[11px] text-ui-fg2">Image expirée</span>} /></div>}
+        {source.image && <div className="w-28 shrink-0 self-start overflow-hidden rounded-lg border border-ui-line"><CreativeImage src={source.image} alt={source.name} gone={<span className="absolute inset-0 flex items-center justify-center bg-ui-raised px-2 text-center text-[11px] text-ui-fg2">Image expirée</span>} /></div>}
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <p className="truncate font-medium" title={source.name}>{source.name}</p>
           {source.video && <p className="text-[11px] text-ui-muted">C&apos;est une vidéo : je pars de son image.</p>}
@@ -109,7 +109,7 @@ export function VariationsBody({ card, width, selected, busy, onOp, onAction, on
                 <input value={a.value} maxLength={AXIS_VALUE_MAX} aria-label={AXES[a.key].label} aria-invalid={!!bad} placeholder={AXES[a.key].hint} disabled={locked}
                   onChange={(e) => setTyped((t) => ({ ...t, [a.key]: e.target.value }))} onBlur={() => leave(a.key)} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
                   className={`${field} ${bad ? "border-rose-400/70" : "border-ui-line"} ${a.on ? "" : "opacity-60"}`} />
-                {bad && <p className="mt-0.5 text-[11px] text-rose-700 dark:text-rose-200">{bad}</p>}
+                {bad && <p className="mt-0.5 text-[11px] text-rose-200">{bad}</p>}
               </div>
             </div>
           );

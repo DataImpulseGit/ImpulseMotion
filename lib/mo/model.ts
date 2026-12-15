@@ -249,7 +249,7 @@ export function creativesHeight(items: MoCreative[], w: number): number {
 
 function libraryHeight(lib: MoLibrary, w: number): number {
   const cols = w < 420 ? 1 : w < 560 ? 2 : 3;
-  const itemH = ((w - 30 - (cols - 1) * 10) / cols) * 1.25 + 16 + 18 + 21 + 34 + 2;
+  const itemH = ((w - 30 - (cols - 1) * 10) / cols) * 1.25 + 16 + 18 + 38 + 34 + 2;
   const perBrand = lib.brands.length <= 1 ? 6 : 3;
   // Two rows of visuals on screen at most: the rest scrolls in the card.
   const sections = lib.brands.map((b) => 34 + (b.count ? Math.ceil(Math.min(perBrand, b.count) / cols) * (itemH + 10) : 40));

@@ -73,7 +73,7 @@ export function Creatives({ cardId, items, only, solo = true, width, selected, b
           <div className="px-2.5 py-2">
             <div className="text-[12px] font-medium truncate" title={it.name}>{it.link ? <a href={it.link} target="_blank" rel="noreferrer" className="hover:underline" onClick={(e) => e.stopPropagation()}>{it.name}</a> : it.name}</div>
             <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5">
-              {Object.entries(it.metrics).map(([k, v]) => <span key={k} className="text-[11px] text-ui-fg2 truncate"><span className="text-ui-muted">{k}</span> <span className="tabular-nums font-medium">{v}</span></span>)}
+              {Object.entries(it.metrics).map(([k, v]) => <span key={k} className={`text-[11px] text-ui-fg2 truncate ${k === "En ligne" || k === "Lancée" ? "col-span-2" : ""}`}><span className="text-ui-muted">{k}</span> <span className="tabular-nums font-medium">{v}</span></span>)}
             </div>
             {it.note && <div className="text-[11px] text-ui-accent-ink mt-1 line-clamp-2">{it.note}</div>}
           </div>

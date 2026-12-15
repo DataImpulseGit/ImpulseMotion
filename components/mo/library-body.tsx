@@ -51,7 +51,7 @@ export function LibraryBody({ card, width, selected, busy, onOp, onAction, onHov
             </div>
             {brand.kept && <p className="text-[11px] text-ui-fg2">Meta n&apos;a pas répondu à l&apos;instant : voici la lecture d&apos;avant.</p>}
             {note && (
-              <div className={`flex flex-wrap items-center gap-2 text-[12px] ${brand.error ? "text-rose-700 dark:text-rose-200" : "text-ui-fg2"}`}>
+              <div className={`flex flex-wrap items-center gap-2 text-[12px] ${brand.error ? "text-rose-200" : "text-ui-fg2"}`}>
                 <span>{note}</span>
                 {brand.error && <button type="button" onClick={again} disabled={!onOp || reading} className={link}>{reading ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />} Réessayer</button>}
                 {!brand.error && !brand.count && !brand.past && <button type="button" onClick={() => onOp?.({ read: { brand: brand.name, past: true } })} disabled={!onOp || reading} className={link}>{reading && <Loader2 className="w-3 h-3 animate-spin" />} Voir les pubs passées</button>}
@@ -59,7 +59,7 @@ export function LibraryBody({ card, width, selected, busy, onOp, onAction, onHov
             )}
             {s.shown.length > 0 && (
               <Creatives cardId={card.id} items={card.items} only={s.shown} solo={!several} width={width} selected={selected} busy={busy} onAction={onAction} onHover={onHover}
-                gone={<span className="flex flex-col items-center gap-1.5 text-[11px] text-ui-fg2">Image expirée<button type="button" onClick={(e) => { e.stopPropagation(); again(); }} disabled={!onOp || reading} className={link}>{reading ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />} Relancer</button></span>} />
+                gone={<span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-ui-raised text-[11px] text-ui-fg2">Image expirée<button type="button" onClick={(e) => { e.stopPropagation(); again(); }} disabled={!onOp || reading} className={link}>{reading ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />} Relancer</button></span>} />
             )}
           </section>
         );

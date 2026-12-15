@@ -436,6 +436,8 @@ export function asksVariations(t: string): boolean {
   return /\b(declines?|decliner|declinez|declinons)\b/.test(t) || MAKE_VERBS.test(t) || CREA_WORDS.test(t) || COUNT_WORDS.test(t) || /\b(lance|prepare|ouvre|montre|veux)\b/.test(t) || t.split(" ").length <= 4;
 }
 const LIKE_THIS = /\b(comme ca|comme celle (la|ci)|comme celles (la|ci)|dans le meme esprit|du meme genre|dans le meme style|du meme style|similaires?|pareils?|pareilles?|variantes?|declinaisons?|la meme|les memes|dans cette veine|sur ce modele|sur cette base|a partir de (ca|celle (la|ci)|celles (la|ci))|qui font ca|comme (la|les) (premiere|deuxieme|derniere|precedente)s?)\b/;
+/** « Comme ça », « dans le même style » : from what is on screen, whatever the sentence around it. */
+export const asksLikeThis = (t: string): boolean => LIKE_THIS.test(t) && !METRIC_WORDS.test(t);
 const COUNT_WORDS = /\b(un|une|deux|trois|quatre|1|2|3|4|d autres|des autres|autres?|plusieurs)\b/;
 const COMPARE_WORDS = /\b(compare|compares|comparer|comparons|comparaison|versus|vs|par rapport a|par rapport au|et (la |le )?(semaine|mois) d avant|c etait comment|face a)\b/;
 const PREVIOUS_WORDS = /\b(periode d avant|periode precedente|d avant|precedente?|avant)\b/;

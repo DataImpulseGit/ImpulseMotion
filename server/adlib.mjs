@@ -70,7 +70,8 @@ function extractInPage(max) {
     for (let depth = 0; el && depth < 14; depth++, el = el.parentElement) {
       const txt = el.innerText || "";
       if ((txt.match(/(?:ID dans la biblioth[èe]que|Identifiant de la biblioth[èe]que|Library ID)\s*:?\s*\d{6,}/g) || []).length > 1) break;
-      if (/(Début de diffusion|Started running)/.test(txt) && (el.querySelector("img, video") || depth > 8)) card = el;
+      // The widest block holding this ad alone, its picture loaded or not yet.
+      if (/(Début de diffusion|Started running)/.test(txt)) card = el;
     }
     if (!card) continue;
     seen.add(id);
@@ -85,8 +86,13 @@ function extractInPage(max) {
     const lines = txt.split("\n").map(clean).filter(Boolean);
     const idx = lines.findIndex((l) => /(ID dans la biblioth|Identifiant de la biblioth|Library ID)/.test(l));
     const after = lines.slice(idx + 1).filter((l) => !labels.test(l) && !/^(https?:\/\/|[a-z0-9.-]+\.[a-z]{2,}$)/i.test(l));
-    const pageName = after.find((l) => l.length <= 60) || "";
-    const body = after.filter((l) => l !== pageName).sort((a, b) => b.length - a.length)[0] || "";
+    // The advertiser is the line above « Sponsorisé », even when it looks like an address (« Greenweez.com »); its text comes right below.
+    const sp = lines.findIndex((l, i) => i > idx && /^(Sponsorisé|Sponsored)$/i.test(l));
+    const above = sp > idx + 1 ? lines[sp - 1] : "";
+    const pageName = above && above.length <= 80 && !labels.test(above) ? above : after.find((l) => l.length <= 60) || "";
+    const below = sp > 0 ? lines.slice(sp + 1).filter((l) => !labels.test(l)) : [];
+    const stop = below.findIndex((l) => /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(l));
+    const body = (stop > 0 ? below.slice(0, stop).join(" ") : "") || after.filter((l) => l !== pageName).sort((a, b) => b.length - a.length)[0] || "";
     const domain = (txt.match(/\b(?:[a-z0-9-]+\.)+(?:fr|com|io|co|net|org|eu|shop|store|be|ch)\b/i) || [])[0] || null;
     out.push({ id, pageName, body: body.slice(0, 500), started, platforms, image: big ? big.src : poster, video: video ? (video.currentSrc || video.src || video.querySelector("source")?.src || null) : null, poster, avatar: avatar ? avatar.src : null, domain: domain ? domain.toLowerCase() : null, snapshot: `https://www.facebook.com/ads/library/?id=${id}` });
     if (out.length >= max) break;
