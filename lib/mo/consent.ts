@@ -54,9 +54,9 @@ const RESERVE = /\b(?:non|pas|mais|sauf|attends?|attendez|annule|annuler|stop|ar
 
 const HQ = "(?:hq|h q|hache q|hache cu|ache cu|ach q|la memoire de l agence|le journal|la fiche)";
 const TO_HQ = `(?:(?:dans|sur) ${HQ}|au journal|a la fiche|a la memoire de l agence)`;
-/** The act named, the whole sentence (fillers and leading « oui » removed). */
+/** The act named, the whole sentence (fillers and leading « oui » removed). The one capture of hq_write is the destination (`namesOtherPlace`). */
 const NAMED: Record<ConsentAct, RegExp> = {
-  hq_write: new RegExp(`^(?:je )?(?:confirme (?:l |la |le )?(?:ecriture|enregistrement|note|ajout|entree|skill|connaissance|proposition)(?: ${TO_HQ})?|(?:confirme|enregistre|ecris|ajoute|consigne|note|sauvegarde|mets)(?: le| la| les| ca| cela| tout)?(?: ${TO_HQ})(?: (?:de|du|d) [a-z0-9 ]{2,40})?)$`),
+  hq_write: new RegExp(`^(?:je )?(?:confirme (?:l |la |le )?(?:ecriture|enregistrement|note|ajout|entree|skill|connaissance|proposition)(?: ${TO_HQ})?|(?:confirme|enregistre|ecris|ajoute|consigne|note|sauvegarde|mets)(?: le| la| les| ca| cela| tout)?(?: ${TO_HQ})(?: ((?:de|du|d) [a-z0-9 ]{2,40}))?)$`),
   meta_publish: /^(?:je )?(?:confirme (?:la )?(?:publication|pub|publicite|annonce)(?: (?:en pause|sur meta))*|publie (?:la|le|la pub|la publicite|l annonce)(?: (?:en pause|sur meta))*)$/,
   factory_generate: /^(?:je )?(?:confirme (?:la )?generation(?: des (?:visuels|images))?|(?:genere|lance)(?: les| la)? (?:visuels|images|generation)(?: des (?:visuels|images))?)$/,
   factory_publish: /^(?:je )?(?:confirme (?:la )?publication(?: des (?:visuels|gardees|pubs))?(?: (?:en pause|sur meta))*|publie (?:les |les visuels |les pubs )?(?:gardees|gardes|visuels|pubs)(?: (?:en pause|sur meta))*)$/,
@@ -85,6 +85,26 @@ export function readConsent(message: { content: string; via?: MoVia }, act: Cons
   if (toMo) return { ok: true };
   if (!YES.test(core)) return { ok: false, reason: "none" };
   return spoken ? { ok: false, reason: "too_vague" } : { ok: true };
+}
+
+/** « du client », « de l'agence » : a place, but no one in particular. */
+const ANY_PLACE = /^(?:client|projet|dossier|(?:l )?agence)$/;
+
+/**
+ * The destination the sentence names (« au journal de LPEV ») when it is not
+ * one of `names`, the client and the folder of what waits; null when it names
+ * none, a generic one, or the right one. « Ajoute-le au journal de LPEV » over a
+ * text prepared for Naturalia corrects the destination: it agrees to nothing.
+ * A name that is not recognised counts as another one.
+ */
+export function namesOtherPlace(content: string, names: Array<string | null | undefined>): string | null {
+  const said = NAMED.hq_write.exec(bare(fold(content)))?.[1];
+  if (!said) return null;
+  const place = said.replace(/^(?:de|du|d) /, "").replace(/^(?:(?:le|l) )?(?:client|projet|dossier) (?=.)/, "");
+  if (ANY_PLACE.test(place)) return null;
+  // « du Barth » = « de Le Barth ».
+  const forms = said.startsWith("du ") ? [place, `le ${place}`] : [place];
+  return names.some((n) => n && forms.includes(fold(n))) ? null : place;
 }
 
 /**
