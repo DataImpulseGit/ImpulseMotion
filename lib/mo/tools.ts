@@ -13,6 +13,7 @@
  *   competitor_ads     the ads a brand runs right now (Meta Ad Library, public page read by the relay), posted as a card
  *   keep_template      one of them kept as a template (swipe file) of the client, analysed by the AI
  *   hq_write           a write in HQ, prepared as a card then confirmed by the person (lib/mo/hq-write.ts)
+ *   mail_compose       a mail laid as a card, opened in the Gmail of the person connected, who sends it (lib/mo/mail.ts)
  *   brand_playbook / factory_propose / factory_approve / factory_generate   the fabrique de statics (lib/mo/factory-tools.ts)
  *
  * Every tool takes `client` = a name said out loud or an id; it is resolved
@@ -61,13 +62,14 @@ import { HqWriteError, confirmHqWrite, hqWriteDeps, prepareHqWrite } from "@/lib
 import type { MoCard, MoCardSpec } from "@/lib/mo/model";
 import { creativeFigures, MONTHLY_BADGES, MONTHLY_LISTS, PLATFORM_LABELS, applyMonthlyEdit, capitalize, comparisonRanges, describeMonthly, lastCompleteMonth, moMayWrite, monthLabel, monthlyChecks, parseMonth, sanitizeMonthlyDoc, type MonthlyCreative, type MonthlyDoc, type MonthlyEdit, type MonthlyListKey, type MonthlyTable } from "@/lib/mo/monthly";
 import { sanitizeShareEmails } from "@/lib/mo/monthly-emails";
+import { isEmptyMail, sanitizeMail } from "@/lib/mo/mail";
 import { monthlyFigures, withFreshFigures, type FigureReads } from "@/lib/mo/monthly-figures";
 import { int, money, pct, times as x } from "@/lib/mo/format";
 import { parseDisplayNumber } from "@/lib/sheet-values";
 import type { Playbook, PlaybookCandidate } from "@/lib/creas/playbook-doc";
 import { brandPlaybook, factoryApprove, factoryGenerate, factoryPropose, factoryPublish, factoryVariations, type FactoryToolDeps } from "@/lib/mo/factory-tools";
 
-export const MO_TOOL_NAMES = ["creatives", "metrics", "creative_metrics", "generate_creatives", "meta_targets", "meta_publish_ad", "competitor_ads", "variations_open", "keep_template", "brand_playbook", "factory_propose", "factory_approve", "factory_generate", "factory_variations", "factory_publish", "table_format", "monthly_start", "monthly_write", "hq_write"] as const;
+export const MO_TOOL_NAMES = ["creatives", "metrics", "creative_metrics", "generate_creatives", "meta_targets", "meta_publish_ad", "competitor_ads", "variations_open", "keep_template", "brand_playbook", "factory_propose", "factory_approve", "factory_generate", "factory_variations", "factory_publish", "table_format", "monthly_start", "monthly_write", "hq_write", "mail_compose"] as const;
 export type MoToolName = (typeof MO_TOOL_NAMES)[number];
 
 export interface MoToolContext {
@@ -877,6 +879,7 @@ export async function runMoTool(ctx: MoToolContext, tool: string, args: unknown)
     case "monthly_start": return monthlyStart(ctx, a);
     case "monthly_write": return monthlyWrite(ctx, a);
     case "hq_write": return hqWrite(ctx, a);
+    case "mail_compose": return mailCompose(ctx, a);
     case "brand_playbook": return brandPlaybook(factoryDeps(ctx), a);
     case "factory_propose": return factoryPropose(factoryDeps(ctx), a);
     case "factory_approve": return factoryApprove(factoryDeps(ctx), a);
@@ -1013,6 +1016,27 @@ export async function hqWrite(ctx: MoToolContext, a: Args): Promise<ToolResult> 
     if (e instanceof HqWriteError) throw new MoToolError(e.message, e.status);
     throw e;
   }
+}
+
+/** A mail on a card (new, or the one given rewritten: a field left out is kept). It opens in the person's own Gmail; nothing is sent from here. */
+export async function mailCompose(ctx: MoToolContext, a: Args): Promise<ToolResult> {
+  const cardId = str(a.card, 24);
+  const old = cardId ? parseMoCards((await loadBoard(ctx.boardId, ctx.userId))?.cardsJson).find((c) => c.id === cardId)?.mailDraft : undefined;
+  if (cardId && !old) throw new MoToolError(`La carte ${cardId} n'est pas un mail.`, 404);
+  const { mail, refused } = sanitizeMail({ to: a.to ?? old?.to, cc: a.cc ?? old?.cc, subject: a.subject ?? old?.subject, body: a.body ?? old?.body });
+  const client = !cardId && str(a.client) ? (await resolveClient(ctx, a.client)).client : null;
+  const empty = isEmptyMail(mail);
+  const title = empty ? "Ma boîte Gmail" : `Mail : ${mail.subject || "sans objet"}`.slice(0, 90);
+  const card: MoCardSpec = { type: "note", title, markdown: empty ? "Ouvre ta boîte Gmail." : "Mail préparé, pas envoyé.", mailDraft: mail, ...(client ? { clientId: client.id, clientName: client.name } : {}) };
+  const id = cardId
+    ? (await updateMoCard(ctx.boardId, cardId, (c) => (c.mailDraft ? ({ ...c, title, markdown: card.markdown, mailDraft: mail } as MoCard) : null)))?.id
+    : (await postMoCards(ctx.boardId, [card]))[0];
+  if (!id) throw new MoToolError("La carte n'a pas pu être posée.", 500);
+  return {
+    [cardId ? "updated_card" : "posted_card"]: id,
+    ...(refused.length ? { refused_addresses: refused } : {}),
+    posted: empty ? "Le bouton vers sa boîte Gmail est sur la carte : dis-lui de cliquer." : "Le mail n'est PAS envoyé. La personne l'ouvre dans son Gmail avec le bouton de la carte, puis l'envoie elle-même. Ne recopie pas le texte.",
+  };
 }
 
 const LIST_ARGS: Record<string, MonthlyListKey> = { previous: "previous", done: "done", todo: "todo", learnings: "learnings", next_steps: "nextSteps", budget: "budget" };

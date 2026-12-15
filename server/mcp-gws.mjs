@@ -431,7 +431,7 @@ function outgoingRefusal({ tokens, params, body, flags, isWrite, method }) {
   if (FILE_SERVICES.has(service) || service === "tasks") return null;
   if (service === "gmail") {
     if (method.startsWith("+") ? DRAFT_HELPERS.has(method) && flags?.draft === true : MAIL_WRITES.test(path_)) return null;
-    return "Refusé : dans une conversation de Mo, un mail reste un brouillon. Prépare-le avec flags.draft=true (« gmail +send », « +reply ») ou « gmail users drafts create », puis dis à la personne qu'il l'attend dans les brouillons de " + EXPECTED_EMAIL + " : c'est elle qui l'envoie. Les réglages de la boîte (transfert, filtres, délégation) ne se changent pas d'ici.";
+    return "Refusé : dans une conversation de Mo, un mail reste un brouillon. Un nouveau mail : mo mail_compose, qui s'ouvre dans le Gmail de la personne. Une réponse dans la boîte partagée : prépare-la avec flags.draft=true (« gmail +send », « +reply ») ou « gmail users drafts create », puis dis à la personne qu'elle l'attend dans les brouillons de " + EXPECTED_EMAIL + " : c'est elle qui l'envoie. Les réglages de la boîte (transfert, filtres, délégation) ne se changent pas d'ici.";
   }
   if (service === "calendar" && CALENDAR_WRITES.test(path_)) {
     const guests = [...valuesOf(flags, ATTENDEES), ...valuesOf(body, ATTENDEES), ...valuesOf(params, ATTENDEES)].flatMap((g) => (typeof g === "string" ? g.split(/[,;]/) : g && typeof g === "object" ? [g.email] : [g]));
