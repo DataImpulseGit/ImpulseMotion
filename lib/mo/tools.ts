@@ -40,7 +40,7 @@ import { ensureClientSubfolder, uploadToFolder } from "@/lib/clients/drive";
 import { executeAction, hqProjectOf, pilotWritesOpen, prepareAction, type PilotSession } from "@/lib/pilot/service";
 import { adIdentities } from "@/lib/pilot/new-ad";
 import { CALL_TO_ACTIONS } from "@/lib/meta-write";
-import { loadBoard, mergeCreativeMetrics, parseMoCards, postMoCards, rewriteMoCard } from "@/lib/mo/thread";
+import { loadBoard, mergeCreativeMetrics, parseMoCards, postMoCards, rewriteMoCard, updateMoCard } from "@/lib/mo/thread";
 import { SHEET_COLORS, SHEET_OPS, columnLetter, describeSheetView, sanitizeSheetView, visibleRows, type MoSheetView } from "@/lib/mo/sheet";
 import { searchAdLibrary } from "@/lib/creas/ad-library";
 import { analyseTemplate } from "@/lib/creas/analysis";
@@ -49,7 +49,10 @@ import { dataUriToRelayImage } from "@/lib/creas/media";
 import { relayUpload } from "@/lib/studio";
 import { HqWriteError, confirmHqWrite, hqWriteDeps, prepareHqWrite } from "@/lib/mo/hq-write";
 import type { MoCard, MoCardSpec } from "@/lib/mo/model";
-import { creativeFigures, MONTHLY_BADGES, MONTHLY_LISTS, PLATFORM_LABELS, applyMonthlyEdit, capitalize, describeMonthly, lastCompleteMonth, monthLabel, monthRange, monthlyChecks, parseMonth, sanitizeMonthlyDoc, type MonthlyCreative, type MonthlyDoc, type MonthlyKpi, type MonthlyListKey, type MonthlySection, type MonthlyTable } from "@/lib/mo/monthly";
+import { creativeFigures, MONTHLY_BADGES, MONTHLY_LISTS, PLATFORM_LABELS, applyMonthlyEdit, capitalize, comparisonRanges, describeMonthly, lastCompleteMonth, moMayWrite, monthLabel, monthlyChecks, parseMonth, sanitizeMonthlyDoc, type MonthlyCreative, type MonthlyDoc, type MonthlyEdit, type MonthlyListKey, type MonthlyTable } from "@/lib/mo/monthly";
+import { sanitizeShareEmails } from "@/lib/mo/monthly-emails";
+import { monthlyFigures, withFreshFigures, type FigureReads } from "@/lib/mo/monthly-figures";
+import { int, money, pct, times as x } from "@/lib/mo/format";
 import { parseDisplayNumber } from "@/lib/sheet-values";
 import type { Playbook, PlaybookCandidate } from "@/lib/creas/playbook-doc";
 import { brandPlaybook, factoryApprove, factoryGenerate, factoryPropose, factoryPublish, factoryVariations, type FactoryToolDeps } from "@/lib/mo/factory-tools";
@@ -117,11 +120,6 @@ function fmtDay(iso: string): string {
 }
 
 // ── French formatting (what goes on the cards) ───────────────────────────────
-
-const money = (v: number, cur: string | null) => `${new Intl.NumberFormat("fr-FR", { maximumFractionDigits: v >= 100 ? 0 : 2, minimumFractionDigits: 0 }).format(v)} ${cur === "EUR" || !cur ? "€" : cur}`;
-const pct = (v: number) => `${new Intl.NumberFormat("fr-FR", { maximumFractionDigits: v >= 10 ? 1 : 2 }).format(v)} %`;
-const int = (v: number) => new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 0 }).format(v);
-const x = (v: number) => `${new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 }).format(v)}×`;
 
 /** Metrics as the model should print them, nothing invented: a zero ratio is « — ». */
 export function frMetrics(m: Metrics, cur: string | null): Record<string, string> {
@@ -829,13 +827,9 @@ export async function runMoTool(ctx: MoToolContext, tool: string, args: unknown)
 
 // ── The monthly workshop (lib/mo/monthly.ts) ─────────────────────────────────
 
-type KpiSpec = Extract<MoCardSpec, { type: "kpis" }>;
 type TableSpec = Extract<MoCardSpec, { type: "table" }>;
 type CreativesSpec = Extract<MoCardSpec, { type: "creatives" }>;
 const specsOf = (r: ToolResult | null): MoCardSpec[] => (r && Array.isArray(r.card_specs) ? (r.card_specs as MoCardSpec[]) : []);
-/** « +12 % vs période préc. » → « +12 % » : the reference is said once, in the document's comparison label. */
-const shortDelta = (d: string | undefined) => (d ? d.replace(/\s*vs période préc\.?/i, "").replace(/^= ?/, "=").trim() : undefined);
-const kpisOf = (specs: MoCardSpec[]): MonthlyKpi[] => ((specs.find((c): c is KpiSpec => c.type === "kpis")?.items ?? []).slice(0, 8).map((k) => ({ label: k.label, value: k.value, ...(shortDelta(k.delta) ? { delta: shortDelta(k.delta)! } : {}), ...(k.tone ? { tone: k.tone } : {}) })));
 const tableOf = (specs: MoCardSpec[], title: RegExp, rows = 8, cols = 6): MonthlyTable | undefined => {
   const t = specs.find((c): c is TableSpec => c.type === "table" && title.test(c.title));
   return t && t.rows.length ? { columns: t.columns.slice(0, cols), rows: t.rows.slice(0, rows).map((r) => r.slice(0, cols)) } : undefined;
@@ -852,62 +846,79 @@ export function monthlyTopCreatives(items: CreativesSpec["items"], platform: str
     .map(({ it }) => ({ name: it.name, ...(it.image ? { image: it.image } : {}), ...(it.adId ? { adId: it.adId } : {}), ...(it.assetId ? { assetId: it.assetId } : {}), platform, metrics: creativeFigures(it.metrics) }));
 }
 
+/** Where the figures of a client's monthly come from: totals on the platforms, campaigns and creatives in the warehouse. */
+function monthlyReads(ctx: MoToolContext, client: ClientRef, range: { since: string; until: string }): FigureReads {
+  const base = { client: client.id, since: range.since, until: range.until, post: false };
+  return {
+    days: (platform, id, r) => liveAccountDays(platform as WarehousePlatform, id.replace(/^act_/, "").replace(/-/g, ""), r, 25_000),
+    campaigns: async (platform) => { const r = await metrics(ctx, { ...base, platform, by: "campaign", compare: false }); const table = tableOf(specsOf(r), /^Par campagne/); return { currency: typeof r.currency === "string" ? r.currency : null, ...(table ? { table } : {}) }; },
+    creatives: async (platform) => monthlyTopCreatives(specsOf(await creatives(ctx, { ...base, platform, sort: "spend", limit: 12, group: "creative" })).find((c): c is CreativesSpec => c.type === "creatives")?.items ?? [], platform),
+  };
+}
+/** The logs say how long each reading took; never the client, never a figure. */
+const monthlySteps = () => { const steps: string[] = []; return { log: (step: string, ms: number, ok: boolean) => { steps.push(`${step} ${ms} ms${ok ? "" : " (échec)"}`); }, steps }; };
+
+type MonthlyCard = Extract<MoCard, { type: "monthly" }>;
+const monthliesOf = async (ctx: MoToolContext): Promise<MonthlyCard[]> => {
+  const board = await loadBoard(ctx.boardId, ctx.userId);
+  if (!board) throw new MoToolError("Tableau introuvable.", 404);
+  return parseMoCards(board.cardsJson).filter((c): c is MonthlyCard => c.type === "monthly");
+};
+
 /**
  * « Prépare le monthly d'octobre de Naturalia » : the monthly card of a client for a month, its sections pre-filled with
- * the figures (all channels, since January, each channel by campaign) and the creatives that carried the spend.
- * The messages are left to write — by the consultant, or by Mo with monthly_write once the context of the month is given.
+ * the figures (lib/mo/monthly-figures.ts) and the creatives that carried the spend. The texts follow by themselves: the
+ * card asks for them as soon as it is on the board (doc.writing « todo », lib/mo/monthly-writer.ts). A monthly of the
+ * same client and month already there is shown again, never doubled.
  */
 export async function monthlyStart(ctx: MoToolContext, a: Args): Promise<ToolResult> {
+  const t0 = Date.now();
   const { client } = await resolveClient(ctx, a.client);
   const today = isoParis(new Date());
   const month = (str(a.month, 40) ? parseMonth(str(a.month, 40), today) : null) ?? lastCompleteMonth(today);
   if (month > today.slice(0, 7)) throw new MoToolError(`${capitalize(monthLabel(month))} n'a pas commencé.`);
-  const full = monthRange(month);
-  const range = { since: full.since, until: full.until > today ? shift(today, -1) : full.until };
-  if (range.until < range.since) throw new MoToolError(`${capitalize(monthLabel(month))} vient de commencer : pas encore de journée complète.`);
-  const platforms = [...new Set(client.accounts.map((x) => x.platform as string))].filter((p) => p in PLATFORM_LABELS);
-  if (!platforms.length) throw new MoToolError(`${client.name} n'a pas de compte publicitaire rattaché.`, 404);
-  const quiet = async (fn: () => Promise<ToolResult>): Promise<ToolResult | null> => { try { return await fn(); } catch (e) { console.warn("[mo/monthly]", e instanceof Error ? e.message : e); return null; } };
-  const base = { client: client.id, since: range.since, until: range.until, post: false };
-  const [overall, ytd, perPlatform] = await Promise.all([
-    quiet(() => metrics(ctx, { ...base, platform: "all" })),
-    month.endsWith("-01") ? Promise.resolve(null) : quiet(() => metrics(ctx, { ...base, since: `${month.slice(0, 4)}-01-01`, platform: "all", compare: false })),
-    Promise.all(platforms.map(async (pl) => ({
-      platform: pl,
-      figures: await quiet(() => metrics(ctx, { ...base, platform: pl, by: "campaign" })),
-      // Search ads have no visual: creatives are shown for the channels that have some.
-      creas: pl === "google" ? null : await quiet(() => creatives(ctx, { ...base, platform: pl, sort: "spend", limit: 12, group: "creative" })),
-    }))),
-  ]);
-  if (!overall && perPlatform.every((p) => !p.figures)) throw new MoToolError(`Je n'ai pas pu lire les chiffres de ${client.name} sur ${monthLabel(month)}.`, 502);
-  const days = Math.round((Date.parse(range.until) - Date.parse(range.since)) / 86_400_000) + 1;
-  const m = monthLabel(month);
-  const sections: MonthlySection[] = [{ id: "contexte", kind: "context", title: "Remise en contexte", lists: {} }];
-  const overallSpecs = specsOf(overall);
-  sections.push({ id: "global", kind: "overview", title: "Vue globale", kpis: kpisOf(overallSpecs), ...(tableOf(overallSpecs, /^Par plateforme/) ? { table: tableOf(overallSpecs, /^Par plateforme/)! } : {}), lists: {} });
-  if (ytd) sections.push({ id: "annee", kind: "ytd", title: "Depuis le début de l'année", kpis: kpisOf(specsOf(ytd)), ...(tableOf(specsOf(ytd), /^Par plateforme/) ? { table: tableOf(specsOf(ytd), /^Par plateforme/)! } : {}), lists: {} });
-  const missing: string[] = [];
-  for (const p of perPlatform) {
-    const name = PLATFORM_LABELS[p.platform];
-    const specs = specsOf(p.figures);
-    if (!specs.length) { missing.push(name); continue; }
-    sections.push({ id: p.platform, kind: "channel", platform: p.platform, title: `Détail ${name}`, kpis: kpisOf(specs), ...(tableOf(specs, /^Par campagne/) ? { table: tableOf(specs, /^Par campagne/)! } : {}), lists: {} });
-    const items = specsOf(p.creas).find((c): c is CreativesSpec => c.type === "creatives")?.items ?? [];
-    if (p.platform !== "google") sections.push({ id: `creas-${p.platform}`, kind: "creatives", platform: p.platform, title: `Créas ${name}`, creatives: monthlyTopCreatives(items, p.platform), lists: {} });
+  const ranges = comparisonRanges(month, today);
+  if (!ranges) throw new MoToolError(`${capitalize(monthLabel(month))} vient de commencer : pas encore de journée complète.`);
+  const same = (id: string) => id === client.id || id === client.clientId || client.aliasIds.includes(id) || client.dashboardIds.includes(id);
+  const there = (await monthliesOf(ctx)).find((c) => c.doc.month === month && same(c.doc.clientId));
+  if (there) {
+    if (there.minimized) await rewriteMoCard(ctx.boardId, there.id, (c) => ({ ...c, minimized: false }));
+    return { client: { id: client.id, name: client.name }, month, existing_card: there.id, note: "Ce monthly est DÉJÀ sur le tableau : rien n'a été recréé. Dis-le en une phrase." };
   }
-  sections.push({ id: "suite", kind: "next", title: "Budget & next steps", lists: {} });
-  const doc = sanitizeMonthlyDoc({ clientId: client.id, clientName: client.name, month, period: range, compareLabel: `vs les ${days} jours précédents`, context: str(a.context, 2000), nextDate: "", sections });
+  if (!client.accounts.some((x) => x.platform in PLATFORM_LABELS)) throw new MoToolError(`${client.name} n'a pas de compte publicitaire rattaché.`, 404);
+  const { log, steps } = monthlySteps();
+  const figures = await monthlyFigures(client.accounts, ranges, monthlyReads(ctx, client, ranges.period), log);
+  console.log(`[mo/monthly] chiffres et créas ${Date.now() - t0} ms · ${steps.join(" · ")}`);
+  if (!figures) throw new MoToolError(`${client.name} n'a rien dépensé en ${monthLabel(month)} : il n'y a pas de monthly à faire.`, 404);
+  const at = new Date().toISOString();
+  // No figure at all: nothing to write about yet. The card says which platform is silent, « Réessayer » asks again.
+  const some = figures.sections.some((s) => s.kpis?.length);
+  const doc = sanitizeMonthlyDoc({ clientId: client.id, clientName: client.name, month, period: ranges.period, compareLabel: figures.compareLabel, context: str(a.context, 2000), nextDate: "", sections: figures.sections, ...(some ? { writing: { state: "todo", at } } : {}) });
   if (!doc) throw new MoToolError("Le monthly n'a pas pu être préparé.", 500);
-  const spec: MoCardSpec = { type: "monthly", clientId: client.id, clientName: client.name, title: `Monthly ${client.name} — ${capitalize(m)}`, subtitle: `${range.since} → ${range.until} · ${doc.compareLabel}`, doc };
+  const spec: MoCardSpec = { type: "monthly", clientId: client.id, clientName: client.name, title: `Monthly ${client.name} — ${capitalize(monthLabel(month))}`, subtitle: `${doc.period.since} → ${doc.period.until}${doc.compareLabel ? ` · ${doc.compareLabel}` : ""}`, doc };
   const posted = a.post !== false ? await postMoCards(ctx.boardId, [spec]) : [];
   return {
-    client: { id: client.id, name: client.name }, month, period: range,
+    client: { id: client.id, name: client.name }, month, period: ranges.period, compare: doc.compareLabel || "aucune activité à comparer",
     ...(posted.length ? { posted_card: posted[0], posted: "La carte « monthly » est DÉJÀ sur le tableau, avec ses chiffres et ses créas : ne la recopie pas." } : {}),
     ...(a.post === false ? { card_specs: [spec] } : {}),
-    sections: doc.sections.map((s) => ({ id: s.id, kind: s.kind, ...(s.platform ? { platform: s.platform } : {}), kpis: s.kpis?.map((k) => `${k.label} ${k.value}${k.delta ? ` (${k.delta})` : ""}`), ...(s.creatives ? { creatives: s.creatives.map((c) => c.name) } : {}) })),
-    ...(missing.length ? { missing: `Chiffres non lus pour : ${missing.join(", ")} (dis-le).` } : {}),
-    next: "Demande à la personne le CONTEXTE du mois (ce qui a changé : budget, lancements, offres, incidents) et les next steps du mois précédent, puis rédige avec monthly_write. Elle peut glisser d'autres créas depuis une carte de créas, donner un verdict à chacune, et publier en Google Slides depuis la carte.",
+    sections: doc.sections.map((s) => ({ id: s.id, kind: s.kind, ...(s.platform ? { platform: s.platform } : {}), ...(s.error ? { error: s.error } : {}), kpis: s.kpis?.map((k) => `${k.label} ${k.value}${k.delta ? ` (${k.delta})` : ""}`), ...(s.creatives ? { creatives: s.creatives.map((c) => c.name) } : {}) })),
+    silent: figures.silent,
+    ...(figures.silent.length ? { missing: `N'ont pas répondu : ${figures.silent.join(", ")} (dis-le ; la carte a un bouton « Réessayer »).` } : {}),
+    next: "Les titres, learnings et next steps s'écrivent TOUT SEULS sur la carte dans la minute : ne les rédige pas. Demande seulement ce qui a changé ce mois-ci (budget, lancements, offres, incidents) : la personne l'écrit en haut de la carte, ou te le dit et tu le notes avec monthly_write (context).",
   };
+}
+
+/** « Réessayer » on a monthly whose platform was silent: the figures are read again, everything written stays. */
+export async function monthlyRefresh(ctx: MoToolContext, doc: MonthlyDoc): Promise<{ apply: (current: MonthlyDoc) => MonthlyDoc; silent: string[] }> {
+  const t0 = Date.now();
+  const { client } = await resolveClient(ctx, doc.clientId);
+  const ranges = comparisonRanges(doc.month, isoParis(new Date()));
+  if (!ranges) throw new MoToolError("Ce mois n'a pas encore de journée complète.");
+  const { log, steps } = monthlySteps();
+  const fresh = await monthlyFigures(client.accounts, ranges, monthlyReads(ctx, client, ranges.period), log);
+  console.log(`[mo/monthly] relecture des chiffres ${Date.now() - t0} ms · ${steps.join(" · ")}`);
+  if (!fresh) throw new MoToolError("Aucune dépense sur ce mois.", 404);
+  return { silent: fresh.silent, apply: (current) => sanitizeMonthlyDoc({ ...withFreshFigures(current, fresh), period: ranges.period }) ?? current };
 }
 
 /** Writes in HQ: `confirm` alone never writes, the agreement is read from the board (lib/mo/hq-write.ts). */
@@ -945,29 +956,36 @@ const LIST_ARGS: Record<string, MonthlyListKey> = { previous: "previous", done: 
 
 /**
  * Mo writes on a monthly card what the person asked for: the context, titles (a message, not a theme), learnings and
- * next steps of sections, the verdict of creatives. Only what is given changes; the answer says what the review still flags.
+ * next steps of sections, the verdict of creatives. Only what is given changes, and never a text the person wrote
+ * (applyMonthlyEdit, « mo »). `share_with` fills the sharing panel: it shares nothing, only the click on the card does.
  */
 export async function monthlyWrite(ctx: MoToolContext, a: Args): Promise<ToolResult> {
   const cardId = str(a.card, 24);
-  const board = await loadBoard(ctx.boardId, ctx.userId);
-  if (!board) throw new MoToolError("Tableau introuvable.", 404);
-  const monthlies = parseMoCards(board.cardsJson).filter((c): c is Extract<MoCard, { type: "monthly" }> => c.type === "monthly");
+  const monthlies = await monthliesOf(ctx);
   const card = monthlies.find((c) => c.id === cardId) ?? (cardId ? undefined : monthlies[monthlies.length - 1]);
   if (!card) throw new MoToolError(cardId ? `La carte ${cardId} n'est pas un monthly.` : "Aucun monthly sur le tableau : prépare-le d'abord avec monthly_start.", 404);
   let doc: MonthlyDoc = card.doc;
   let changed = 0;
-  if (typeof a.context === "string" && a.context.trim()) { doc = applyMonthlyEdit(doc, { context: a.context }); changed++; }
-  if (typeof a.next_date === "string" && a.next_date.trim()) { doc = applyMonthlyEdit(doc, { nextDate: a.next_date }); changed++; }
-  const unknown: string[] = [];
+  const unknown: string[] = []; const kept: string[] = [];
+  const steps: Array<{ edit: MonthlyEdit; by: "person" | "mo" }> = [];
+  const write = (edit: MonthlyEdit, by: "person" | "mo") => { doc = applyMonthlyEdit(doc, edit, by); steps.push({ edit, by }); changed++; };
+  // The context and the date are the person's words, noted for them.
+  if (typeof a.context === "string" && a.context.trim()) write({ context: a.context }, "person");
+  if (typeof a.next_date === "string" && a.next_date.trim()) write({ nextDate: a.next_date }, "person");
+  const shareWith = Array.isArray(a.share_with) ? sanitizeShareEmails(a.share_with) : null;
+  if (shareWith) {
+    if (!card.doc.deck) throw new MoToolError("Le Google Slides n'existe pas encore : la personne le crée d'abord avec le bouton de la carte.", 409);
+    write({ share: { emails: shareWith, role: a.share_role === "writer" ? "writer" : "reader" } }, "mo");
+  }
   for (const raw of (Array.isArray(a.sections) ? a.sections : []).slice(0, 16)) {
     if (!raw || typeof raw !== "object") continue;
     const x = raw as Args;
     const section = doc.sections.find((s) => s.id === str(x.section, 24));
     if (!section) { unknown.push(str(x.section, 24) || "?"); continue; }
-    if (typeof x.title === "string" && x.title.trim()) { doc = applyMonthlyEdit(doc, { title: { section: section.id, value: x.title } }); changed++; }
+    if (typeof x.title === "string" && x.title.trim()) { if (moMayWrite(section, "title")) write({ title: { section: section.id, value: x.title } }, "mo"); else kept.push(`${section.id} : title`); }
     for (const [arg, key] of Object.entries(LIST_ARGS)) {
       if (!Array.isArray(x[arg]) || !MONTHLY_LISTS[section.kind].includes(key)) continue;
-      doc = applyMonthlyEdit(doc, { list: { section: section.id, key, items: (x[arg] as unknown[]).map((v) => str(v, 280)) } }); changed++;
+      if (moMayWrite(section, key)) write({ list: { section: section.id, key, items: (x[arg] as unknown[]).map((v) => str(v, 280)) } }, "mo"); else kept.push(`${section.id} : ${arg}`);
     }
     for (const b of (Array.isArray(x.badges) ? x.badges : []).slice(0, 8)) {
       if (!b || typeof b !== "object") continue;
@@ -976,15 +994,20 @@ export async function monthlyWrite(ctx: MoToolContext, a: Args): Promise<ToolRes
       const fold = (v: string) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
       const index = list.findIndex((c) => fold(c.name).includes(fold(str(bb.creative, 80))) || c.adId === str(bb.creative, 60));
       if (index < 0 || !(str(bb.badge, 10) in MONTHLY_BADGES)) continue;
-      doc = applyMonthlyEdit(doc, { badge: { section: section.id, index, badge: str(bb.badge, 10) as keyof typeof MONTHLY_BADGES } }); changed++;
+      // A verdict through this tool is one the person said (« cette créa est une winner »).
+      write({ badge: { section: section.id, index, badge: str(bb.badge, 10) as keyof typeof MONTHLY_BADGES } }, "person");
     }
   }
+  const keptNote = "Ces textes ont été écrits par la personne : ils n'ont PAS été changés. Donne-lui ta proposition en une phrase ; elle la met elle-même, ou vide le champ pour que tu puisses l'écrire.";
+  if (!changed && kept.length) return { card: card.id, written: 0, kept_as_written: kept, note: keptNote };
   if (!changed) throw new MoToolError(`Rien à écrire${unknown.length ? ` (sections inconnues : ${unknown.join(", ")})` : ""}. Sections du monthly : ${doc.sections.map((s) => s.id).join(", ")}.`);
-  const final = doc;
-  await rewriteMoCard(ctx.boardId, card.id, (c) => (c.type === "monthly" ? ({ ...c, doc: final, at: new Date().toISOString() } as MoCard) : c));
+  // Played again on the card as it is now: what the person typed meanwhile stays.
+  const saved = await updateMoCard(ctx.boardId, card.id, (c) => (c.type === "monthly" ? ({ ...c, doc: steps.reduce((d, s) => applyMonthlyEdit(d, s.edit, s.by), c.doc), at: new Date().toISOString() } as MoCard) : c));
+  const final = saved?.type === "monthly" ? saved.doc : doc;
   const checks = monthlyChecks(final);
   return {
-    updated_card: card.id, written: changed, ...(unknown.length ? { unknown_sections: unknown } : {}),
+    updated_card: card.id, written: changed, ...(unknown.length ? { unknown_sections: unknown } : {}), ...(kept.length ? { kept_as_written: kept, kept_note: keptNote } : {}),
+    ...(shareWith ? { shared: false, share_panel: "Le panneau de partage est rempli sur la carte. RIEN n'est partagé : seul le clic de la personne sur « Donner l'accès » le fait. Dis-le, sans jamais dire que c'est partagé." } : {}),
     review: checks.length ? checks.slice(0, 10).map((c) => `${c.level === "block" ? "BLOQUANT" : "à revoir"} — ${c.message}`) : "Rien à signaler par la relecture.",
     note: "La carte est déjà à jour à l'écran : dis en une phrase ce que tu as écrit et ce qu'il reste à faire, ne recopie pas le monthly.",
     monthly: describeMonthly(final).slice(0, 3000),

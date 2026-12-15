@@ -6,6 +6,9 @@
  * the model, which answers with cards. Client-safe, pure.
  */
 
+import { monthLabel } from "@/lib/mo/monthly";
+import { readMonthlyShare, readMonthlyStart, type MonthlyShare, type MonthlyStart } from "@/lib/mo/monthly-intents";
+
 export interface IntentClient { id: string; name: string; dashboardId?: string | null; aliases?: string[]; /** Other registry ids of the same client (lib/clients/registry.ts aliasIds). */ aliasIds?: string[] }
 export interface NavIntent { path: string; say: string; label: string; clientName: string | null }
 
@@ -105,6 +108,16 @@ function compactDistance(compactText: string, compactName: string): number | nul
 
 /** The client named in the text (exact, token-prefix, one typo, or a close match once spaces are ignored), or null when none / ambiguous. */
 export function matchClientName(text: string, clients: IntentClient[]): IntentClient | null {
+  const best = scoreClients(text, clients);
+  return best.length && (best.length === 1 || best[0].score !== best[1].score || best[0].c.id === best[1].c.id) ? best[0].c : null;
+}
+/** The clients a name fits equally well (« Saveurs » for two of them), when it does not decide. */
+export function tiedClients(text: string, clients: IntentClient[]): IntentClient[] {
+  const best = scoreClients(text, clients);
+  const top = best.filter((b) => b.score === best[0].score).map((b) => b.c);
+  return top.length > 1 ? top : [];
+}
+function scoreClients(text: string, clients: IntentClient[]): { c: IntentClient; score: number }[] {
   const t = fold(text);
   const words = t.split(" ").filter(Boolean);
   const compactText = t.replace(/ /g, "");
@@ -131,10 +144,7 @@ export function matchClientName(text: string, clients: IntentClient[]): IntentCl
     }
     if (score) best.push({ c, score });
   }
-  if (!best.length) return null;
-  best.sort((a, b) => b.score - a.score);
-  if (best.length > 1 && best[0].score === best[1].score && best[0].c.id !== best[1].c.id) return null;
-  return best[0].c;
+  return best.sort((a, b) => b.score - a.score);
 }
 
 /** The sentence without the client's name (as said, even misheard) so the page noun can be judged alone. */
@@ -160,7 +170,7 @@ export function parseNavIntent(text: string, clients: IntentClient[]): NavIntent
   if (!t || t.length > 140) return null;
   const verb = t.match(NAV_VERBS)?.[1];
   if (!verb) return null;
-  if (DATA_WORDS.test(t)) return null;
+  if (DATA_WORDS.test(t) || parseMonthlyStart(text, clients)) return null;
   const client = matchClientName(t, clients);
   // Remove the client's name to judge the rest of the sentence.
   const rest = client ? stripClientName(t, client) : t;
@@ -195,10 +205,19 @@ export interface QuickPeriodOption { period: QuickPeriod; label: string }
  * sentence so the chosen chip completes it (see `completeQuickAsk`).
  */
 export type QuickAsk =
-  | { kind: "ask"; missing: "client"; question: string; candidates: IntentClient[]; draft: { what: "creatives" | "metrics"; text: string } }
+  | { kind: "ask"; missing: "client"; question: string; candidates: IntentClient[]; draft: { what: "creatives" | "metrics" | "monthly"; text: string } }
   | { kind: "ask"; missing: "period"; question: string; candidates: QuickPeriodOption[]; draft: { what: "creatives" | "metrics"; text: string; client: IntentClient } };
 
-export type QuickResult = QuickIntent | QuickAsk;
+export type QuickResult = QuickIntent | MonthlyStart | QuickAsk;
+
+/** « Fais le monthly de Naturalia pour novembre » (lib/mo/monthly-intents.ts): the start, or the question that is missing. */
+export function parseMonthlyStart(text: string, clients: IntentClient[], now = new Date()): MonthlyStart | Extract<QuickAsk, { missing: "client" }> | null {
+  // A question is not an order, even without its usual words.
+  if (!clients.length || /\?\s*$/.test(text) && !/^\s*(?:mo[,\s]+)?(?:tu peux|peux-tu|peux tu|pourrais-tu|tu pourrais)\b/i.test(text)) return null;
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  const r = readMonthlyStart(fold(text), { one: (t) => matchClientName(t, clients), tied: (t) => tiedClients(t, clients), strip: stripClientName }, today);
+  return r && "missing" in r ? { kind: "ask", missing: "client", question: r.question, candidates: r.candidates.length ? r.candidates : sortedClients(clients), draft: { what: "monthly", text } } : r;
+}
 
 const PERIOD_WORDS: Array<[RegExp, QuickPeriod, string]> = [
   [/\b(aujourd hui|ce jour|today)\b/, "today", "aujourd'hui"],
@@ -235,6 +254,8 @@ export const PERIOD_OPTIONS: QuickPeriodOption[] = [
  * Null for anything else (the model takes over).
  */
 export function parseQuickIntent(text: string, clients: IntentClient[]): QuickResult | null {
+  const monthly = parseMonthlyStart(text, clients);
+  if (monthly) return monthly;
   const t = fold(text);
   if (!t || t.length > 160 || NOT_QUICK.test(t)) return null;
   // « les pubs du concurrent X pour <client> »: the competitor's ads, not the client's (parseFollowUpQuick).
@@ -387,6 +408,8 @@ export type QuickFollowUp =
   | { kind: "competitor_ads"; brands: string[]; client: IntentClient | null; say: string }
   /** « Quels skills a l'agence ? », « liste les skills monthly » : the list the relay already holds. `query` = what is left of the sentence. */
   | { kind: "hq_skills"; query: string; say: string }
+  /** « Partage-le à claire@… » : the sharing panel of the monthly, filled in (lib/mo/monthly-intents.ts). Shares nothing. */
+  | MonthlyShare
   /** « Oui » to the one write in HQ that waits on the board (lib/mo/hq-draft.ts decides, not the sentence alone). */
   | { kind: "hq_confirm"; say: string };
 
@@ -412,6 +435,8 @@ const EXTRA_PERIODS: Array<[RegExp, QuickPeriod, string]> = [[/\b(mois d avant|m
  */
 export function parseFollowUpQuick(text: string, clients: IntentClient[]): QuickFollowUp | null {
   const t = fold(text);
+  const share = readMonthlyShare(text, t);
+  if (share) return share;
   if (!t || t.length > 140) return null;
   const words = t.split(" ").filter(Boolean);
 
@@ -521,6 +546,7 @@ export function ghostTitle(text: string, quick: QuickResult | QuickFollowUp | nu
   if (quick && quick.kind === "compare") return `Chiffres · ${quick.periodLabel}`;
   if (quick && quick.kind === "competitor_ads") return quick.brands.length ? `Pubs ${quick.brands.join(" et ")}` : `Concurrents de ${quick.client?.name ?? "…"}`;
   if (quick && quick.kind === "hq_confirm") return "HQ";
+  if (quick && quick.kind === "monthly_start") return `Monthly ${quick.client.name}${quick.month ? ` · ${monthLabel(quick.month)}` : ""}`;
   if (quick && quick.kind === "hq_skills") return "Skills de l'agence";
   const clean = text.replace(/\s+/g, " ").trim().replace(/^(hello|salut|bonjour|hey|ok)\s+mo[,\s]*/i, "").replace(/^mo[,\s]+/i, "");
   const short = clean.length > 60 ? clean.slice(0, 59).trimEnd() + "…" : clean;

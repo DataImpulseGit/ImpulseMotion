@@ -49,6 +49,9 @@ export const STAFF_CHAT_PROFILE: AiProfile = fromEnv("AI_STAFF_MODEL", "AI_STAFF
 /** Mo (voice, cards): speed first — Sonnet low, few turns. */
 export const MO_PROFILE: AiProfile = fromEnv("AI_MO_MODEL", "AI_MO_EFFORT", { model: "sonnet", effort: "low", maxTurns: 12 });
 
+/** The texts of a monthly (lib/mo/monthly-writer.ts): one call, everything inline, the person is waiting in front of it. */
+export const MONTHLY_WRITE_PROFILE: AiProfile = fromEnv("AI_MONTHLY_MODEL", "AI_MONTHLY_EFFORT", { model: "opus", effort: "low", maxTurns: 1 });
+
 /** HQ client-context lookup before a report (lib/hq-client-context.ts). */
 export const HQ_CONTEXT_PROFILE: AiProfile = fromEnv("AI_HQ_MODEL", "AI_HQ_EFFORT", { model: "sonnet", effort: "low", maxTurns: 15 });
 

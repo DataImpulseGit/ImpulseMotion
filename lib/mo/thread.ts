@@ -252,6 +252,27 @@ export async function rewriteMoCard(boardId: string, cardId: string, fn: (card: 
   return out;
 }
 
+/**
+ * The same, but safe when two writes meet: the card is rewritten only if the board is still the one that was read,
+ * else it is read again. For what lasts (a monthly being written while the person types in it). Null when the card is
+ * gone or the board never stays still.
+ */
+export async function updateMoCard(boardId: string, cardId: string, fn: (card: MoCard) => MoCard | null): Promise<MoCard | null> {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const row = await prisma.moBoard.findUnique({ where: { id: boardId }, select: { cardsJson: true } });
+    if (!row) return null;
+    const cards = parseMoCards(row.cardsJson);
+    const card = cards.find((c) => c.id === cardId);
+    const next = card ? fn(card) : null;
+    if (!card || !next) return null;
+    const out = { ...next, id: card.id, x: card.x, y: card.y, w: card.w, ...(card.h ? { h: card.h } : {}), ...(card.z !== undefined ? { z: card.z } : {}) } as MoCard;
+    const done = await prisma.moBoard.updateMany({ where: { id: boardId, cardsJson: row.cardsJson }, data: { cardsJson: JSON.stringify(cards.map((c) => (c.id === cardId ? out : c))) } });
+    if (done.count === 1) return out;
+    await new Promise((r) => setTimeout(r, 40 * (attempt + 1)));
+  }
+  return null;
+}
+
 /** A line of the journal: what the consultant did on the board without the model (never shown to the model). */
 export async function appendMoAction(boardId: string, action: Omit<MoActionMeta, "at"> & { at?: string }, content?: string): Promise<void> {
   const row = await prisma.moBoard.findUnique({ where: { id: boardId }, select: { messagesJson: true } });

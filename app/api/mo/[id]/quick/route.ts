@@ -26,7 +26,7 @@ import { requireStaff } from "@/lib/auth-helpers";
 import { getAccountScope } from "@/lib/scope";
 import { listClientRegistry } from "@/lib/clients/registry";
 import { runningJobOf } from "@/lib/ai-jobs";
-import { parseFactoryIntent, parseFollowUpQuick, parseQuickIntent, withClientAliases, type FactoryIntent, type IntentClient, type QuickFollowUp, type QuickIntent } from "@/lib/mo/intents";
+import { parseFactoryIntent, parseFollowUpQuick, parseQuickIntent, withClientAliases, type FactoryIntent, type IntentClient, type QuickFollowUp, type QuickResult } from "@/lib/mo/intents";
 import { parseVia, saidAt } from "@/lib/mo/consent";
 import { cardClientOf, cardPeriodOf, warehouseAdOf } from "@/lib/mo/act";
 import { moreLikeThisPrompt } from "@/lib/mo/brief";
@@ -34,7 +34,10 @@ import { addClientCompetitor, getClientCompetitors } from "@/lib/competitors";
 import { competitorChips } from "@/lib/competitors-core";
 import { newCardId, type MoCard, type MoCardSpec } from "@/lib/mo/model";
 import type { LayoutItem } from "@/lib/mo/frames";
-import { loadBoard, parseMoCards, storeMoQuickTurn } from "@/lib/mo/thread";
+import { loadBoard, parseMoCards, storeMoQuickTurn, updateMoCard } from "@/lib/mo/thread";
+import { applyMonthlyEdit, monthLabel } from "@/lib/mo/monthly";
+import { domainsLabel } from "@/lib/mo/monthly-share";
+import { splitByAgency } from "@/lib/mo/monthly-emails";
 import { hqConfirmTarget } from "@/lib/mo/hq-draft";
 import { HqWriteError, confirmHqWrite, hqWriteDeps, moHqRelay } from "@/lib/mo/hq-write";
 import { recordMoTurn } from "@/lib/mo/turns";
@@ -83,7 +86,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // An « ask » (one element missing) is settled in the browser with chips: here it is not a quick ask.
   if (quick?.kind === "ask") return new NextResponse(null, { status: 204 });
   const hqCardId = quick ? null : hqConfirmTarget(message, cards, via);
-  const plan: QuickIntent | QuickFollowUp | FactoryIntent | null = factoryCard && fx ? fx : quick ?? (hqCardId ? { kind: "hq_confirm", say: "" } : null) ?? parseFollowUpQuick(message, clients) ?? (fx && copiesTables.length ? fx : null);
+  const plan: Exclude<QuickResult, { kind: "ask" }> | QuickFollowUp | FactoryIntent | null = factoryCard && fx ? fx : quick ?? (hqCardId ? { kind: "hq_confirm", say: "" } : null) ?? parseFollowUpQuick(message, clients) ?? (fx && copiesTables.length ? fx : null);
   if (!plan) return new NextResponse(null, { status: 204 });
   const copiesCard = factoryCard ?? freshest(copiesTables);
 
@@ -99,6 +102,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   /** A card already on the board changed under the person's eyes: nothing to say out loud (lib/mo/voice.ts shouldSpeak). */
   let rewritten = false;
   let failed = false;
+  /** A card already on the board that answers the sentence: shown, not posted. */
+  let shown: string | null = null;
   try {
     switch (plan.kind) {
       case "factory_approve": case "factory_generate": case "factory_repropose": {
@@ -126,6 +131,30 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           rewritten = !r.error;
           say = r.error ? `Je n'ai pas pu reproposer : ${r.error}` : `${r.proposed ?? 0} copys dans la table, les validés sont restés.`;
         }
+        break;
+      }
+
+      case "monthly_start": {
+        const r = await runMoTool(ctx, "monthly_start", { client: plan.client.id, ...(plan.month ? { month: plan.month } : {}), post: false }) as { month: string; existing_card?: string; silent?: string[] };
+        const name = `${plan.client.name} pour ${monthLabel(r.month)}`;
+        if (r.existing_card) { touched = true; shown = r.existing_card; say = `Le monthly de ${name} est déjà là, je te le rouvre.`; break; }
+        specs = specsOf(r);
+        say = `Voilà les chiffres du monthly de ${name}${r.silent?.length ? `, sans ${r.silent.join(" ni ")} qui n'${r.silent.length > 1 ? "ont" : "a"} pas répondu` : ""}. J'écris les textes. Qu'est-ce qui a changé ce mois-là ?`;
+        break;
+      }
+
+      case "monthly_share": {
+        // Fills the panel of the card. Nothing is shared here: only the click does (lib/mo/monthly-share.ts).
+        const monthlies = cards.filter((c): c is Extract<MoCard, { type: "monthly" }> => c.type === "monthly");
+        const card = hinted?.type === "monthly" ? hinted : freshest(monthlies.filter((c) => c.doc.deck)) ?? freshest(monthlies);
+        if (!card) return new NextResponse(null, { status: 204 });
+        shown = card.id;
+        if (!card.doc.deck) { say = "Crée d'abord le Google Slides avec le bouton de la carte, je le partagerai ensuite."; break; }
+        const emails = [...new Set([...(card.doc.share?.emails ?? []), ...plan.emails])].slice(0, 10);
+        await updateMoCard(board.id, card.id, (c) => (c.type === "monthly" ? ({ ...c, minimized: false, doc: applyMonthlyEdit(c.doc, { share: { emails, role: plan.role } }) } as MoCard) : null));
+        touched = true; rewritten = true;
+        const { external } = splitByAgency(emails);
+        say = !emails.length ? "Le panneau de partage est ouvert : écris l'adresse, puis clique sur Donner l'accès." : `Vérifie ${emails.length > 1 ? "les adresses" : "l'adresse"} sur la carte${external.length ? `, hors de l'agence : ${domainsLabel(external)}` : ""}. Rien ne part avant ton clic.`;
         break;
       }
 
@@ -255,6 +284,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   // Stored like a model turn (the ```mo block keeps the thread readable for the model later), in one write.
   const stored = await storeMoQuickTurn(touched ? (await loadBoard(id, guard.session.userId)) ?? board : board, { userText: message, askedAt, ...(via ? { via } : {}), text: "```mo\n" + JSON.stringify({ say, cards: [], quick: kind, ...(detail ? { detail } : {}) }) + "\n```", specs, at: new Date().toISOString() });
+  if (shown && !stored.cardIds.length && stored.cards.some((c) => c.id === shown)) stored.cardIds = [shown];
   const totalMs = Date.now() - t0;
   const turnId = await recordMoTurn({ userId: guard.session.userId, boardId: board.id, path: "quick", kind, totalMs, firstCardMs: stored.cardIds.length ? totalMs : null, retried: body.retried === true });
   console.log(`[mo/quick] ${kind} ${totalMs} ms`);

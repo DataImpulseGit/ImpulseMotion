@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { completeQuickAsk, ghostTitle, matchClientName, orderClientCandidates, parseNavIntent, parseQuickIntent, type QuickIntent, type QuickResult } from "@/lib/mo/intents";
 
 /** The quick intent of a sentence (fails the test when it is an ask or nothing). */
-const quick = (r: QuickResult | null): QuickIntent | null => (r && r.kind !== "ask" ? r : null);
+const quick = (r: QuickResult | null): QuickIntent | null => (r && r.kind !== "ask" && r.kind !== "monthly_start" ? r : null);
 
 const clients = [
   { id: "c1", name: "Naturalia", dashboardId: "d1" },

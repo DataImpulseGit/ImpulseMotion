@@ -1,6 +1,6 @@
 /**
  * POST /api/mo/[id]/act → one deterministic action on the board (no model):
- *   verdict | creative_metrics | open_editor | drive | competitor_ads | publish_prepare | publish_confirm | upload | sheet | hq_confirm | hq_cancel
+ *   verdict | creative_metrics | open_editor | drive | competitor_ads | publish_prepare | publish_confirm | upload | sheet | monthly* | hq_confirm | hq_cancel
  * (lib/mo/act.ts). Staff only, board owned by the caller. Each action is
  * journaled as a « action » line of the board. Answers { say, cardIds, card?,
  * open?, needs?, hq? } or { error } with the status the action chose
@@ -12,19 +12,24 @@ import { prisma } from "@/lib/prisma";
 import { requireStaff } from "@/lib/auth-helpers";
 import { getAccountScope } from "@/lib/scope";
 import { listClientRegistry } from "@/lib/clients/registry";
-import { createSheetFromRows, ensureClientSubfolder, ensureRootSubfolder, uploadToFolder } from "@/lib/clients/drive";
-import { GOOGLE_SLIDES_MIME, PPTX_MIME, buildMonthlyDeck, monthlyDeckName } from "@/lib/mo/monthly-deck";
+import { createSheetFromRows, ensureClientSubfolder, ensureRootSubfolder, publishDeck, shareDeck, uploadToFolder } from "@/lib/clients/drive";
+import { PPTX_MIME, buildMonthlyDeck, monthlyDeckName } from "@/lib/mo/monthly-deck";
 import { getMetaSystemToken } from "@/lib/meta-api";
 import { fetchLargeThumbnails } from "@/lib/ads-warehouse/meta";
 import { fetchImageBytes, mediaFileDataUri } from "@/lib/creas/media";
 import { openInEditor } from "@/lib/creas/open-editor";
 import { createBrandAsset, setAssetFeedback } from "@/lib/studio-assets";
 import { ActError, MO_TABLES_ROOT_FOLDER, parseActRequest, runMoAct, type ActDeps } from "@/lib/mo/act";
-import { appendMoAction, loadBoard, parseMoCards, placeMoCard, rewriteMoCard } from "@/lib/mo/thread";
-import { competitorAds, creativeMetrics, keepTemplate, metaPublishAd, metaTargets, MoToolError, type MoToolContext } from "@/lib/mo/tools";
-import { HqWriteError, cancelHqWrite, confirmHqWrite, hqWriteDeps } from "@/lib/mo/hq-write";
+import { appendMoAction, loadBoard, parseMoCards, placeMoCard, rewriteMoCard, updateMoCard } from "@/lib/mo/thread";
+import { competitorAds, creativeMetrics, keepTemplate, metaPublishAd, metaTargets, monthlyRefresh, MoToolError, type MoToolContext } from "@/lib/mo/tools";
+import { HqWriteError, cancelHqWrite, confirmHqWrite, hqWriteDeps, moHqRelay } from "@/lib/mo/hq-write";
 import { withClientAliases } from "@/lib/mo/intents";
 import { recordMoTurn } from "@/lib/mo/turns";
+import { hqRules, writeMonthly } from "@/lib/mo/monthly-writer";
+import { MONTHLY_WRITE_PROFILE } from "@/lib/ai-profiles";
+import { relayComplete } from "@/lib/relay-chat";
+import { recordAiUsage } from "@/lib/ai-usage";
+import { isAgencyEmail } from "@/lib/routines/client-selection";
 
 export const maxDuration = 120;
 
@@ -51,7 +56,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const deps: ActDeps = {
     loadCards: async () => parseMoCards((await prisma.moBoard.findUnique({ where: { id: board.id }, select: { cardsJson: true } }))?.cardsJson),
-    rewriteCard: (cardId, fn) => rewriteMoCard(board.id, cardId, fn),
+    // A monthly is typed in while Mo writes in it or Drive answers: its writes never cover one another.
+    rewriteCard: (cardId, fn) => (parsed.action.startsWith("monthly") ? updateMoCard : rewriteMoCard)(board.id, cardId, fn),
+    clicked: true,
     placeCard: (spec, at) => placeMoCard(board.id, spec, at),
     journal: (action, content) => appendMoAction(board.id, action, content),
     clients: async () => withClientAliases((await listClientRegistry(await getAccountScope(session))).map((c) => ({ id: c.id, clientId: c.clientId, name: c.name, dashboardId: c.dashboardId, hqSlug: c.hqSlug, aliasIds: c.aliasIds }))),
@@ -90,13 +97,37 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     sheetFolder: (dashboardId) => (dashboardId ? ensureClientSubfolder(dashboardId, "tables") : ensureRootSubfolder(MO_TABLES_ROOT_FOLDER.name, MO_TABLES_ROOT_FOLDER.description)),
     createSheet: (folderId, name, columns, rows, look) => createSheetFromRows(folderId, name, columns, rows, look),
     publishMonthly: async (doc, dashboardId) => {
+      const t = Date.now();
       const folder = dashboardId ? await ensureClientSubfolder(dashboardId, "monthly") : await ensureRootSubfolder("Mo – Monthly", "Monthly préparés dans Mo pour des clients sans dossier Drive. Dossier ImpulseMotion.");
       if (!folder) throw new Error("dossier Drive du client introuvable");
+      const tDeck = Date.now();
       const deck = await buildMonthlyDeck(doc, async (c) => (c.assetId ? deps.assetBytes(c.assetId) : c.adId && c.platform ? deps.adImageBytes(c.platform, c.adId) : null));
-      // Same name = a new version of the same Google Slides: publishing again never leaves a duplicate in the Drive.
-      const up = await uploadToFolder(folder.id, { name: monthlyDeckName(doc), mimeType: PPTX_MIME, data: deck.pptx, convertTo: GOOGLE_SLIDES_MIME });
-      return { link: up.webViewLink ?? `https://docs.google.com/presentation/d/${up.id}/edit`, slides: deck.slides, missingVisuals: deck.missingVisuals };
+      const tUp = Date.now();
+      const up = await publishDeck(folder.id, { name: monthlyDeckName(doc), mimeType: PPTX_MIME, data: deck.pptx, key: `${doc.clientId}:${doc.month}` });
+      const tAccess = Date.now();
+      // The button says it: the click that creates the deck gives it to the person who clicks, an agency address only.
+      const me = (user?.email ?? "").trim().toLowerCase();
+      const access = me && isAgencyEmail(me) ? await shareDeck(up.id, [me], "writer").then((r) => r[0]?.ok === true).catch(() => false) : false;
+      console.log(`[mo/monthly] dossier ${tDeck - t} ms · deck ${tUp - tDeck} ms · envoi ${tAccess - tUp} ms · accès ${Date.now() - tAccess} ms${access ? "" : " (non donné)"}`);
+      return { link: up.webViewLink ?? `https://docs.google.com/presentation/d/${up.id}/edit`, slides: deck.slides, missingVisuals: deck.missingVisuals, id: up.id, version: up.version, reason: up.reason, ...(access ? { access: { email: me } } : {}) };
     },
+    writeMonthly: async (doc) => {
+      const client = (await deps.clients()).find((c) => c.id === doc.clientId || c.clientId === doc.clientId || c.aliasIds?.includes(doc.clientId));
+      const hq = { userId: guard.session.userId, boardId: board.id };
+      // HQ is kept warm by the relay; cold or down, the method in short takes over rather than making the person wait.
+      const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 12_000));
+      const out = await writeMonthly(doc, {
+        rules: () => Promise.race([hqRules(async (input) => String((await moHqRelay<string>(hq, "skill", input)).result ?? ""), async () => (await moHqRelay<Array<{ slug: string }>>(hq, "skills", { query: "monthly" })).result ?? [], client?.hqSlug ?? null), late]),
+        complete: ({ system, user: content }) => relayComplete(
+          { messages: [{ role: "user", content }], systemPrompt: system, allowedServers: [], accountScope: {}, ...MONTHLY_WRITE_PROFILE },
+          { maxMs: 95_000, onUsage: (usage) => void recordAiUsage(usage, { feature: "monthly_write", dashboardId: client?.dashboardId ?? null, clientName: doc.clientName, user: { id: guard.session.userId, email: user?.email ?? null, role: ctx.role } }) },
+        ),
+      });
+      console.log(`[mo/monthly] règles ${out.ms.rules} ms (${out.rules}) · rédaction ${out.ms.model} ms · ${out.edits.length} textes, ${out.refused} refusés`);
+      return out;
+    },
+    refreshMonthly: (doc) => monthlyRefresh(ctx, doc),
+    shareMonthly: async (fileId, emails, role) => { const t = Date.now(); const r = await shareDeck(fileId, emails, role); console.log(`[mo/monthly] partage ${Date.now() - t} ms · ${r.filter((x) => x.ok).length}/${r.length}`); return r; },
     hqConfirm: (cardId, digest) => confirmHqWrite(hqWriteDeps(ctx), { cardId, clicked: { digest } }),
     hqCancel: (cardId) => cancelHqWrite(hqWriteDeps(ctx), cardId),
   };

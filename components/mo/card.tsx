@@ -285,7 +285,7 @@ function CardBody({ card, width, selected, busy, onAnswer, onItemAction, onItemH
     // Frames are drawn by MoFrameView (components/mo/frame.tsx), never as a card body.
     case "frame": return null;
     case "browser": return <MoBrowserBody selected={selected} />;
-    case "monthly": return <MonthlyCardBody card={card} publishing={busy === "monthly_publish"} onOp={onMonthly} />;
+    case "monthly": return <MonthlyCardBody card={card} busy={busy} onOp={onMonthly} />;
   }
 }
 

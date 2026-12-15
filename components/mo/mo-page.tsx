@@ -51,8 +51,7 @@ import { nextEscape } from "@/lib/mo/escape";
 import { boardKey, isTypingIn } from "@/lib/mo/shortcuts";
 import { CARD_SIZES, COL_GAP, type MoBoardData, type MoCard, type MoCardPatch, type MoCardSpec } from "@/lib/mo/model";
 import { applySheetEdit, type SheetEdit } from "@/lib/mo/sheet";
-import { applyMonthlyEdit } from "@/lib/mo/monthly";
-import type { MonthlyOp } from "@/components/mo/monthly-card";
+import { useMonthly } from "@/components/mo/use-monthly";
 import { MAX_UPLOAD_BYTES, cardClientOf, fileKindOf, isSheetCard, type SheetCard } from "@/lib/mo/act";
 import { linkAnchors, linkPath, rectOf, topZ, type ArrangeLayout, type Rect } from "@/lib/mo/geometry";
 import { myChrome } from "@/lib/mo/my-chrome";
@@ -896,16 +895,8 @@ export function MoPage() {
       .catch(() => setError("Le tableau n'a pas pu être enregistré."));
   }, []);
 
-  /** The monthly workshop: a text or a verdict is shown at once then saved in order; a dropped creative and the publication go through `act` (the server reads the creative, builds the deck). */
-  const onMonthly = useCallback((cardId: string, op: MonthlyOp) => {
-    const b = boardStateRef.current; if (!b) return;
-    if ("publish" in op) { void act({ action: "monthly_publish", cardId }, { cardId, key: "monthly_publish" }); return; }
-    if ("from" in op) { void act({ action: "monthly", cardId, from: op.from }, { cardId, key: "monthly_drop" }); return; }
-    setBoard((bb) => (bb ? { ...bb, cards: bb.cards.map((c): MoCard => (c.id === cardId && c.type === "monthly" ? { ...c, doc: applyMonthlyEdit(c.doc, op.edit) } : c)) } : bb));
-    tableSaves.current = tableSaves.current.then(() => fetch(`/api/mo/${b.id}/act`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "monthly", cardId, edit: op.edit }) }))
-      .then((res) => { if (res instanceof Response && !res.ok) setError("Le monthly n'a pas pu être enregistré."); })
-      .catch(() => setError("Le monthly n'a pas pu être enregistré."));
-  }, [act]);
+  /** The monthly workshop: its texts, its writing, its deck and its sharing (components/mo/use-monthly.ts). */
+  const onMonthly = useMonthly({ boardRef: boardStateRef, setBoard, setError, act });
 
   /** A write prepared for HQ: the click is the agreement to what the card shows. */
   const onHqDraft = useCallback((cardId: string, digest: string | null) => { void act(digest ? { action: "hq_confirm", cardId, digest } : { action: "hq_cancel", cardId }, { cardId, key: "hq" }); }, [act]);

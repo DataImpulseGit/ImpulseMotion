@@ -14,7 +14,10 @@
  */
 
 import { creativeFigures } from "@/lib/mo/monthly";
-import { applyMonthlyEdit, capitalize, monthLabel, monthlyChecks, sanitizeMonthlyCreative, type MonthlyDoc, type MonthlyEdit } from "@/lib/mo/monthly";
+import { applyMonthlyEdit, capitalize, externalBlockers, monthLabel, monthlyChecks, sanitizeMonthlyCreative, type DeckRole, type MonthlyDoc, type MonthlyEdit } from "@/lib/mo/monthly";
+import { ROLE_LABELS, shareRefusal } from "@/lib/mo/monthly-share";
+import { SHARE_MAX } from "@/lib/mo/monthly-emails";
+import { applyWriting } from "@/lib/mo/monthly-writer";
 import { applySheetEdit, SHEET_PALETTE, styleResolver, visibleRows, type SheetEdit } from "@/lib/mo/sheet";
 import type { XlsxStyles } from "@/lib/xlsx";
 import { CARD_SIZES, COL_GAP, type MoActionKind, type MoCard, type MoCardSpec, type MoCreative, type MoVerdict } from "@/lib/mo/model";
@@ -43,6 +46,12 @@ export type ActRequest =
   | { action: "monthly"; cardId: string; edit: MonthlyEdit; from?: { cardId: string; item: number; section: string; at?: number } }
   /** « Publier en Google Slides » : the deck of a monthly card, in the client's Drive. */
   | { action: "monthly_publish"; cardId: string }
+  /** « Rédiger » / « Réécrire avec ce contexte », and the first writing once the figures are there: one call of the model (lib/mo/monthly-writer.ts). */
+  | { action: "monthly_draft"; cardId: string }
+  /** « Réessayer » : a platform was silent, the figures are read again. */
+  | { action: "monthly_refresh"; cardId: string }
+  /** « Donner l'accès à N personnes » : the panel as the person had it under the eyes (lib/mo/monthly-share.ts). */
+  | { action: "monthly_share"; cardId: string; emails: string[]; role: DeckRole; deckId: string; reviewed: boolean }
   /** « Confirmer » / « Annuler » on a card prepared for HQ (lib/mo/hq-write.ts); `digest` = the content the person had under the eyes. */
   | { action: "hq_confirm"; cardId: string; digest: string }
   | { action: "hq_cancel"; cardId: string };
@@ -113,7 +122,16 @@ export function parseActRequest(body: unknown): ActRequest | { error: string } {
         // A creative dropped in is read from its card on the server: nothing of it comes from the browser.
         return { action: "monthly", cardId, edit: {}, from: { cardId: from.cardId, item: from.item, section: from.section, ...(from.at !== null ? { at: from.at } : {}) } };
       }
-      return { action: "monthly", cardId, edit: { ...edit, addCreative: undefined, deck: undefined } };
+      return { action: "monthly", cardId, edit: { ...edit, addCreative: undefined, deck: undefined, writing: undefined } };
+    }
+    case "monthly_draft": return needCard() ?? { action: "monthly_draft", cardId };
+    case "monthly_refresh": return needCard() ?? { action: "monthly_refresh", cardId };
+    case "monthly_share": {
+      const bad = needCard(); if (bad) return bad;
+      if (b.role !== "reader" && b.role !== "writer") return { error: "Choisis lecture ou modification." };
+      if (!Array.isArray(b.emails) || b.emails.length > SHARE_MAX) return { error: `De 1 à ${SHARE_MAX} adresses.` };
+      // An unreadable address is refused by name later (shareRefusal), never dropped in silence.
+      return { action: "monthly_share", cardId, emails: [...new Set(b.emails.map((e) => str(e, 200).toLowerCase()))], role: b.role, deckId: str(b.deckId, 128), reviewed: b.reviewed === true };
     }
     case "monthly_publish": {
       const cardId = str(b.cardId, 24);
@@ -355,11 +373,35 @@ export interface ActDeps {
   /** lib/clients/drive createSheetFromRows */
   createSheet(folderId: string, name: string, columns: string[], rows: SheetCell[][], look?: { styles?: XlsxStyles; autoFilter?: boolean }): Promise<{ id: string; webViewLink: string | null }>;
   /** lib/mo/monthly-deck + Drive: the deck of a monthly, built and uploaded as Google Slides into the client's « Monthly » folder (or « Mo – Monthly » under the root). */
-  publishMonthly(doc: MonthlyDoc, dashboardId: string | null): Promise<{ link: string; slides: number; missingVisuals: number }>;
+  publishMonthly(doc: MonthlyDoc, dashboardId: string | null): Promise<PublishedMonthly>;
+  /** lib/mo/monthly-writer: the texts proposed for a document, in one call. */
+  writeMonthly(doc: MonthlyDoc): Promise<{ edits: MonthlyEdit[]; refused: number }>;
+  /** lib/mo/tools monthlyRefresh */
+  refreshMonthly(doc: MonthlyDoc): Promise<{ apply: (current: MonthlyDoc) => MonthlyDoc; silent: string[] }>;
+  /** lib/clients/drive shareDeck: the relay refuses a file without Mo's mark. */
+  shareMonthly(fileId: string, emails: string[], role: DeckRole): Promise<Array<{ email: string; ok: boolean; notified?: boolean; error?: string }>>;
+  /** This request is a click of the person on the board: set by the action route alone. Nothing else shares a deck. */
+  clicked?: true;
   /** lib/mo/hq-write: the click is the agreement. */
   hqConfirm(cardId: string, digest: string): Promise<{ card: MoCard; say: string }>;
   hqCancel(cardId: string): Promise<{ card: MoCard; say: string }>;
 }
+
+export interface PublishedMonthly {
+  link: string; slides: number; missingVisuals: number;
+  id?: string; version?: number;
+  /** Why it is a new version rather than an update (server/drive-direct.mjs chooseDeckTarget). */
+  reason?: "new" | "update" | "touched" | "shared" | "foreign";
+  /** The access given to the connected consultant; absent = it could not be given, the deck is there all the same. */
+  access?: { email: string };
+}
+const NEW_VERSION: Partial<Record<NonNullable<PublishedMonthly["reason"]>, string>> = {
+  touched: "Le Slides avait été retouché à la main : il est intact",
+  shared: "La version d'avant est déjà ouverte à quelqu'un hors de l'agence : elle ne change pas",
+  foreign: "Un autre Slides portait déjà ce nom : je n'y ai pas touché",
+};
+/** A writing that started this long ago will not come back: « Rédiger » may start another. */
+export const WRITING_STALE_MS = 150_000;
 
 export interface ActResult {
   say: string;
@@ -618,20 +660,84 @@ export async function runMoAct(req: ActRequest, deps: ActDeps, who: string): Pro
       return { say: "", cardIds: [card.id], ...(updated ? { card: updated } : {}) };
     }
 
+    case "monthly_draft": {
+      const card = find(req.cardId);
+      if (!card || card.type !== "monthly") throw new ActError("Ce monthly n'est plus sur le tableau.", 404);
+      if (!card.doc.sections.some((s) => s.kpis?.length)) throw new ActError("Il n'y a pas encore de chiffres à commenter : réessaie d'abord la lecture.", 409);
+      const asked = card.doc; const at = new Date().toISOString();
+      const setDoc = (fn: (d: MonthlyDoc) => MonthlyDoc) => deps.rewriteCard(card.id, (c) => (c.type === "monthly" ? ({ ...c, doc: fn(c.doc) } as MoCard) : null));
+      // Two tabs, or a click during the first writing: one call, not two.
+      const claimed = await deps.rewriteCard(card.id, (c) => (c.type !== "monthly" || (c.doc.writing?.state === "running" && Date.now() - Date.parse(c.doc.writing.at) < WRITING_STALE_MS) ? null : ({ ...c, doc: applyMonthlyEdit(c.doc, { writing: { state: "running", at } }) } as MoCard)));
+      if (!claimed) throw new ActError("Mo rédige déjà ce monthly.", 409);
+      try {
+        const { edits } = await deps.writeMonthly(asked);
+        const updated = await setDoc((d) => applyMonthlyEdit(applyWriting(d, asked, edits), { writing: { state: "done", at: new Date().toISOString(), context: asked.context } }));
+        if (!updated) throw new Error("le tableau n'a pas pu être enregistré");
+        await deps.journal({ kind: "monthly", clientId: card.doc.clientId, cardIds: [card.id], label: `Textes du monthly ${card.doc.clientName} proposés par Mo` });
+        return { say: "Les textes sont proposés : relis-les, corrige ce que tu veux.", cardIds: [card.id], card: updated };
+      } catch (e) {
+        console.error("[mo/monthly] rédaction :", toolErrorMessage(e).slice(0, 200));
+        const updated = await setDoc((d) => applyMonthlyEdit(d, { writing: { state: "failed", at: new Date().toISOString(), error: "Je n'ai pas réussi à rédiger les textes. Les chiffres sont là." } }));
+        return { say: "Je n'ai pas réussi à rédiger les textes. Les chiffres sont là : clique sur Rédiger pour réessayer.", cardIds: [card.id], ...(updated ? { card: updated } : {}) };
+      }
+    }
+
+    case "monthly_refresh": {
+      const card = find(req.cardId);
+      if (!card || card.type !== "monthly") throw new ActError("Ce monthly n'est plus sur le tableau.", 404);
+      const { apply, silent } = await deps.refreshMonthly(card.doc);
+      const updated = await deps.rewriteCard(card.id, (c) => {
+        if (c.type !== "monthly") return null;
+        const doc = apply(c.doc);
+        // The first figures of this monthly: its texts can be written now.
+        const first = !c.doc.writing && doc.sections.some((s) => s.kpis?.length);
+        return { ...c, subtitle: `${doc.period.since} → ${doc.period.until}${doc.compareLabel ? ` · ${doc.compareLabel}` : ""}`, doc: first ? applyMonthlyEdit(doc, { writing: { state: "todo", at: new Date().toISOString() } }) : doc } as MoCard;
+      });
+      return { say: silent.length ? `Toujours pas de réponse de ${silent.join(", ")}.` : "Les chiffres sont complets.", cardIds: [card.id], ...(updated ? { card: updated } : {}) };
+    }
+
     case "monthly_publish": {
       const card = find(req.cardId);
       if (!card || card.type !== "monthly") throw new ActError("Ce monthly n'est plus sur le tableau.", 404);
       const blocking = monthlyChecks(card.doc).filter((c) => c.level === "block");
       if (blocking.length) throw new ActError(`Avant de publier : ${blocking[0].message}`, 409);
       const client = clients.find((c) => c.id === card.doc.clientId || c.clientId === card.doc.clientId || c.aliasIds?.includes(card.doc.clientId)) ?? null;
-      let out: { link: string; slides: number; missingVisuals: number };
-      try { out = await deps.publishMonthly(card.doc, client?.dashboardId ?? null); } catch (e) { throw new ActError(`Le deck n'a pas pu être publié : ${toolErrorMessage(e)}`, 502); }
+      let out: PublishedMonthly;
+      try { out = await deps.publishMonthly(card.doc, client?.dashboardId ?? null); } catch (e) { console.error("[mo/monthly] publication :", toolErrorMessage(e).slice(0, 200)); throw new ActError("Google Drive n'a pas répondu. Ton monthly est gardé : réessaie dans un instant.", 502); }
       const at = new Date().toISOString();
-      const updated = await deps.rewriteCard(card.id, (c) => (c.type === "monthly" ? ({ ...c, doc: applyMonthlyEdit(c.doc, { deck: { link: out.link, at } }), link: out.link, linkLabel: "Google Slides", at } as MoCard) : c));
+      const pending = externalBlockers(card.doc).length;
+      const updated = await deps.rewriteCard(card.id, (c) => {
+        if (c.type !== "monthly") return null;
+        const before = c.doc.deck;
+        const deck = { link: out.link, at, pending, ...(out.id ? { id: out.id } : {}), ...(out.version ? { version: out.version } : {}), ...(before?.shared && before.id === out.id ? { shared: before.shared } : {}) };
+        return { ...c, doc: applyMonthlyEdit(c.doc, { deck }), link: out.link, linkLabel: "Google Slides", at } as MoCard;
+      });
       const name = `${card.doc.clientName} — ${capitalize(monthLabel(card.doc.month))}`;
-      await deps.journal({ kind: "monthly", clientId: card.doc.clientId, cardIds: [card.id], label: `Monthly ${name} publié en Google Slides (${out.slides} slides)` });
+      await deps.journal({ kind: "monthly", clientId: card.doc.clientId, cardIds: [card.id], label: `Monthly ${name} publié en Google Slides (${out.slides} slides${out.version && out.version > 1 ? `, version ${out.version}` : ""})` });
       const warn = monthlyChecks(card.doc).length;
-      return { say: `Le monthly est dans Google Slides, ${out.slides} slides${out.missingVisuals ? `, ${out.missingVisuals} visuel${out.missingVisuals > 1 ? "s" : ""} à ajouter à la main` : ""}${warn ? `. La relecture signale encore ${warn} point${warn > 1 ? "s" : ""}` : ""}.`, cardIds: [card.id], ...(updated ? { card: updated } : {}) };
+      const version = out.reason && NEW_VERSION[out.reason] ? ` ${NEW_VERSION[out.reason]}, j'ai créé une version ${out.version}.` : "";
+      const access = out.id && !out.access ? " Je n'ai pas pu te donner l'accès à ton nom : demande-le depuis le Slides." : "";
+      return { say: `Le monthly est dans Google Slides, ${out.slides} slides${out.missingVisuals ? `, ${out.missingVisuals} visuel${out.missingVisuals > 1 ? "s" : ""} à ajouter à la main` : ""}${warn ? `. La relecture signale encore ${warn} point${warn > 1 ? "s" : ""}` : ""}.${version}${access}`, cardIds: [card.id], ...(updated ? { card: updated } : {}) };
+    }
+
+    case "monthly_share": {
+      const card = find(req.cardId);
+      if (!card || card.type !== "monthly") throw new ActError("Ce monthly n'est plus sur le tableau.", 404);
+      if (!clients.some((c) => c.id === card.doc.clientId || c.clientId === card.doc.clientId || c.aliasIds?.includes(card.doc.clientId))) throw new ActError("Ce client n'est plus dans ton périmètre.", 403);
+      const refusal = shareRefusal(card.doc, req, deps.clicked === true);
+      if (refusal) throw new ActError(refusal, 409);
+      const deckId = card.doc.deck!.id!;
+      const results = await deps.shareMonthly(deckId, req.emails, req.role).catch((e) => { console.error("[mo/monthly] partage :", toolErrorMessage(e).slice(0, 120).replace(/\S+@\S+/g, "…")); throw new ActError(/pas un deck publié par Mo/.test(toolErrorMessage(e)) ? "Ce fichier n'est pas un deck publié par Mo : je ne le partage pas." : "Google Drive n'a pas répondu : personne n'a reçu l'accès, ou pas tout le monde. Vérifie dans le Slides avant de recommencer.", 502); });
+      const given = results.filter((r) => r.ok); const failed = results.filter((r) => !r.ok); const invited = given.filter((r) => r.notified).length;
+      const updated = await deps.rewriteCard(card.id, (c) => {
+        if (c.type !== "monthly" || c.doc.deck?.id !== deckId) return null;
+        const shared = [...(c.doc.deck.shared ?? []).filter((s) => !given.some((g) => g.email === s.email)), ...given.map((g) => ({ email: g.email, role: req.role }))];
+        // One address that failed does not undo the others: it stays in the panel, with its reason.
+        return { ...c, doc: applyMonthlyEdit(c.doc, { deck: { ...c.doc.deck, shared }, share: failed.length ? { emails: failed.map((f) => f.email), role: req.role, errors: failed.map((f) => `${f.email} : accès refusé par Google`) } : null }) } as MoCard;
+      });
+      const n = given.length; const people = (k: number) => `${k} personne${k > 1 ? "s" : ""}`;
+      if (n) await deps.journal({ kind: "monthly", clientId: card.doc.clientId, cardIds: [card.id], label: `Monthly ${card.doc.clientName} partagé avec ${people(n)} (${ROLE_LABELS[req.role]})` });
+      return { say: `${n ? `Accès donné à ${people(n)} (${ROLE_LABELS[req.role]})${invited ? `, dont ${invited} par une invitation de Google` : ""}.` : "Personne n'a reçu l'accès."}${failed.length ? ` Google a refusé ${failed.length > 1 ? `${failed.length} adresses` : "une adresse"} : regarde la carte.` : ""}`, cardIds: [card.id], ...(updated ? { card: updated } : {}) };
     }
 
     case "upload": {

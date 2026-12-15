@@ -28,6 +28,11 @@ export const MO_STATUS = {
   hq: "je cherche dans HQ",
   hqWrite: "je prépare le texte pour HQ",
   hqSend: "j'enregistre dans HQ",
+  monthly: "je lis les chiffres du mois",
+  monthlyText: "j'écris les textes du monthly",
+  slides: "je crée le Google Slides",
+  share: "je prépare le partage",
+  access: "je donne l'accès",
 } as const;
 
 export type MoStatusKey = keyof typeof MO_STATUS;
@@ -43,6 +48,8 @@ export function toolStatusKey(name: string | null | undefined): MoStatusKey {
     if (/^(generate_creatives|factory_generate)/.test(tool)) return "generate";
     if (/^(factory_propose|factory_approve|factory_variations)/.test(tool)) return "copy";
     if (/^factory_publish/.test(tool)) return "publish";
+    if (/^monthly_start/.test(tool)) return "monthly";
+    if (/^monthly_write/.test(tool)) return "monthlyText";
     if (/^brand_playbook/.test(tool)) return "study";
     if (/^(meta_publish_ad|meta_targets)/.test(tool)) return "publish";
     if (tool === "hq_skill") return "skill";
@@ -68,6 +75,10 @@ export function actStatusLabel(action: string): string {
     case "upload": return MO_STATUS.upload;
     case "sheet": return MO_STATUS.sheet;
     case "hq_confirm": return MO_STATUS.hqSend;
+    case "monthly_draft": return MO_STATUS.monthlyText;
+    case "monthly_refresh": return MO_STATUS.monthly;
+    case "monthly_publish": return MO_STATUS.slides;
+    case "monthly_share": return MO_STATUS.access;
     default: return MO_STATUS.think;
   }
 }
@@ -79,6 +90,8 @@ export function quickStatusKey(kind: string): MoStatusKey {
   if (kind === "competitor_ads") return "library";
   if (kind === "hq_skills") return "hq";
   if (kind === "hq_confirm") return "hqSend";
+  if (kind === "monthly_start") return "monthly";
+  if (kind === "monthly_share") return "share";
   return "warehouse";
 }
 
