@@ -29,6 +29,7 @@ import { localDay, type JournalEntry } from "@/lib/mo/journal";
 import type { CreativeAction } from "@/components/mo/card-actions";
 import { Composer, type ComposerAsk, type ComposerHandle } from "@/components/mo/composer";
 import { warmMoBoard } from "@/components/mo/warm";
+import { createBoardWatch, LIVE_POLL_MS, oneAtATime } from "@/lib/mo/live-cards";
 import { WaveCanvas, type WaveMood } from "@/components/mo/wave-canvas";
 import { useVoice } from "@/components/mo/use-voice";
 import { CARD_SIZES, COL_GAP, type MoBoardData, type MoCard, type MoCardPatch, type MoCardSpec } from "@/lib/mo/model";
@@ -251,11 +252,13 @@ export function MoPage() {
     // A short word if Mo has not started answering after a moment (the voice assistants people know do this).
     if (ackTimer.current) window.clearTimeout(ackTimer.current);
     ackTimer.current = window.setTimeout(() => { ackTimer.current = null; if (!muted && !streamText.current) speakRef.current(ACKS[Math.floor(Math.random() * ACKS.length)]); }, 2500);
-    // The cards a tool posts land on the board while the turn still runs: look every 2 s, light the new ones up.
-    const live = window.setInterval(() => {
-      if (ctl.signal.aborted) { window.clearInterval(live); return; }
-      fetch(`/api/mo/${boardId}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((j: { board: MoBoardData } | null) => {
-        if (!j || ctl.signal.aborted) return;
+    // The cards a tool posts land on the board while the turn still runs: read as soon as the tool is done (its event in the stream), light the new ones up.
+    const boardMayHaveChanged = createBoardWatch();
+    const readCards = oneAtATime(async () => {
+      if (ctl.signal.aborted) return;
+      await fetch(`/api/mo/${boardId}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((j: { board: MoBoardData } | null) => {
+        // A turn that ended meanwhile has loaded the board itself (finishTurn).
+        if (!j || ctl.signal.aborted || follower.current !== ctl) return;
         const added = j.board.cards.filter((c) => !knownIds.current.has(c.id));
         if (!added.length) return;
         for (const c of added) knownIds.current.add(c.id);
@@ -265,10 +268,13 @@ export function MoPage() {
         setFresh((f) => new Set([...f, ...added.map((c) => c.id)]));
         const rects = added.map((c) => ({ x: c.x, y: c.y, w: c.w, h: c.h ?? CARD_SIZES[c.type].h }));
         window.setTimeout(() => boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }), 60);
-      }).catch(() => undefined);
-    }, 2000);
+      });
+    });
+    // Fallback only (a card laid in the background, an event lost): the stream above is what brings the cards.
+    const live = window.setInterval(() => { if (ctl.signal.aborted) window.clearInterval(live); else readCards(); }, LIVE_POLL_MS);
     const onEvent = (e: JobEvent) => {
       if (e.type === "job") return;
+      if (boardMayHaveChanged(e)) readCards();
       // « say » is the first field of the answer: spoken sentence by sentence as it streams, cards or not (lib/mo/voice.ts).
       if ((e.type === "delta" || e.type === "content") && typeof e.text === "string") {
         streamText.current = e.type === "content" && !streamText.current ? e.text : streamText.current + (e.type === "delta" ? e.text : "");
