@@ -1,5 +1,5 @@
 /**
- * POST /api/mo/[id]/quick { message, cardId?, retried? } → the quick path of Mo:
+ * POST /api/mo/[id]/quick { message, via?, cardId?, retried? } → the quick path of Mo:
  * what the browser recognised (lib/mo/intents.ts) runs here at once, without
  * the model — the créas or the figures of a named client (parseQuickIntent),
  * and the follow-ups on the card at hand (parseFollowUpQuick): « deux autres
@@ -9,7 +9,7 @@
  * is templated. One read of the board, one write (lib/mo/thread.ts
  * storeMoQuickTurn); the answer carries the whole board so the browser shows
  * the cards without a second round trip.
- *   → 200 { say, cardIds, cards, messages, turnId }
+ *   → 200 { say, cardIds, cards, messages, turnId, rewritten? }
  *   → 204                        not a quick ask after all (the browser then goes the normal way)
  *   → 409                        Mo is already answering on this board
  *   → 428 { needs, question, options? }  one thing missing (the client, the brands, a creatives card): the browser asks with chips
@@ -26,6 +26,7 @@ import { getAccountScope } from "@/lib/scope";
 import { listClientRegistry } from "@/lib/clients/registry";
 import { runningJobOf } from "@/lib/ai-jobs";
 import { parseFactoryIntent, parseFollowUpQuick, parseQuickIntent, withClientAliases, type FactoryIntent, type IntentClient, type QuickFollowUp, type QuickIntent } from "@/lib/mo/intents";
+import { parseVia } from "@/lib/mo/consent";
 import { cardClientOf, cardPeriodOf, warehouseAdOf } from "@/lib/mo/act";
 import { moreLikeThisPrompt } from "@/lib/mo/brief";
 import { addClientCompetitor, getClientCompetitors } from "@/lib/competitors";
@@ -49,10 +50,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const guard = await requireStaff();
   if ("error" in guard) return guard.error;
   const { id } = await params;
-  const body = (await req.json().catch(() => ({}))) as { message?: unknown; cardId?: unknown; retried?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; cardId?: unknown; retried?: unknown };
   const message = typeof body.message === "string" ? body.message.trim().slice(0, 400) : "";
   if (!message) return NextResponse.json({ error: "message requis" }, { status: 400 });
   const hintCardId = typeof body.cardId === "string" && /^[a-z0-9]{3,24}$/i.test(body.cardId) ? body.cardId : null;
+  const via = parseVia(body.via);
   const askedAt = new Date().toISOString();
   const t0 = Date.now();
 
@@ -81,7 +83,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!plan) return new NextResponse(null, { status: 204 });
   const copiesCard = factoryCard ?? freshest(copiesTables);
 
-  const ctx: MoToolContext = { origin: req.nextUrl.origin, userId: guard.session.userId, boardId: board.id, role: user?.role ?? guard.session.role ?? "", email: user?.email ?? null, name: user?.name ?? null, registry: { scope, clients: registry } };
+  const ctx: MoToolContext = { origin: req.nextUrl.origin, userId: guard.session.userId, boardId: board.id, role: user?.role ?? guard.session.role ?? "", email: user?.email ?? null, name: user?.name ?? null, registry: { scope, clients: registry }, said: { content: message, at: askedAt, ...(via ? { via } : {}) } };
   const refOf = (c: IntentClient) => registry.find((r) => r.id === c.id) ?? null;
 
   let say = plan.say;
@@ -90,6 +92,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   let kind: string = plan.kind;
   // The fabrique tools rewrite the copies table on the board themselves: the board is read again before the turn is stored.
   let touched = false;
+  /** A card already on the board changed under the person's eyes: nothing to say out loud (lib/mo/voice.ts shouldSpeak). */
+  let rewritten = false;
   try {
     switch (plan.kind) {
       case "factory_approve": case "factory_generate": case "factory_repropose": {
@@ -103,6 +107,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           say = `${r.approved ?? 0} copy${(r.approved ?? 0) > 1 ? "s" : ""} validé${(r.approved ?? 0) > 1 ? "s" : ""} sur ${r.total ?? 0}. Je génère ${n} visuels, environ ${(n * 0.06).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} dollars ?`;
           specs = [{ type: "ask", title: "Combien de visuels ?", question: `Combien de visuels pour ${clientName} ?`, options: [`Génère ${n} visuels`, ...(n !== 4 ? ["Génère 4 visuels"] : []), "Repropose les copys"].slice(0, 4), runId, ...(copiesCard?.clientId ? { clientId: copiesCard.clientId, clientName } : {}) }];
         } else if (plan.kind === "factory_generate") {
+          // A refusal lays its « Confirme… » chip on the board: read it again before storing.
+          touched = true;
           const r = await runMoTool(ctx, "factory_generate", { run: runId, ...(plan.n ? { n: plan.n } : {}), post: false }) as { generated?: number; failed?: number; remaining?: number; cost_usd?: number | null; warnings?: string[]; background?: boolean; say_hint?: string };
           if (r.background !== undefined && r.say_hint) { say = r.say_hint; break; }
           specs = specsOf(r);
@@ -112,6 +118,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         } else {
           const r = await runMoTool(ctx, "factory_propose", { run: runId }) as { proposed?: number; error?: string };
           touched = true;
+          rewritten = !r.error;
           say = r.error ? `Je n'ai pas pu reproposer : ${r.error}` : `${r.proposed ?? 0} copys dans la table, les validés sont restés.`;
         }
         break;
@@ -225,9 +232,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   // Stored like a model turn (the ```mo block keeps the thread readable for the model later), in one write.
-  const stored = await storeMoQuickTurn(touched ? (await loadBoard(id, guard.session.userId)) ?? board : board, { userText: message, askedAt, text: "```mo\n" + JSON.stringify({ say, cards: [], quick: kind, ...(detail ? { detail } : {}) }) + "\n```", specs, at: new Date().toISOString() });
+  const stored = await storeMoQuickTurn(touched ? (await loadBoard(id, guard.session.userId)) ?? board : board, { userText: message, askedAt, ...(via ? { via } : {}), text: "```mo\n" + JSON.stringify({ say, cards: [], quick: kind, ...(detail ? { detail } : {}) }) + "\n```", specs, at: new Date().toISOString() });
   const totalMs = Date.now() - t0;
   const turnId = await recordMoTurn({ userId: guard.session.userId, boardId: board.id, path: "quick", kind, totalMs, firstCardMs: stored.cardIds.length ? totalMs : null, retried: body.retried === true });
   console.log(`[mo/quick] ${kind} ${totalMs} ms`);
-  return NextResponse.json({ say: stored.say, cardIds: stored.cardIds, cards: stored.cards, messages: stored.messages, turnId }, NO_STORE);
+  return NextResponse.json({ say: stored.say, cardIds: stored.cardIds, cards: stored.cards, messages: stored.messages, turnId, ...(rewritten ? { rewritten } : {}) }, NO_STORE);
 }

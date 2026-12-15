@@ -44,7 +44,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if ("error" in parsed) return NextResponse.json({ error: parsed.error }, { status: 400, ...NO_STORE });
 
   const user = await prisma.user.findUnique({ where: { id: guard.session.userId }, select: { role: true, email: true, name: true } });
-  const ctx: MoToolContext = { userId: guard.session.userId, boardId: board.id, role: user?.role ?? guard.session.role ?? "", email: user?.email ?? null, name: user?.name ?? null };
+  const ctx: MoToolContext = { userId: guard.session.userId, boardId: board.id, role: user?.role ?? guard.session.role ?? "", email: user?.email ?? null, name: user?.name ?? null, clicked: true };
   const who = (user?.name ?? "").trim() || user?.email || "consultant";
   const session = guard.session;
 

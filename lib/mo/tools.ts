@@ -25,6 +25,8 @@ import { effectiveRole } from "@/lib/roles";
 import { listClientRegistry, type ClientRef } from "@/lib/clients/registry";
 import { matchClientName, withClientAliases } from "@/lib/mo/intents";
 import { brandBriefFromHq } from "@/lib/mo/brief";
+import type { MoVia } from "@/lib/mo/consent";
+import { publishConsent, spokenYesRefusal } from "@/lib/mo/consent-gate";
 import { isHqContextFresh } from "@/lib/hq-client-context";
 import { deriveMetrics, queryAds, type Metrics, type MetricKey, type Sums } from "@/lib/ads-warehouse/query";
 import { liveAccountDays, sumDays } from "@/lib/account-days";
@@ -59,6 +61,9 @@ export interface MoToolContext {
   origin?: string;
   /** The caller's registry when the route already read it (the quick path): no second read. */
   registry?: { scope: AccountScope; clients: ClientRef[] };
+  /** Proof of the person's act, set by the routes only (lib/mo/consent-gate.ts). Absent = the board is read. */
+  clicked?: true;
+  said?: { content: string; via?: MoVia; at: string };
 }
 
 type Args = Record<string, unknown>;
@@ -453,6 +458,8 @@ export async function generateCreatives(ctx: MoToolContext, a: Args): Promise<To
   const { client } = await resolveClient(ctx, a.client);
   const asked = str(a.prompt, 4000);
   if (asked.length < 3) throw new MoToolError("Décris le visuel à créer (prompt).");
+  const refusal = await spokenYesRefusal(ctx);
+  if (refusal) throw new MoToolError(refusal, 403);
   // The brand brief of HQ goes first, so the visual respects the brand (the model's or the person's prompt follows).
   const brief = a.brand_brief === false ? "" : await brandBriefOf(client);
   const prompt = brief ? `CONTEXTE DE MARQUE (mémoire HQ de l'agence, à respecter) :\n${brief}\n\nVISUEL DEMANDÉ :\n${asked}` : asked;
@@ -599,6 +606,9 @@ export async function metaPublishAd(ctx: MoToolContext, a: Args): Promise<ToolRe
   if (a.confirm === true) {
     const actionId = str(a.actionId, 40);
     if (!actionId) throw new MoToolError("Il manque l'identifiant de la publication préparée (actionId).");
+    // `confirm` is the model's word: the agreement is read on the board.
+    const gate = await publishConsent(ctx, "meta_publish", actionId);
+    if (!gate.ok) throw new MoToolError(gate.say, 403);
     if (!pilotWritesOpen("meta")) throw new MoToolError("Les écritures Meta ne sont pas ouvertes sur cette application (PILOT_WRITES). La publicité n'a pas été créée.", 403);
     const hqProject = await hqProjectOf({ hqSlug: client.hqSlug, dashboardId: client.dashboardId });
     const done = await executeAction(session, actionId, { why: str(a.why, 2000) || `Créa générée par Mo et publiée à la demande de ${ctx.name ?? "la personne"}`, hqProject: hqProject ?? undefined });

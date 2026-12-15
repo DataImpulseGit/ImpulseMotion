@@ -18,6 +18,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { generateConsent, publishConsent, type ConsentContext } from "@/lib/mo/consent-gate";
 import { postMoCards, rewriteMoCard, parseMoCards } from "@/lib/mo/thread";
 import type { MoCard, MoCardSpec } from "@/lib/mo/model";
 import { CONTEXT_SOURCE_LABEL, FACTORY_KINDS, FACTORY_KIND_LABEL, MAX_RUN_IMAGES, type FactoryKind } from "@/lib/creas/model";
@@ -35,7 +36,7 @@ type Args = Record<string, unknown>;
 type ToolResult = Record<string, unknown>;
 
 export interface FactoryToolDeps {
-  ctx: { userId: string; boardId: string; role: string; email: string | null; name: string | null; origin?: string };
+  ctx: { userId: string; boardId: string; role: string; email: string | null; name: string | null; origin?: string } & Pick<ConsentContext, "clicked" | "said">;
   /** The client named, resolved under the consultant's ACL (lib/mo/tools.ts resolveClient). */
   resolve: (raw: unknown) => Promise<{ id: string; clientId: string; name: string; hqSlug: string | null }>;
   error: (message: string, status?: number) => Error;
@@ -199,9 +200,14 @@ export async function factoryGenerate(d: FactoryToolDeps, a: Args): Promise<Tool
   const { run: initial } = await runOf(d, a.run);
   const user = await userOf(d);
   const client: FactoryClient = { id: initial.alertClientId, name: initial.clientName, hqSlug: (await prisma.alertClient.findUnique({ where: { id: initial.alertClientId }, select: { hqSlug: true } }))?.hqSlug ?? null };
-  const approved = (await runCopies(initial.id)).filter((c) => c.status === "approved").length;
+  const approvedCopies = (await runCopies(initial.id)).filter((c) => c.status === "approved");
+  const approved = approvedCopies.length;
   if (!approved) throw d.error("Aucun copy validé : dis d'abord lesquels (« valide 1 à 5 »).", 400);
   const n = Math.min(MAX_RUN_IMAGES, Math.max(1, Math.round(num(a.n) ?? MO_DEFAULT_IMAGES)));
+  // Money leaves here: the person's agreement is read on the board, whatever the model says.
+  const approvedAt = new Date(Math.max(...approvedCopies.map((c) => c.updatedAt.getTime()))).toISOString();
+  const gate = await generateConsent(d.ctx, { status: initial.status, approvedAt, n, fallback: MO_DEFAULT_IMAGES, clientName: initial.clientName });
+  if (!gate.ok) throw d.error(gate.say, 403);
   // A long generation: the first pass here (it checks the quota on the whole run), the rest chained on the server; the grid lands on this board at the end.
   if (n > 12 && d.ctx.origin && (initial.status === "copy_review" || initial.status === "approved")) {
     let pass;
@@ -293,6 +299,8 @@ export async function factoryPublish(d: FactoryToolDeps, a: Args): Promise<ToolR
     if (a.confirm === true) {
       const actionId = str(a.actionId, 40);
       if (!actionId) throw d.error("Il manque l'identifiant de l'aperçu (actionId).");
+      const gate = await publishConsent(d.ctx, "factory_publish", actionId);
+      if (!gate.ok) throw d.error(gate.say, 403);
       const done = await confirmPublish(run, client, session, actionId, str(a.why, 2000));
       const ok = done.operations.filter((o) => o.status === "done").length;
       return { created_paused: ok, failed: done.operations.filter((o) => o.status === "failed").map((o) => `${o.line} : ${o.error}`), hq: done.hqProject ? `consigné dans HQ projects/${done.hqProject}` : "non consigné", pilotage: `/pilotage?dashboardId=${client.id}` };

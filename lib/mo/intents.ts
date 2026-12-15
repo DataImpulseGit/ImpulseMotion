@@ -316,6 +316,10 @@ const SMALL_NUMBERS: Record<string, number> = { un: 1, une: 1, "1": 1, deux: 2, 
 const SHEET_WORDS = /\b(google ?sheets?|g ?sheets?|sheets?|spreadsheets?|tableur|excel|feuille de calcul|xlsx?|csv)\b/;
 const SHEET_VERBS = /\b(mets?|mettre|met|exporte|exporter|export|exportes|envoie|envoyer|envoies|sors|sortir|passe|passer|bascule|basculer|colle|coller|copie|copier|balance|balancer|range|ranger|pose|poser|fais|fait|faire|genere|generer|cree|creer|transforme|convertis|convertir)\b/;
 
+const STOP_ORDER = /^(?:(?:mo|mot|mots|maux|ok|non|bon|allez|hey|he|eh) )*(?:(?:stop|stoppe|stopper|arrete|arretes|arreter|arretez|coupe|chut|silence|tais toi|taisez vous|la ferme|ca suffit|c est bon arrete|arrete toi|arrete ca|stoppe ca|arrete tout|arrete de parler|arrete le tour)(?: |$))+(?:mo|mot|merci|s il te plait|stp|tout de suite)?$/;
+/** « Stop », « arrête », « chut », « coupe » with nothing named: the person wants quiet, or the turn stopped. Never a verdict on a visual (that needs « coupe la deuxième »). */
+export const isStopOrder = (text: string): boolean => STOP_ORDER.test(fold(text));
+
 /** Which visual(s) of the card a sentence points at (ordinal, last N, all, this one), or null. */
 function followUpTarget(t: string, words: number): FollowUpTarget | null {
   const last = t.match(LAST_ONES);
@@ -334,7 +338,7 @@ function followUpTarget(t: string, words: number): FollowUpTarget | null {
  */
 export function parseFollowUpIntent(text: string): FollowUpIntent | null {
   const t = fold(text);
-  if (!t || t.length > 120) return null;
+  if (!t || t.length > 120 || isStopOrder(text)) return null;
   const words = t.split(" ").filter(Boolean).length;
   // « mets ça dans un google sheet », « exporte en tableur », « envoie ce tableau dans sheets », « google sheet ? » : the card at hand becomes a Sheet.
   if (SHEET_WORDS.test(t) && (SHEET_VERBS.test(t) || words <= 4) && !/\b(ouvre|ouvrir|lis|lire|montre|affiche|importe|importer|depuis|a partir)\b/.test(t) && !/\b(de|pour|chez)\s+[a-z]{3,}\s+(cette|ce|la|le|sur|du|des|dans)\b/.test(t) && !/\b(compare|pourquoi|explique)\b/.test(t)) {
@@ -522,6 +526,12 @@ const APPROVE_VERBS = /\b(valide|valides|valider|validons|approuve|approuver|gar
 const GENERATE_VERBS = /\b(genere|generes|generer|lance|lancer|fabrique|fabriquer|produis|produire|cree|creer|fais|faire)\b/;
 const VISUAL_WORDS = /\b(visuels?|images?|creas?|statics?|generation|pubs?)\b/;
 
+/** « Génère 8 visuels », « lance la génération » : the act is named (« vas-y, c'est parti » does not name it), and not refused in the same breath. */
+export function asksToGenerate(text: string): boolean {
+  const t = fold(text);
+  return GENERATE_VERBS.test(t) && VISUAL_WORDS.test(t) && !/\b(ne|n|pas|non|jamais|attends|annule|arrete|stop)\b/.test(t);
+}
+
 /** The numbers a sentence lists: ranges (« 1 à 5 », « de 2 a 4 », « 1-3 »), « les 3 premiers », lists (« 1, 4 et 7 »). */
 export function saidNumbers(t: string): number[] {
   const out: number[] = [];
@@ -552,6 +562,7 @@ export function parseFactoryIntent(text: string): FactoryIntent | null {
     if (numbers.length) return { kind: "factory_approve", numbers, say: numbers.length === 1 ? `Je valide le copy ${numbers[0]}.` : `Je valide ${numbers.length} copys.` };
     return null;
   }
+  if (/\b(ne|pas|jamais|attends|annule|arrete)\b/.test(t)) return null;
   if (GENERATE_VERBS.test(t) && (VISUAL_WORDS.test(t) || /\b(go|c est parti)\b/.test(t)) && !/\b(comme ca|autres?|variantes?|pour [a-z]{3,})\b/.test(t)) {
     const m = t.match(/\b(\d{1,2}|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|quinze|vingt|trente|quarante)\s+(visuels?|images?|creas?|statics?|pubs?)\b/);
     const n = m ? numOf(m[1]) : null;

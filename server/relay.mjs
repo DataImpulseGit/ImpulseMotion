@@ -2249,7 +2249,8 @@ const server = http.createServer(async (req, res) => {
         if (url.pathname === "/api/voice/stt" && req.method === "POST") {
           const audio = await readRawBody(req, 8 * 1024 * 1024);
           const out = await voice.transcribe(audio);
-          console.log(`[voice] stt ${out.seconds.toFixed(1)} s d'audio en ${out.ms} ms → « ${out.text.slice(0, 80)} »`);
+          // Durées et longueur seulement : avec un micro ouvert en conversation, ce qui est dit ne s'écrit pas dans un journal.
+          console.log(`[voice] stt ${out.seconds.toFixed(1)} s d'audio en ${out.ms} ms, ${out.text.length} caractères`);
           return send(200, out);
         }
         if (url.pathname === "/api/voice/tts" && req.method === "POST") {

@@ -78,8 +78,8 @@ export async function appendMoAnswer(boardId: string, text: string, at: string):
  * board between the tool and the answer (two reads and two writes before).
  * Returns the whole board so the browser shows the cards at once.
  */
-export async function storeMoQuickTurn(row: { id: string; title: string; cardsJson: string; messagesJson: string }, turn: { userText: string; askedAt: string; text: string; specs: LayoutItem[]; at: string }): Promise<{ say: string; cardIds: string[]; cards: MoCard[]; messages: MoMessage[] }> {
-  const messages: MoMessage[] = [...parseMoEntries(row.messagesJson), { role: "user", content: turn.userText, at: turn.askedAt }];
+export async function storeMoQuickTurn(row: { id: string; title: string; cardsJson: string; messagesJson: string }, turn: { userText: string; askedAt: string; via?: MoVia; text: string; specs: LayoutItem[]; at: string }): Promise<{ say: string; cardIds: string[]; cards: MoCard[]; messages: MoMessage[] }> {
+  const messages: MoMessage[] = [...parseMoEntries(row.messagesJson), { role: "user", content: turn.userText, at: turn.askedAt, ...(turn.via ? { via: turn.via } : {}) }];
   const answer = parseMoAnswer(turn.text);
   const turnIndex = messages.filter((m) => m.role === "assistant").length;
   const updated = applyCardUpdates(parseMoCards(row.cardsJson), answer, turnIndex, turn.at);

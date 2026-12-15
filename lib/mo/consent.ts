@@ -79,8 +79,11 @@ export function consentSince(messages: Array<{ role: string; content: string; at
   if (!Number.isFinite(t) || now - t > CONSENT_TTL_MS) return { ok: false, reason: "expired" };
   const since = messages.filter((m) => m.role === "user" && Date.parse(m.at) > t);
   if (!since.length) return { ok: false, reason: "not_yet" };
-  if (since.length > 1) return { ok: false, reason: "other_turn" };
-  return readConsent(since[0], act);
+  // A « oui » heard by the microphone was refused and Mo asked for a click: the click that follows is the answer to the same question, not another exchange.
+  const last = since[since.length - 1];
+  const others = since.slice(0, -1).filter((m) => { const r = readConsent(m, act); return r.ok || r.reason !== "too_vague"; });
+  if (others.length) return { ok: false, reason: "other_turn" };
+  return readConsent(last, act);
 }
 
 /** Why it was refused, as Mo can say it. */
