@@ -2611,6 +2611,20 @@ const server = http.createServer(async (req, res) => {
           console.log(`[drive] partagé ${body?.fileId} avec un client${out.notified ? " (invitation envoyée)" : ""}`);
           return send(200, out);
         }
+        // Monthly de Mo : publié avec une marque, jamais par-dessus des retouches ; partagé seulement s'il porte cette marque.
+        if (url.pathname === "/api/drive/publish-deck" && req.method === "POST") {
+          const body = await readBody(req, UPLOAD_BODY_MAX_BYTES);
+          const t0 = Date.now();
+          const out = await drive.publishDeck(getToken, body?.folderId, { name: body?.name, mimeType: body?.mimeType, data: body?.data, key: body?.key });
+          console.log(`[drive] monthly publié (version ${out.version}, ${out.reason}, ${out.bytes} o) en ${Date.now() - t0} ms`);
+          return send(200, out);
+        }
+        if (url.pathname === "/api/drive/share-deck" && req.method === "POST") {
+          const body = await readBody(req);
+          const out = await drive.shareDeck(getToken, body?.fileId, { emails: body?.emails, role: body?.role });
+          console.log(`[drive] monthly partagé : ${out.results.filter((r) => r.ok).length} accès donné(s), ${out.results.filter((r) => !r.ok).length} échec(s)`);
+          return send(200, out);
+        }
         if (url.pathname === "/api/drive/upload" && req.method === "POST") {
           const body = await readBody(req, UPLOAD_BODY_MAX_BYTES);
           const out = await drive.uploadFile(getToken, body?.folderId || "", { name: body?.name, mimeType: body?.mimeType, data: body?.data, convertTo: body?.convertTo });

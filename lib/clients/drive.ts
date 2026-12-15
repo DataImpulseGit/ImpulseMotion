@@ -115,6 +115,18 @@ export async function shareFile(fileId: string, email: string, opts: { role?: "r
   return relay("/api/drive/share", { method: "POST", body: { fileId, email, role: opts.role ?? "writer", message: opts.message ?? "" } }, 30_000);
 }
 
+export interface PublishedDeck { id: string; webViewLink: string | null; version: number; /** « touched » / « shared » / « foreign »: why a new version was made instead of an update. */ reason: "new" | "update" | "touched" | "shared" | "foreign"; bytes: number }
+/** A monthly of Mo published as Google Slides, marked as such; a deck retouched by hand, or that a client can open, is never replaced (server/drive-direct.mjs). `key` = the client and the month. */
+export async function publishDeck(folderId: string, deck: { name: string; mimeType: string; data: Buffer; key: string }): Promise<PublishedDeck> {
+  return relay("/api/drive/publish-deck", { method: "POST", body: { folderId, name: deck.name, mimeType: deck.mimeType, data: deck.data.toString("base64"), key: deck.key } }, 120_000);
+}
+
+export interface DeckShareResult { email: string; ok: boolean; notified?: boolean; error?: string }
+/** Access to a monthly published by Mo, person by person; the relay refuses any other file. The agreement is checked before (lib/mo/monthly-share.ts). */
+export async function shareDeck(fileId: string, emails: string[], role: "reader" | "writer"): Promise<DeckShareResult[]> {
+  return (await relay<{ results: DeckShareResult[] }>("/api/drive/share-deck", { method: "POST", body: { fileId, emails, role } }, 60_000)).results;
+}
+
 /** The agency's root folder (« ImpulseMotion – Clients »), created by the relay when missing. */
 export async function ensureRoot(): Promise<DriveFolderRef> {
   return relay<DriveFolderRef>("/api/drive/root", { method: "GET" }, 30_000);
