@@ -192,6 +192,14 @@ try {
   await refused("refus de Continuer dans une fenêtre qui supprime", act("click", { index: idx(/Continuer avec cette fenêtre/) }), /réservé/);
   check("la fenêtre n'a rien fait", await log() === "rien", await log());
   snap = await act("click", { index: idx(/« Annuler »/) }); check("Annuler en sort", await log() === "sorti", await log());
+  // The page redraws itself when the mouse arrives: the button judged good is no longer the one under it.
+  for (const [what, swap] of [["un autre bouton prend sa place", "var n=document.createElement('button');n.textContent='Publier';n.onclick=function(){say('PUBLIE')};n.style.cssText=b.style.cssText;b.replaceWith(n)"], ["le même bouton change de nom", "b.textContent='Publier la suite'"]]) {
+    await ads.evaluate((code) => { const b = document.createElement("button"); b.textContent = "Modifier vite"; b.style.cssText = "position:fixed;right:20px;top:20px;width:180px;height:40px"; b.onclick = () => say("PUBLIE"); b.addEventListener("mouseover", new Function("b", code).bind(null, b), { once: true }); document.body.append(b); say("rien"); }, swap);
+    await ads.mouse.move(5, 5); snap = await act("snapshot");
+    await refused(`au survol, ${what} : clic refusé`, act("click", { index: idx(/« Modifier vite »/) }), /a bougé|réservé|recouvre/); await sleep(100);
+    check(`au survol, ${what} : rien n'a été cliqué`, await log() === "rien", await log());
+    await ads.evaluate(() => document.querySelectorAll("body > button").forEach((b) => b.remove()));
+  }
   // A key written in the page: neither its text, nor the value of its field, nor a picture.
   await ads.evaluate(() => { document.getElementById("cle").hidden = false; }); snap = await act("snapshot");
   check("jeton masqué dans le relevé, absent du lien", JSON.stringify(snap).includes("[masqué]") && !wireText.includes("m1Zx2Qp3"), JSON.stringify(snap).slice(0, 300));

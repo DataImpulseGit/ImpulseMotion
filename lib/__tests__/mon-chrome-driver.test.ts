@@ -15,7 +15,7 @@ function fakePage(elements: El[], opts: { url?: string; focus?: El } = {}) {
     locate: ((ref: number) => (elements[ref] ? { x: 50, y: 5 + ref * 10, el: elements[ref] } : { gone: true })) as never,
     reaches: () => page.cover === null, hit: ((_x: number, y: number, ref?: number) => { page.looked(); const e = page.cover ?? at(y) ?? null; return e && ref !== undefined ? { ...e, aimed: page.cover || elements[ref] !== e ? null : { role: e.role, name: e.name } } : e; }) as never,
     focusInfo: () => page.focus, focusRef: ((ref: number) => { page.focus = elements[ref]; return true; }) as never, prepare: () => true, mark: () => true, sample: () => ({ changes: 1, idle: 999, busy: false }), valueOf: () => String(page.typed ?? ""), paint: () => true, listen: ((on: boolean) => { page.told.push(on); return on && page.hearing; }) as never, rectOfRef: () => ({ x: 1, y: 1, w: 9, h: 9 }),
-    beat: () => ({ title: "Campagnes", w: 1200, h: 5000, dpr: 1 }), choose: ((t: string) => ({ ok: true, text: t, index: page.options.indexOf(t) })) as never, setOption: ((i: number, t: string) => { if (page.options[i] !== t) return false; page.chosen = t; return true; }) as never, mark: () => true,
+    beat: () => ({ title: "Campagnes", w: 1200, h: 5000, dpr: 1 }), choose: ((t: string) => ({ ok: true, text: t, index: page.options.indexOf(t) })) as never, setOption: ((i: number, t: string) => { if (page.options[i] !== t) return false; page.chosen = t; return true; }) as never,
   };
   const driver = new TabDriver({
     timings: { settle: 1, quiet: 1, first: 0, hear: 150 },
