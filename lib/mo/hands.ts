@@ -279,6 +279,8 @@ export interface HandCursor extends P2 {
   /** 0 = fingers joined, 1 = apart. */
   open: number;
   closed: boolean;
+  /** From the thumb to the index, in radians. */
+  angle: number;
   /** The hand that leads (false: the second one). */
   lead: boolean;
 }
@@ -564,7 +566,7 @@ export class HandsEngine {
     return {
       phase: this.phase, status: this.status(t, reads, aspect), hands: reads, aimed, held, palm, label, aspect, zone: this.zone,
       axis: g?.kind === "stretch" ? g.axis : null,
-      cursors: on ? this.tracks.map((tr) => ({ x: tr.cur.x, y: tr.cur.y, open: clamp((tr.read.gap - D.closeAt) / (1 - D.closeAt), 0, 1), closed: tr.pinch.closed, lead: tr === this.lead })) : [],
+      cursors: on ? this.tracks.map((tr) => ({ x: tr.cur.x, y: tr.cur.y, open: clamp((tr.read.gap - D.closeAt) / (1 - D.closeAt), 0, 1), closed: tr.pinch.closed, angle: Math.atan2(tr.read.points[8].y - tr.read.points[4].y, tr.read.points[8].x - tr.read.points[4].x), lead: tr === this.lead })) : [],
     };
   }
   private status(t: number, reads: HandRead[], aspect: number): HandsStatus {

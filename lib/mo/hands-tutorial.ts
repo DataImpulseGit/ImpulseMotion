@@ -42,7 +42,7 @@ export class HandsTutorial {
   private shown: View = { x: 0, y: 0, k: 0 };
   private last: HandsFrame | null = null;
 
-  constructor(now: number, private size: () => { w: number; h: number }) {
+  constructor(now: number, private size: () => { w: number; h: number }, idle: () => void = () => undefined) {
     this.since = this.now = now;
     const api = createBoardApi({
       cards: () => this.cards,
@@ -54,7 +54,7 @@ export class HandsTutorial {
       size, rails: () => ({ left: false, right: false }), setRails: () => undefined, big: () => false, setBig: () => undefined,
       now: () => this.now,
     });
-    this.engine = new HandsEngine(handsBoard(api), { size, front: () => undefined, done: (kind) => this.did(kind), idle: () => undefined });
+    this.engine = new HandsEngine(handsBoard(api), { size, front: () => undefined, done: (kind) => this.did(kind), idle });
   }
 
   /** The card as it is now, gesture included. */

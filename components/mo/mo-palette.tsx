@@ -35,9 +35,13 @@ export interface MoPaletteProps {
   onArrange: (layout?: ArrangeLayout) => void;
   onFitAll: () => void;
   onPublishSelection: () => void;
+  /** The board moved by hand in front of the camera: on or off, and its tutorial. */
+  onHands: () => void;
+  onHandsTutorial: () => void;
+  handsOn: boolean;
 }
 
-export function MoPalette({ open, mode, onMode, onClose, pages, currentId, framed, hasSelection, onPickClient, onOpenPage, onNewFree, onSend, onArrange, onFitAll, onPublishSelection }: MoPaletteProps) {
+export function MoPalette({ open, mode, onMode, onClose, pages, currentId, framed, hasSelection, onPickClient, onOpenPage, onNewFree, onSend, onArrange, onFitAll, onPublishSelection, onHands, onHandsTutorial, handsOn }: MoPaletteProps) {
   const [clients, setClients] = useState<ClientRow[] | null>(null);
   const clientMode = mode === "client-page";
   // The clients, fetched when the palette opens (the list stays for the next time; `null` = not loaded yet).
@@ -69,6 +73,8 @@ export function MoPalette({ open, mode, onMode, onClose, pages, currentId, frame
     actions.push({ id: "arrange-row", group: "Actions", icon: "action", label: "Ranger en ligne", hint: "toutes les cartes sur une ligne, de gauche à droite, cadres gardés (H)", keywords: "ranger ligne horizontal horizontalement row aligner", onPick: run(() => onArrange("row")) });
     actions.push({ id: "arrange-column", group: "Actions", icon: "action", label: "Ranger en colonne", hint: "toutes les cartes en colonne, de haut en bas, cadres gardés (V)", keywords: "ranger colonne vertical verticalement column empiler", onPick: run(() => onArrange("column")) });
     actions.push({ id: "fit-all", group: "Actions", icon: "action", label: "Tout voir", hint: "⌘0", keywords: "tout voir fit zoom", onPick: run(onFitAll) });
+    actions.push({ id: "hands", group: "Actions", icon: "action", label: handsOn ? "Mains : éteindre la caméra" : "Mains : piloter le tableau devant la caméra", hint: "Maj+M", keywords: "mains gestes camera webcam piloter hands", onPick: run(onHands) });
+    actions.push({ id: "hands-tutorial", group: "Actions", icon: "action", label: "Mains : revoir le tuto", hint: "cinq gestes, une minute", keywords: "mains gestes tuto tutoriel aide", onPick: run(onHandsTutorial) });
     actions.push({ id: "publish-selection", group: "Actions", icon: "action", label: "Publier la sélection", hint: hasSelection ? "prépare la publication du visuel sélectionné (jamais sans confirmation)" : "sélectionne d'abord une carte de créas", keywords: "publier publication publish meta", onPick: run(onPublishSelection) });
     const pageRows: PaletteCommand[] = [];
     if (pages) {
@@ -76,7 +82,7 @@ export function MoPalette({ open, mode, onMode, onClose, pages, currentId, frame
       for (const p of [...pages.client, ...pages.free]) pageRows.push({ id: `page:${p.id}`, group: "Pages", icon: p.kind === "client" ? "client" : "page", label: pageTitle(p), hint: p.id === currentId ? "page ouverte" : `${p.cards} carte${p.cards > 1 ? "s" : ""}${p.kind === "client" ? " · page client" : ""}`, keywords: "page", onPick: run(() => onOpenPage(p.id)) });
     }
     return [...actions, ...pageRows];
-  }, [clientMode, framed, pages, currentId, hasSelection, onClose, onMode, onSend, onNewFree, onArrange, onFitAll, onPublishSelection, onOpenPage]);
+  }, [clientMode, framed, pages, currentId, hasSelection, onClose, onMode, onSend, onNewFree, onArrange, onFitAll, onPublishSelection, onOpenPage, onHands, onHandsTutorial, handsOn]);
 
   const framedIds = useMemo(() => new Set(framed.map((f) => f.clientId)), [framed]);
   return (

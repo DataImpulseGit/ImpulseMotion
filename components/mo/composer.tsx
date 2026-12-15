@@ -9,7 +9,8 @@
  * the sentences waiting for the end of the turn (« Ensuite : … »), and the
  * Conversation button (components/mo/use-conversation.ts): the microphone then
  * stays open from one sentence to the next, and the state line stays on screen
- * with a red dot for as long as it is open.
+ * with a red dot for as long as it is open. Next to it, « Mains » turns the
+ * camera on and off (components/mo/hands).
  * `/` focuses the input, Escape blurs it (the page decides the rest), ⏎ sends
  * — also while Mo works: the sentence waits its turn.
  * In full screen (`compact`) only the state, the orb and the buttons stay; the
@@ -17,9 +18,11 @@
  */
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { AudioLines, Ear, Loader2, Mic, MicOff, Pause, PenLine, Play, SendHorizontal, Square, ThumbsDown, Volume2, VolumeX, X, type LucideIcon } from "lucide-react";
+import { AudioLines, Ear, Hand, Loader2, Mic, MicOff, Pause, PenLine, Play, SendHorizontal, Square, ThumbsDown, Volume2, VolumeX, X, type LucideIcon } from "lucide-react";
 import type { Voice } from "@/components/mo/use-voice";
 import type { UseConversation } from "@/components/mo/use-conversation";
+import type { UseHands } from "@/components/mo/hands/use-hands";
+import { HANDS_ERRORS } from "@/lib/mo/hands";
 import { conversationSign, type ConversationSign, type QueuedPhrase } from "@/lib/mo/conversation";
 
 export interface ComposerChip { label: string; onPick: () => void; muted?: boolean }
@@ -34,6 +37,8 @@ export interface ComposerHandle {
 interface Props {
   voice: Voice;
   conversation: UseConversation;
+  /** « Mains »: the board moved by hand in front of the camera. */
+  hands: Pick<UseHands, "camera" | "on" | "toggle">;
   /** Sentences said while Mo works, sent in order at the end of the turn. */
   queue: QueuedPhrase[];
   onDropQueued: (id: number) => void;
@@ -62,7 +67,7 @@ const HOLD_MS = 350;
 /** One state = one icon and one sentence, never the colour alone. */
 const SIGN_ICON: Record<ConversationSign, LucideIcon> = { opening: Loader2, listening: Mic, hearing: Ear, writing: PenLine, working: Loader2, speaking: Volume2, paused: Pause, cut: MicOff, noisy: VolumeX };
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ voice, conversation, queue, onDropQueued, onListen, running, lastSaid, error, ask, onSend, onEscape, onFocus, onBegin, onThumbsDown, compact = false, className }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ voice, conversation, hands, queue, onDropQueued, onListen, running, lastSaid, error, ask, onSend, onEscape, onFocus, onBegin, onThumbsDown, compact = false, className }, ref) {
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [elapsed, setElapsed] = useState(0);
@@ -247,6 +252,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ vo
             <AudioLines className="w-4 h-4" /><span className="hidden sm:inline">Conversation</span>
           </button>
         )}
+        <button type="button" data-mo-hands-toggle onClick={hands.toggle} aria-pressed={hands.on} aria-label="Mains" className={`relative h-9 shrink-0 rounded-full inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 text-[12px] font-medium transition-colors ${hands.on ? "bg-ui-accent-soft text-ui-accent-ink hover:bg-ui-raised" : "text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised"}`}
+          title={hands.camera.phase === "starting" ? "Préparation des mains…" : hands.on ? "Mains actives · clic pour éteindre la caméra (Maj+M ou Échap)" : hands.camera.error ? HANDS_ERRORS[hands.camera.error].text : "Mains : piloter le tableau devant la caméra (Maj+M)"}>
+          {hands.camera.phase === "starting" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Hand className="w-4 h-4" />}<span className="hidden sm:inline">Mains</span>
+          {hands.camera.phase === "error" && <span className="absolute right-1 top-1 w-2 h-2 rounded-full bg-ui-warn" aria-hidden />}
+        </button>
         {field ? <kbd className="hidden sm:inline text-[10px] text-ui-muted border border-ui-line rounded px-1 py-0.5 mr-1">/</kbd>
           : <button type="button" onClick={reveal} className="w-9 h-9 shrink-0 rounded-full inline-flex items-center justify-center text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" aria-label="Écrire à Mo" title="Écrire à Mo (/)"><PenLine className="w-4 h-4" /></button>}
         {field && <button type="submit" disabled={!text.trim()} className="w-9 h-9 shrink-0 rounded-full bg-ui-accent hover:brightness-110 disabled:opacity-30 inline-flex items-center justify-center text-ui-on-accent" aria-label="Envoyer" title="Envoyer (⏎ ou ⌘⏎)"><SendHorizontal className="w-4 h-4" /></button>}

@@ -24,6 +24,9 @@ import { MoCardView, MoGhostCard, MoUploadCard, type CardBusy, type Ghost, type 
 import { MoFrameView, MoGhostFrame } from "@/components/mo/frame";
 import { EdgeHandle } from "@/components/mo/edge-handle";
 import { useBoardSpace } from "@/components/mo/use-board-space";
+import { useHands } from "@/components/mo/hands/use-hands";
+import { HandsLayer } from "@/components/mo/hands/layer";
+import { HandsPanel } from "@/components/mo/hands/panel";
 import { PagesRail } from "@/components/mo/pages-rail";
 import { JournalRail } from "@/components/mo/journal-rail";
 import { MoPalette, type PaletteMode } from "@/components/mo/mo-palette";
@@ -414,6 +417,8 @@ export function MoPage() {
   const lastVia = useRef<MoVia>("text");
   /** Orders for the board itself (« élargis », « range », « ferme-la »…): set below. True when the sentence was one. */
   const boardOrderRef = useRef<(text: string) => boolean>(() => false);
+  /** « Active les mains », « éteins la caméra », « refais le tuto »: what Mo answers, null when it is something else. */
+  const handsOrderRef = useRef<(text: string) => string | null>(() => null);
   const clearNotice = useRef<() => void>(() => undefined);
   /** The chips on screen: « Naturalia » or « la deuxième » said out loud picks one. */
   const chipsRef = useRef<ComposerAsk | null>(null);
@@ -437,6 +442,8 @@ export function MoPage() {
       // « Je prends la main », « arrête mon Chrome » : about the shared tab (lib/mo/my-chrome.ts), even while Mo works in it.
       const tabOrder = myChrome.order(t, via === "conversation");
       if (tabOrder) { setLastSaid({ you: t, mo: tabOrder }); return; }
+      const handsOrder = handsOrderRef.current(t);
+      if (handsOrder) { setLastSaid({ you: t, mo: handsOrder }); return; }
       if (boardOrderRef.current(t)) return;
       const chips = chipsRef.current?.chips.filter((c) => !c.muted) ?? [];
       const picked = runRef.current || actingRef.current ? null : pickChip(t, chips.map((c) => c.label));
@@ -789,6 +796,9 @@ export function MoPage() {
     return true;
   };
   const onClose = useCallback((id: string) => api.close([id]), [api]);
+  /** The hands over the board, read by the camera (components/mo/hands): off until asked for. */
+  const hands = useHands({ api, stageRef, onFront, say: space.say, blocked: !!menu || palette.open || conversation.intro });
+  handsOrderRef.current = hands.order;
   const onFocusRef = useCallback((id: string) => {
     const c = boardStateRef.current?.cards.find((x) => x.id === id);
     if (c) { boardRef.current?.focus(rectOf(c)); onFront(id); }
@@ -955,17 +965,19 @@ export function MoPage() {
   /** Escape: one press, one level (lib/mo/escape.ts). The one that just left the browser's full screen has done its work. */
   const escape = useCallback(() => {
     if (space.big.justLeft()) return;
-    switch (nextEscape({ panel: !!menu || !!choice || !!ask || conversation.intro || palette.open, speaking: voice.isSpeaking(), hands: false, bigBoard: space.big.big, mic: conversation.active || voice.listening, selection: selectedRef.current.size > 0 })) {
-      case "panel": setMenu(null); setChoice(null); setAsk(null); conversation.dismissIntro(); setPalette((p) => (p.open ? { ...p, open: false } : p)); return;
+    switch (nextEscape({ panel: !!menu || !!choice || !!ask || conversation.intro || palette.open || !!hands.panel, speaking: voice.isSpeaking(), hands: hands.camera.phase !== "off", bigBoard: space.big.big, mic: conversation.active || voice.listening, selection: selectedRef.current.size > 0 })) {
+      // The panel of the hands is over everything else: it goes first, alone.
+      case "panel": if (hands.panel) { hands.closePanel(); return; } setMenu(null); setChoice(null); setAsk(null); conversation.dismissIntro(); setPalette((p) => (p.open ? { ...p, open: false } : p)); return;
       case "voice": voice.hush(); return;
+      case "hands": hands.stop(); return;
       case "board": api.setFullscreen(false); return;
       case "mic": if (voice.listening) voice.cancel(); else conversation.close(); return;
       case "selection": clearSelection(); return;
       default: return;
     }
-  }, [menu, choice, ask, palette.open, conversation, voice, clearSelection, space.big, api]);
+  }, [menu, choice, ask, palette.open, conversation, voice, clearSelection, space.big, api, hands]);
 
-  // Keyboard (lib/mo/shortcuts.ts): Esc one level back · M menus · ⇧F full screen · C conversation · Delete/Backspace remove · arrows nudge (Shift = 20) · ⌘/Ctrl+0 fit all · F fit new cards · R ranger · H in a line · V in a column · ⌘/Ctrl +/− zoom.
+  // Keyboard (lib/mo/shortcuts.ts): Esc one level back · M menus · ⇧M hands · ⇧F full screen · C conversation · Delete/Backspace remove · arrows nudge (Shift = 20) · ⌘/Ctrl+0 fit all · F fit new cards · R ranger · H in a line · V in a column · ⌘/Ctrl +/− zoom.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const key = boardKey({ key: e.key, shift: e.shiftKey, meta: e.metaKey || e.ctrlKey, alt: e.altKey, repeat: e.repeat, typing: isTypingIn(document.activeElement as HTMLElement | null) });
@@ -976,6 +988,7 @@ export function MoPage() {
         case "zoom_in": e.preventDefault(); api.zoomBy(1.25); return;
         case "zoom_out": e.preventDefault(); api.zoomBy(1 / 1.25); return;
         case "conversation": if (!palette.open) conversation.toggle(); return;
+        case "hands": if (!palette.open) hands.toggle(); return;
         case "rails": if (!palette.open) space.toggleRails(); return;
         case "fullscreen": if (!palette.open) { e.preventDefault(); api.setFullscreen(!api.isFullscreen()); } return;
         case "fit_fresh": fitFresh(); return;
@@ -992,10 +1005,10 @@ export function MoPage() {
     };
     window.addEventListener("keydown", onKey);
     // ⌘K is Mo's palette here (the app's own ⌘K listens on the window too: captured first, stopped).
-    const onPalette = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); setPalette((p) => ({ open: !p.open, mode: "all" })); } };
+    const onPalette = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); if (!hands.panel) setPalette((p) => ({ open: !p.open, mode: "all" })); } };
     window.addEventListener("keydown", onPalette, true);
     return () => { window.removeEventListener("keydown", onKey); window.removeEventListener("keydown", onPalette, true); };
-  }, [selected, escape, conversation, palette.open, fitAll, fitFresh, arrange, api, space]);
+  }, [selected, escape, conversation, palette.open, fitAll, fitFresh, arrange, api, space, hands]);
 
   const frameList = useMemo(() => framesOf(board?.cards ?? []), [board]);
   const foldedFrames = useMemo(() => new Set(frameList.filter((f) => f.minimized).map((f) => f.id)), [frameList]);
@@ -1155,6 +1168,7 @@ export function MoPage() {
         {ghost && <MoGhostCard ghost={ghost} onRetry={() => { setGhost(null); void send(ghost.text, { via: lastVia.current }); }} onClose={() => setGhost(null)} />}
         {uploads.map((up) => <MoUploadCard key={up.id} up={up} onClose={() => { if (up.preview) URL.revokeObjectURL(up.preview); setUploads((u) => u.filter((x) => x.id !== up.id)); }} />)}
       </Board>
+      <HandsLayer hands={hands} stageRef={stageRef} />
       </div>
 
       {/* Board toolbar: ranger · fit · shortcuts — and the undo toast after a removal */}
@@ -1162,7 +1176,7 @@ export function MoPage() {
         <button type="button" onClick={() => arrange()} className="inline-flex items-center gap-1.5 rounded-full border border-ui-line bg-black/50 backdrop-blur px-3 py-1.5 text-xs text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Ranger les cartes (R)"><LayoutGrid className="w-3.5 h-3.5" /> Ranger</button>
         <button type="button" onClick={() => arrange("row")} className="inline-flex items-center justify-center rounded-full border border-ui-line bg-black/50 backdrop-blur w-7 h-7 text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Ranger en ligne, de gauche à droite (H)" aria-label="Ranger en ligne"><Columns3 className="w-3.5 h-3.5" /></button>
         <button type="button" onClick={() => arrange("column")} className="inline-flex items-center justify-center rounded-full border border-ui-line bg-black/50 backdrop-blur w-7 h-7 text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised" title="Ranger en colonne, de haut en bas (V)" aria-label="Ranger en colonne"><Rows3 className="w-3.5 h-3.5" /></button>
-        <span className="hidden md:inline text-[11px] text-ui-muted ml-1 cursor-help" title="⌘K clients, actions, pages · M menus · Maj+F plein écran · ⌘0 tout voir · F nouvelles cartes · R ranger · H en ligne · V en colonne · Suppr retirer · C conversation · G garder · X couper · P publier · glisse un fichier">Raccourcis</span>
+        <span className="hidden md:inline text-[11px] text-ui-muted ml-1 cursor-help" title="⌘K clients, actions, pages · M menus · Maj+M mains · Maj+F plein écran · ⌘0 tout voir · F nouvelles cartes · R ranger · H en ligne · V en colonne · Suppr retirer · C conversation · G garder · X couper · P publier · glisse un fichier">Raccourcis</span>
       </div>}
 
       {/* What an order just did, what can be undone, the browser's full screen when it asks for a click */}
@@ -1220,7 +1234,10 @@ export function MoPage() {
 
       {/* ⌘K */}
       <MoPalette open={palette.open} mode={palette.mode} onMode={(mode) => setPalette({ open: true, mode })} onClose={() => setPalette((p) => ({ ...p, open: false }))} pages={pages} currentId={board?.id ?? null} framed={framedClients} hasSelection={selected.size > 0}
-        onPickClient={pickClient} onOpenPage={openPageSafe} onNewFree={() => void createBoard().catch((e) => setError(e.message))} onSend={(t) => void send(t)} onArrange={arrange} onFitAll={fitAll} onPublishSelection={publishSelection} />
+        onPickClient={pickClient} onOpenPage={openPageSafe} onNewFree={() => void createBoard().catch((e) => setError(e.message))} onSend={(t) => void send(t)} onArrange={arrange} onFitAll={fitAll} onPublishSelection={publishSelection} onHands={hands.toggle} onHandsTutorial={hands.openTutorial} handsOn={hands.on} />
+
+      {/* The welcome and the tutorial of the hands */}
+      {hands.panel && <HandsPanel hands={hands} />}
 
       {/* Empty state */}
       {board && !board.cards.length && !run && !intro && !ghost && (
@@ -1233,7 +1250,7 @@ export function MoPage() {
       )}
 
       {/* Bottom: the composer (always there) */}
-      <Composer ref={composerRef} compact={big} voice={voice} conversation={conversation} queue={queued} onDropQueued={dropQueued} onListen={speech.listen} running={running} lastSaid={lastSaid} error={error ?? conversation.state.error} ask={composerAsk ?? choice} onSend={(t) => void send(t)} onEscape={escape} onFocus={warm} onBegin={() => { warm(); silencedByTalk.current = voice.isSpeaking(); }} onThumbsDown={() => patchTurn(lastTurn.current?.id ?? null, { misunderstood: true })} className="absolute inset-x-0 bottom-0 pb-5" />
+      <Composer ref={composerRef} compact={big} voice={voice} conversation={conversation} hands={hands} queue={queued} onDropQueued={dropQueued} onListen={speech.listen} running={running} lastSaid={lastSaid} error={error ?? conversation.state.error} ask={composerAsk ?? choice} onSend={(t) => void send(t)} onEscape={escape} onFocus={warm} onBegin={() => { warm(); silencedByTalk.current = voice.isSpeaking(); }} onThumbsDown={() => patchTurn(lastTurn.current?.id ?? null, { misunderstood: true })} className="absolute inset-x-0 bottom-0 pb-5" />
     </div>
   );
 }
