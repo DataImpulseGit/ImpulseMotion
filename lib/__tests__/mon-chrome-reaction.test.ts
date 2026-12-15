@@ -94,6 +94,8 @@ describe("Mon Chrome — le relevé de la boucle rapide", () => {
     await expect(bridgeAct(l.USER, "click", { key: elements[2].key, light: true })).rejects.toMatchObject({ code: "reserved", status: 403 });
     await expect(bridgeAct(l.USER, "click", { key: "9.9", light: true })).rejects.toMatchObject({ code: "changed" });
     await expect(bridgeAct(l.USER, "click", { key: elements[1].key, light: true }, { guard: () => false })).rejects.toMatchObject({ code: "stopped" });
+    // The guard knows when nothing but its answer stands before the sending: a stop there may say « rien n'a été fait », not after.
+    const when: string[] = []; await expect(bridgeAct(l.USER, "click", { key: elements[1].key, light: true }, { guard: (w: string) => { when.push(`${w} ${l.page.inputs}`); return w === "check"; } })).rejects.toMatchObject({ code: "stopped" }); expect(when).toEqual(["check 0", "send 0"]);
     l.page.items = l.page.items.filter((e) => e.name !== "Suivant");
     await expect(bridgeAct(l.USER, "click", { key: elements[1].key, light: true })).rejects.toMatchObject({ code: "changed" });
     expect(l.page.inputs).toBe(0);

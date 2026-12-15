@@ -49,26 +49,34 @@ const STOPPED = Symbol("stopped"); const MUTE = " → la page n'a pas réagi";
 const ACTED = new Set(["click", "type", "press", "open"]);
 const trim = (t, n = 60) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 
-/** What was really done, said by the code and not by the model. */
+/** The tab said no before touching anything. Any other error once the order has left (no answer, hand taken, tab gone, page left) does not say whether it was played. */
+const NOT_PLAYED = new Set(["reserved", "secret", "unreadable", "changed", "field", "key", "action", "page", "stopped"]);
+
+/** What was really done, said by the code and not by the model. `unsure` = it left, the tab never said what became of it. */
 export function deeds(done) {
-  return done.map((d) => (d.verb === "click" ? `cliqué « ${trim(d.name)} »` : d.verb === "type" ? `rempli « ${trim(d.name)} » avec « ${trim(d.text, 40)} »` : d.verb === "press" ? `appuyé sur ${d.key}` : "ouvert une page")).slice(-5).join(", ");
+  return done.map((d) => `${deed(d)}${d.unsure ? " (parti sans réponse de l'onglet, à vérifier)" : ""}`).slice(-5).join(", ");
 }
+const deed = (d) => (d.verb === "click" ? `cliqué « ${trim(d.name)} »` : d.verb === "type" ? `rempli « ${trim(d.name)} » avec « ${trim(d.text, 40)} »` : d.verb === "press" ? `appuyé sur ${d.key}` : "ouvert une page");
+const gesture = (d) => (d.verb === "click" ? `cliquer « ${trim(d.name)} »` : d.verb === "type" ? `remplir « ${trim(d.name)} »` : d.verb === "press" ? `appuyer sur ${d.key}` : "ouvrir une page");
 
 /**
  * @param {object} o
  * @param {string} o.request  the sentence of the person · `recent`: the last messages, already shortened
- * @param {{ look: (o?: { fresh?: boolean }) => Promise<any>, act: (action: string, args: object, guard: () => boolean) => Promise<any>, shot: () => Promise<{ image: string, mime: string } | null>, blocked: () => ({ code: string, message: string } | null) }} o.tab
+ * @param {{ look: (o?: { fresh?: boolean }) => Promise<any>, act: (action: string, args: object, guard: (when?: "check" | "send") => boolean) => Promise<any>, shot: () => Promise<{ image: string, mime: string } | null>, blocked: () => ({ code: string, message: string } | null) }} o.tab
  * @param {{ knows?: (strong: boolean) => boolean, ask: (prompt: string, o: { onText: (t: string) => void, signal: AbortSignal, image?: any, strong?: boolean }) => Promise<{ ended: boolean, error?: string }> }} o.model
  *   `knows` = the session that will answer has followed this request from its start (else it is told everything again)
  * @param {import("./pilot-page.mjs").PageText} o.page
  * @param {(text: string) => void} [o.say]
  * @param {AbortSignal} [o.signal]  the request is stopped
  * @param {Promise<unknown>} [o.gate]  early start: nothing is played before it opens
- * @returns {Promise<{ outcome: "done" | "answer" | "unverified" | "reserved" | "stopped" | "blocked" | "handover" | "stuck" | "failed", text: string, label?: string, done: any[], turns: number, strong: boolean, orders: any[], error?: string }>}
+ * @returns {Promise<{ outcome: "done" | "answer" | "unverified" | "reserved" | "stopped" | "blocked" | "handover" | "stuck" | "failed", text: string, label?: string, done: any[], turns: number, strong: boolean, touched: boolean, orders: any[], error?: string }>}
  */
 export async function runPilot({ request, recent = "", tab, model, page, say = () => undefined, signal = new AbortController().signal, gate = null, limits = LIMITS, now = Date.now }) {
   const t0 = now(); const done = []; const orders = []; const scrolled = []; let turns = 0; let strong = false; let idle = 0; let doubted = false; let lastBatch = "";
-  const end = (outcome, text = "", more = {}) => ({ outcome, text, done, turns, strong, orders, ...more });
+  /** The order that has left and whose answer is awaited: a stop now must not say that nothing was done. */
+  let flight = null; let touched = false;
+  const land = () => { if (flight) done.push({ ...flight, unsure: true, moved: false }); flight = null; };
+  const end = (outcome, text = "", more = {}) => { land(); return { outcome, text, done, turns, strong, touched, orders, ...more }; };
   /** Whatever was being awaited, a stop is answered at once: what comes back later finds nobody. */
   const stop = new Promise((_, no) => { const f = () => no(STOPPED); if (signal.aborted) f(); else signal.addEventListener("abort", f, { once: true }); });
   stop.catch(() => undefined);
@@ -142,20 +150,27 @@ export async function runPilot({ request, recent = "", tab, model, page, say = (
         const el = o.n === undefined ? null : page.get(o.n);
         if (o.n !== undefined && !el) return drop(`#${o.n} n'existe pas dans le dernier relevé : rien n'a été fait.`);
         const args = { click: () => ({ key: el.key }), type: () => ({ key: el.key, text: o.text, replace: true }), press: () => ({ key: o.key }), scroll: () => ({ dx: o.dx, dy: o.dy }), wait: () => ({ ms: o.ms }), open: () => ({ url: o.url }) }[o.verb]();
+        const leaving = { verb: o.verb, name: el?.name ?? "", target: el?.key, text: o.text, key: o.key, before: page.mark() };
+        /** Asked by the bridge; « check » comes before the checks, nothing leaves yet. */
+        const guard = (when) => { const go = !signal.aborted && !cut; if (go && when !== "check" && o.verb !== "wait") { touched = true; if (ACTED.has(o.verb)) flight = leaving; } return go; };
         let r;
-        try { r = await live(tab.act(o.verb, { ...args, light: true }, () => !signal.aborted && !cut)); } catch (e) {
+        try { r = await live(tab.act(o.verb, { ...args, light: true }, guard)); } catch (e) {
           if (e === STOPPED) throw e;
+          if (NOT_PLAYED.has(e?.code)) flight = null;
+          const lost = flight !== null; land();
           timer.exec = now() - at;
           const blocked = tab.blocked();
           if (blocked || e?.code === "human" || e?.code === "closed") { finish = end("blocked", blocked?.message ?? e.message, { code: blocked?.code ?? e.code }); return drop(); }
           if (e?.code === "reserved" && o.verb === "click") { finish = end("reserved", "", { label: e.label || el.name }); return drop(); }
+          if (lost) return drop(`Parti mais sans réponse (${o.verb}${o.n ? ` #${o.n}` : ""}) : ${e?.message ?? ""} C'est peut-être fait : regarde ce relevé avant de recommencer. La suite n'a pas été jouée.`);
           return drop(`Refusé (${o.verb}${o.n ? ` #${o.n}` : ""}) : ${e?.message ?? "l'onglet n'a pas répondu"} La suite n'a pas été jouée.`);
         }
+        flight = null;
         timer.react = r.react ?? 0; timer.exec = Math.max(0, now() - at - timer.react);
         const same = o.verb === "type" && typeof r.value === "string" && sameValue(r.value, o.text);
         if (r.moved || same) moved++;
         if (o.verb === "scroll") scrolled.push(Math.abs(o.dx), Math.abs(o.dy));
-        if (ACTED.has(o.verb)) done.push({ verb: o.verb, name: el?.name ?? "", target: el?.key, text: o.text, key: o.key, value: r.value, moved: r.moved, before: r.moved ? "" : page.mark() });
+        if (ACTED.has(o.verb)) done.push({ ...leaving, value: r.value, moved: r.moved, before: r.moved ? "" : leaving.before });
         notes.push(`Joué : ${o.verb}${o.n ? ` #${o.n}` : ""}${o.verb === "type" ? (same ? ` → le champ affiche bien « ${trim(o.text, 60)} »` : ` → le champ affiche « ${trim(String(r.value ?? "?").replace(/\s+/g, " "), 60)} »`) : r.moved ? " → la page a réagi" : MUTE}`);
         if (r.note) notes.push(r.note);
         // Another page: the lines already written were meant for the former one. Only « done » still makes sense, it is checked.
@@ -203,11 +218,14 @@ export async function runPilot({ request, recent = "", tab, model, page, say = (
 /** The sentence Mo says in the end, in the words of the code for everything the model must not be believed on. */
 export function closing(r) {
   const so = deeds(r.done);
+  // The last order had left when everything was cut: said apart, and never as done.
+  const lost = r.done.at(-1)?.unsure ? r.done.at(-1) : null; const before = lost ? deeds(r.done.slice(0, -1)) : so;
+  const check = lost ? ` Mon dernier geste (${gesture(lost)}) était déjà parti, vérifie-le dans l'onglet.` : "";
   switch (r.outcome) {
     case "done": case "answer": case "unverified": return r.text;
     case "reserved": return `${so ? "Tout est prêt. " : ""}Ce clic est pour toi : « ${trim(r.label ?? "", 80)} ». Je te le montre dans l'onglet.`;
-    case "blocked": return r.code === "human" ? "Tu as la main, je m'arrête là. Dis « Mo, continue » quand tu veux." : r.code === "closed" ? "L'onglet n'est plus partagé, je m'arrête là. Partage-le à nouveau depuis la carte « Mon Chrome »." : `Je m'arrête là : ${r.text}`;
-    case "stopped": return so ? `Arrêté. J'avais ${so}.` : "Arrêté, rien n'a été fait.";
+    case "blocked": return r.code === "human" ? `Tu as la main, je m'arrête là.${check} Dis « Mo, continue » quand tu veux.` : r.code === "closed" ? `L'onglet n'est plus partagé, je m'arrête là.${check} Partage-le à nouveau depuis la carte « Mon Chrome ».` : `Je m'arrête là : ${r.text}`;
+    case "stopped": return before || check ? `Arrêté.${before ? ` J'avais ${before}.` : ""}${check}` : r.touched ? "Arrêté, je n'ai rien changé dans la page." : "Arrêté, rien n'a été fait.";
     default: return so ? `Je n'arrive pas au bout. J'ai ${so} ; le reste est à vérifier dans l'onglet.` : "Je n'y arrive pas dans cette page.";
   }
 }

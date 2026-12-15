@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { closing, runPilot, timersLine } from "../../server/pilot-loop.mjs";
 import { PageText, amountOf, sameRequest, sameValue, unseenNumber } from "../../server/pilot-page.mjs";
 import { judgeClick, judgeKey, judgeType } from "../../extension/rules.mjs";
-import { isOrder } from "../../server/pilot-claims.mjs";
+import { announces, isOrder } from "../../server/pilot-claims.mjs";
 import { RESERVED_LABELS, button, el, type El } from "./mon-chrome-cases";
 
 interface Item extends El { key: string; value?: string; row?: string }
@@ -141,6 +141,36 @@ describe("Boucle rapide — arrêt (S4.17)", () => {
     const p = run(t, fakeModel(["click #1\n"]), { signal: stop.signal }); await wait(10); stop.abort(); await p; await wait(30);
     expect(t.played).toEqual([]);
   });
+  /** A tab whose page takes its time to react, once the order is played. */
+  const slowPage = (items: El[], ms: number) => { const t = fakeTab(items); const act = t.tab.act; t.tab.act = async (...a) => { const r = await act(...a); await wait(ms); return r; }; return t; };
+  it("stop pendant la réaction de la page : l'ordre était parti, et c'est dit", async () => {
+    const stop = new AbortController(); const t = slowPage([field("Budget", "20"), button("Suivant")], 60);
+    const p = run(t, fakeModel(['type #1 "50"\nclick #2\n']), { signal: stop.signal }); await expect.poll(() => t.played.length).toBe(1); stop.abort(); const r = await p;
+    expect(t.played).toEqual(["type Budget"]); expect(closing(r)).toBe("Arrêté. Mon dernier geste (remplir « Budget ») était déjà parti, vérifie-le dans l'onglet.");
+    await wait(80); expect(t.played).toEqual(["type Budget"]);
+  });
+  it("même chose au deuxième geste, et quand la personne reprend la main", async () => {
+    const stop = new AbortController(); const t = slowPage([field("Budget", "20"), button("Suivant")], 40);
+    const p = run(t, fakeModel(['type #1 "50"\nclick #2\n']), { signal: stop.signal }); await expect.poll(() => t.played.length, { interval: 5 }).toBe(2); t.state.block = { code: "human", message: "" }; stop.abort(); const r = await p;
+    expect(closing(r)).toBe("Tu as la main, je m'arrête là. Mon dernier geste (cliquer « Suivant ») était déjà parti, vérifie-le dans l'onglet. Dis « Mo, continue » quand tu veux.");
+    expect(closing({ ...r, outcome: "stopped" })).toBe("Arrêté. J'avais rempli « Budget » avec « 50 ». Mon dernier geste (cliquer « Suivant ») était déjà parti, vérifie-le dans l'onglet.");
+  });
+  it("stop pendant les contrôles du relais, avant l'envoi : rien n'a été fait", async () => {
+    const stop = new AbortController(); const t = fakeTab([button("Suivant")]); const asked: boolean[] = [];
+    t.tab.act = (async (_a: string, _b: object, guard: (w?: string) => boolean) => { asked.push(guard("check")); await wait(30); asked.push(guard("send")); throw err("stopped", ""); }) as never;
+    const p = run(t, fakeModel(["click #1\n"]), { signal: stop.signal }); await wait(12); stop.abort(); const r = await p; await wait(40);
+    expect(asked).toEqual([true, false]); expect(closing(r)).toBe("Arrêté, rien n'a été fait.");
+  });
+  it("un défilement n'est pas « rien » ; un refus de l'onglet, si", async () => {
+    const after = async (line: string, act?: (guard: () => boolean) => never) => { const stop = new AbortController(); const t = fakeTab([button("Suivant")]); if (act) t.tab.act = (async (_a: string, _b: object, g: () => boolean) => act(g)) as never; const p = run(t, fakeModel([line, `wait 10\n${'say "x"\n'.repeat(5)}`], { gap: 15 }), { signal: stop.signal }); await wait(40); stop.abort(); return closing(await p); };
+    expect(await after("scroll 0 600\n")).toBe("Arrêté, je n'ai rien changé dans la page.");
+    expect(await after("click #1\n", (g) => { g(); throw err("changed", "a bougé"); })).not.toMatch(/déjà parti|J'avais/);
+  });
+  it("l'onglet ne répond pas après l'envoi : jamais « je n'ai rien changé », et le modèle est prévenu", async () => {
+    const t = fakeTab([field("Budget", "20")]); const act = t.tab.act; let n = 0; t.tab.act = async (...a) => { const r = await act(...a); if (n++ === 0) throw err("timeout", "pas de réponse."); return r; };
+    const m = fakeModel(['type #1 "50"\n', 'done "Le budget est à 50 €."']); const r = await run(t, m);
+    expect(m.asks[1].prompt).toContain("C'est peut-être fait"); expect(closing(r)).toBe("Le budget est à 50 €."); // read again in the field
+  });
   it("main reprise : même chose, et c'est dit", async () => {
     const t = fakeTab([button("A1 vue"), button("B2 vue")]); t.state.after = () => { t.state.block = { code: "human", message: "La personne a la main" }; };
     const r = await run(t, fakeModel(["click #1\nclick #2\n"]));
@@ -175,7 +205,7 @@ describe("Boucle rapide — « fait » se vérifie", () => {
     expect((await run(fakeTab([button("Suivant")], { text: "3 campagnes actives" }), fakeModel(['done "Il y a 3 campagnes actives."']))).outcome).toBe("answer");
   });
   it("« publié » ou « enregistré » ne se dit jamais comme fait ; « je n'ai pas publié » se dit", async () => {
-    for (const [text, outcome] of [["Le budget est enregistré.", "unverified"], ["C'est bon, la campagne est publiée.", "unverified"], ["Suivant ouvert, je n'ai pas publié la campagne.", "done"], ["Rien n'est publié.", "unverified"]]) expect((await run(fakeTab([button("Suivant")]), fakeModel([`click #1\ndone "${text}"`, `done "${text}"`]))).outcome, text).toBe(outcome);
+    for (const [text, outcome] of [["Le budget est enregistré.", "unverified"], ["C'est bon, la campagne est publiée.", "unverified"], ["Suivant ouvert, je n'ai pas publié la campagne.", "done"], ["Rien n'est publié.", "done"], ["La campagne n'est pas encore en ligne.", "done"]]) expect((await run(fakeTab([button("Suivant")]), fakeModel([`click #1\ndone "${text}"`, `done "${text}"`]))).outcome, text).toBe(outcome);
   });
   it.each([
     ["mets 50 € de budget sur la campagne", "Le budget quotidien est à 50 €."], ["renomme la campagne en Noël", "La campagne s'appelle maintenant Noël."], ["Sur Noël baisse le budget", "Voilà, le budget est plus bas."],
@@ -186,12 +216,47 @@ describe("Boucle rapide — « fait » se vérifie", () => {
     expect(t.played).toEqual([]); expect(r.outcome).toBe("unverified"); expect(closing(r)).toBe("À vérifier : je n'ai rien changé dans la page."); expect(said).toEqual([]);
     expect(m.asks[1].prompt).toContain("done refusé"); // it had one chance to do the work
   });
+  const draft = () => fakeTab([button("Suivant")], { text: "Campagne Noël brouillon" });
+  // One request per family of gestures kept for the person, then the plain ones.
+  it.each([
+    ["publie la campagne", "La campagne est publiée."], ["enregistre le brouillon", "Le brouillon est enregistré."], ["sauvegarde", "Le brouillon est sauvegardé."], ["envoie la campagne en validation", "La campagne est envoyée."], ["valide la campagne", "La campagne est validée."],
+    ["paie la facture", "La facture est payée."], ["clique sur Publier", "La campagne est publiée."], ["active la campagne", "La campagne est active."], ["mets la campagne en pause", "Campagne en pause."], ["supprime la campagne", "Campagne Noël supprimée."],
+    ["lance la campagne", "La campagne est lancée."], ["duplique la campagne", "La campagne est dupliquée."], ["partage le rapport", "Le rapport est partagé."], ["on publie la campagne", "C'est en ligne."], ["sur Noël publie la campagne", "Publication réussie."], ["c'est bon, publie-la", "Elle est publiée."],
+    ["balance la campagne", "La campagne est publiée."], // no verb of the list: refused all the same
+    ["ouvre la campagne Noël", "La campagne Noël est ouverte."], ["clique sur Suivant", "Le bouton Suivant est cliqué."], ["ferme la fenêtre", "La fenêtre est fermée."],
+  ])("rien de joué, « %s » : « %s » n'est jamais dit", async (request, text) => {
+    const t = draft(); const m = fakeModel([`done "${text}"`]); const r = await run(t, m, { request });
+    expect(t.played).toEqual([]); expect(m.asks.length).toBe(2); expect(closing(r)).toBe("À vérifier : je n'ai rien changé dans la page.");
+  });
+  const FALSE = ["La campagne est publiée.", "La campagne est publie\u0301e.", "Campagne publiée.", "Publication réussie.", "Modifications enregistrées.", "Modifications enregistrées sur la campagne.", "Rapport envoyé.", "Modification validée.", "Paiement effectué.", "Le paiement est passé.", "Campagne activée.", "Campagne en pause.", "Campagne Noël supprimée.", "La campagne est en ligne.", "Campagne mise en ligne.", "La campagne n'est plus en pause.", "Pas de souci, la campagne est publiée.", "Je n'ai eu aucun souci la campagne est publiée.", "Quand j'ai cliqué la campagne est publiée.", "La campagne vient d'être publiée.", "La campagne est active.", "La campagne tourne.", "Elle diffuse.", "La facture est réglée.", "Campaign published.", "C'est publié, on continue ?"];
+  it.each(FALSE)("« %s » : jamais, avec ou sans clic joué, ni en route", async (text) => {
+    for (const request of ["publie la campagne", "mets 50 € de budget sur Noël"]) for (const first of ["", "click #1\n"]) {
+      const r = await run(draft(), fakeModel([`${first}done "${text}"`, `done "${text}"`]), { request });
+      expect(r.outcome, `${request} / ${first}`).toBe("unverified"); expect(r.text).not.toContain(text);
+    }
+    expect(announces(text)).toBe(false);
+  });
+  it("un état demandé et affiché se dit ; non affiché, il ne se dit pas", async () => {
+    const ask = async (page: string, text: string, request = "est-ce que la campagne est publiée ?", first = "") => closing(await run(fakeTab([button("Publier"), button("Suivant")], { text: page }), fakeModel([`${first}done "${text}"`, `done "${text}"`]), { request }));
+    expect(await ask("Noël Publiée", "Oui, la campagne est publiée.")).toBe("Oui, la campagne est publiée.");
+    expect(await ask("Noël Publiée", "Oui, la campagne est publiée.", "dis-moi si la campagne est publiée", "click #2\n")).toBe("Oui, la campagne est publiée.");
+    // The button « Publier » is not the state « publiée ».
+    expect(await ask("Noël brouillon", "Oui, la campagne est publiée.")).toBe("À vérifier : je ne lis pas cet état dans la page.");
+    expect(await ask("Noël Publiée", "J'ai publié la campagne.")).toMatch(/^À vérifier/);
+    expect(await ask("Noël brouillon", "Non, la campagne n'est pas publiée.")).toBe("Non, la campagne n'est pas publiée.");
+    expect(await ask("3 campagnes en pause", "3 campagnes sont en pause.", "combien de campagnes en pause")).toBe("3 campagnes sont en pause.");
+  });
+  it("ce qui reste à faire, ou décrit la page, se dit après un geste", async () => {
+    for (const text of ["Tout est prêt, il reste à publier.", "La campagne est prête à être publiée.", "Je n'ai rien enregistré.", "Une fois publiée, la campagne démarre.", "Le budget des achats en ligne est affiché.", "Il y a 3 campagnes actives.", "Le bouton « Mettre en pause » est pour toi."]) {
+      const t = fakeTab([button("Suivant")], { text: "3 campagnes actives" }); expect(closing(await run(t, fakeModel([`click #1\ndone "${text}"`, `done "${text}"`]))), text).toBe(text);
+    }
+  });
   it("une question n'est pas un ordre, mais le chiffre de la demande ne prouve rien non plus", async () => {
     const page = () => fakeTab([field("Budget quotidien", "20")], { text: "Budget quotidien 20 €" });
     expect(closing(await run(page(), fakeModel(['done "Oui, le budget est à 50 €."']), { request: "le budget est bien à 50 € ?" }))).toBe("À vérifier : je ne retrouve pas « 50 » dans la page.");
     expect(closing(await run(page(), fakeModel(['done "Non, il est à 20 €."']), { request: "le budget est bien à 50 € ?" }))).toBe("Non, il est à 20 €.");
-    for (const q of ["la campagne active s'appelle comment", "quel budget est mis", "lis le mot de passe oublié", "ouvre la campagne Noël", "le budget passe à combien ?"]) expect(isOrder(q), q).toBe(false);
-    for (const q of ["tu peux changer le budget ?", "Mo, passe-la à 50", "est-ce que tu peux mettre 50 €", "puis active la campagne"]) expect(isOrder(q), q).toBe(true);
+    for (const q of ["la campagne active s'appelle comment", "quel budget est mis", "lis le mot de passe oublié", "la sauvegarde est faite quand", "le budget passe à combien ?"]) expect(isOrder(q), q).toBe(false);
+    for (const q of ["tu peux changer le budget ?", "Mo, passe-la à 50", "est-ce que tu peux mettre 50 €", "puis active la campagne", "ouvre la campagne Noël", "tu publies la campagne", "il faut enregistrer", "c'est bon publie la campagne", "envoyez le rapport", "paye la facture", "va sur Noël"]) expect(isOrder(q), q).toBe(true);
   });
   it("question, valeur lue dans la page, impossibilité : dites, avec la vérité du code", async () => {
     const say = async (text: string) => closing(await run(fakeTab([field("Budget", "50,00 €")]), fakeModel([`done "${text}"`])));
@@ -235,9 +300,16 @@ describe("Boucle rapide — départ anticipé (S4.21)", () => {
   });
   it("même demande : ponctuation, politesse et majuscules à part ; un montant, un nom, une négation : autre demande", () => {
     const a = "mets 50 € de budget sur la campagne Noël";
-    for (const b of ["Mets 50€ de budget sur la campagne Noël.", "Mo, mets 50 euros de budget sur la campagne noel s'il te plaît", "euh mets 50 € de budget, sur la campagne Noël !"]) expect(sameRequest(a, b), b).toBe(true);
+    for (const b of ["Mets 50€ de budget sur la campagne Noël.", "Mo, mets 50 euros de budget sur la campagne noel, s'il te plaît", "euh mets 50 € de budget, sur la campagne Noël !"]) expect(sameRequest(a, b), b).toBe(true);
     for (const b of ["mets 500 € de budget sur la campagne Noël", "mets 50,5 € de budget sur la campagne Noël", "mets 50 $ de budget sur la campagne Noël", "mets 50 % de budget sur la campagne Noël", "ne mets pas 50 € de budget sur la campagne Noël", "mets 50 € de budget sur la campagne Pâques", "mets 50 € de budget sur la campagne Noël 2", "mets 50 € de budget sur la campagne", "mets 50 € de budget sur la campagne Noël ?", "mets -50 € de budget sur la campagne Noël", "", "mets 50 € de budget sur la campagne Noël et Pâques"]) expect(sameRequest(a, b), b).toBe(false);
     expect(sameRequest("", "")).toBe(false);
+  });
+  it("une politesse qui peut être un nom, un montant écrit autrement : autre demande", () => {
+    const a = "mets 50 € de budget sur la campagne";
+    for (const b of ["Merci", "STP", "SVP", "Euh", "« Merci »", ", merci", "s'il te plaît"]) expect(sameRequest(a, `${a} ${b}`), b).toBe(false);
+    expect(sameRequest("renomme la campagne en", "renomme la campagne en merci")).toBe(false); expect(sameRequest("mets 50 € sur Noël", "mets 50 € sur Noël merci")).toBe(false); expect(sameRequest("mets 50 € sur Noël", "mets 50 € sur Noël, merci")).toBe(true);
+    for (const [x, y, same] of [["1,500", "1.500", false], ["1,500", "1,500", true], ["1,5", "1.5", true], ["1,234.56", "1.234.56", false], ["007", "7", false]] as const) expect(sameRequest(`mets ${x} de budget`, `mets ${y} de budget`), `${x} / ${y}`).toBe(same);
+    expect(unseenNumber("1,500 €", "1.500 €")).toBe("1,500");
   });
 });
 

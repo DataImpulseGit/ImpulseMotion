@@ -73,22 +73,30 @@ export function sameValue(shown, typed) {
 }
 /** Every number of `text` was read on the page (or is in `also`, what was typed there), however each writes it. → the first one that was not, or null */
 export function unseenNumber(text, seen, also = "") {
-  const digits = (t) => new Set((String(t).replace(/(\d)[\s\u00a0\u202f](?=\d{3}(?!\d))/g, "$1").match(/\d+(?:[.,]\d+)*/g) ?? []).map((n) => String(amountOf(n) ?? n.replace(/,/g, "."))));
+  const digits = (t) => new Set((String(t).replace(/(\d)[\s\u00a0\u202f](?=\d{3}(?!\d))/g, "$1").match(/\d+(?:[.,]\d+)*/g) ?? []).map((n) => String(amountOf(n) ?? n)));
   const known = new Set([...digits(seen), ...digits(also)]);
   for (const n of digits(text)) if (!known.has(n)) return n;
   return null;
 }
 
-/** Words that change nothing to a request. */
-const FILLERS = /\b(?:s'il (?:te|vous) plait|stp|svp|euh+|heu+|merci)\b/g;
-const tokens = (t) => fold(String(t ?? "").slice(0, 2000)).replace(FILLERS, " ").replace(/€/g, " euros ").replace(/%/g, " pourcent ").match(/[+-]?\d+(?:[.,]\d+)*|\p{L}+|[^\s\p{L}\d.,;:!…"'’«»()-]/gu)?.map((w) => w.replace(/,/g, ".")) ?? [];
+/**
+ * Words that change nothing to a request, taken out only where they cannot be a name: at the very head, or at the
+ * very end behind a comma. « sur la campagne Merci » is a campaign, and so may be « sur la campagne, merci »: behind
+ * a word that calls for a name they stay, the early turn is thrown away and the request starts again.
+ */
+const COURTESY = "(?:s'il (?:te|vous) plait|stp|svp|merci(?: bien| beaucoup)?)";
+const HEAD = new RegExp(`^(?:(?:mo|euh+|heu+|s'il (?:te|vous) plait|stp|svp)(?![\\p{L}\\d'-])[\\s,.!…]*)+`, "u"); const TAIL = new RegExp(`(?<before>[\\p{L}\\d€%$£]+)["»)]*\\s*,\\s*${COURTESY}[\\s.!…]*$`, "u");
+const CALLS_NAME = /^(?:campagnes?|annonces?|pubs?|publicites?|ensembles?|groupes?|audiences?|comptes?|clients?|marques?|produits?|titres?|noms?|textes?|descriptions?|libelles?|mots?|cles?|onglets?|pages?|fichiers?|en|sur|dans|par|pour|avec|a|de|du|des|d|le|la|les|l|un|une|et|ou|appelle[ers]?|nommee?s?|nomme[rz]?|renomme[rz]?|ecri[st]|tape[rz]?)$/;
+const courtesy = (t) => { const s = t.replace(HEAD, ""); const m = TAIL.exec(s); return m && !CALLS_NAME.test(m.groups.before) ? s.slice(0, m.index + m.groups.before.length) : s; };
+/** « 1,5 » and « 1.5 » are one amount; « 1,500 » and « 1.500 » may not be, they stay as written. */
+const numeral = (w) => (/\d/.test(w) ? `${amountOf(w) === null ? w : w.replace(/,/g, ".")}=${amountOf(w)}` : w);
+const tokens = (t) => courtesy(fold(String(t ?? "").slice(0, 2000))).replace(/€/g, " euros ").replace(/%/g, " pourcent ").match(/[+-]?\d+(?:[.,]\d+)*|\p{L}+|[^\s\p{L}\d.,;:!…"'’«»()-]/gu)?.map(numeral) ?? [];
 /**
  * The sentence heard in the end asks for exactly what was started early: same
- * words, same order, punctuation and courtesy aside. An amount, a name, a « pas »,
+ * words, same order, punctuation aside and courtesy where it can be nothing else. An amount, a name, a « pas »,
  * a question mark, one word more: not the same. In doubt, not the same.
  */
 export function sameRequest(early, final) {
   const a = tokens(early), b = tokens(final);
-  if (a[0] === "mo") a.shift(); if (b[0] === "mo") b.shift();
   return a.length > 0 && a.length === b.length && a.every((w, i) => w === b[i]);
 }

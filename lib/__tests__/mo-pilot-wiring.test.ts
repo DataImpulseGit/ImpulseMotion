@@ -194,7 +194,7 @@ describe("Boucle rapide — départ anticipé dans le relais (S4.21)", () => {
     expect(r.tab.played).toEqual(["type Budget"]); expect(asks().length).toBe(1); expect(s.text).toContain("Le budget affiche 50"); expect(logs.join()).toContain("départ anticipé de");
   });
   it("montant, nom ou négation changés : jeté, et la vraie demande repart de zéro", async () => {
-    for (const final of ["mets 500 € de budget", "mets 50 € de budget sur Noël", "ne mets pas 50 € de budget"]) {
+    for (const final of ["mets 500 € de budget", "mets 50 € de budget Merci", "mets 50 € de budget sur Noël", "ne mets pas 50 € de budget"]) {
       script([{ when: `: ${final}`, say: 'done "Je ne trouve pas cette campagne."' }, ...S]); const r = rig([field("Budget")]); early(r, "mets 50 € de budget"); await expect.poll(() => asks().length).toBe(1); await wait(20);
       const s = sink(); await r.pilot.serve(ask(final), s); expect(r.tab.played, final).toEqual([]); expect(asks().length, final).toBe(2); expect(s.text).toContain("Je ne trouve pas cette campagne"); r.pilot.close(); pool.evictAll("t");
     }

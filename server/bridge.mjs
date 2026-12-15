@@ -178,8 +178,9 @@ const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefin
  * One action of Mo in the person's tab → the same compact result as the server's browser gives.
  * Fast loop: `look` gives the elements themselves, each with its lasting `key`; `key` aims an action at one of them;
  * `light: true` gives the page's reaction instead of a relevé; `guard()` is asked at the last moment, after the
- * checks: false = the request was stopped meanwhile, nothing leaves.
- * @param {string} userId @param {string} action @param {Record<string, any>} [args] @param {{ guard?: () => boolean }} [o]
+ * checks: false = the request was stopped meanwhile, nothing leaves. It is told which time it is asked: « check » before
+ * the checks, « send » when nothing but its answer stands between the order and the tab.
+ * @param {string} userId @param {string} action @param {Record<string, any>} [args] @param {{ guard?: (when: "check" | "send") => boolean }} [o]
  */
 export function bridgeAct(userId, action, args = {}, { guard = () => true } = {}) {
   const b = bridges.get(userId);
@@ -191,8 +192,8 @@ export function bridgeAct(userId, action, args = {}, { guard = () => true } = {}
 }
 
 async function perform(b, action, args, guard) {
-  const go = () => { ready(b); if (!guard()) throw new BrowserError("Demande arrêtée : rien n'a été fait.", 409, { code: "stopped" }); };
-  go();
+  const go = (when) => { ready(b); if (!guard(when)) throw new BrowserError("Demande arrêtée : rien n'a été fait.", 409, { code: "stopped" }); };
+  go("check");
   b.lastAt = Date.now(); b.acts++;
   const known = typeof args.key === "string" && (action === "click" || action === "type") ? b.elements.findIndex((e) => e.key && e.key === args.key) : -1;
   if (known < 0 && typeof args.key === "string" && (action === "click" || action === "type")) throw new BrowserError("Cet élément n'est plus dans le relevé : rien n'a été fait. Reprends un relevé.", 409, { code: "changed" });
@@ -237,7 +238,7 @@ async function perform(b, action, args, guard) {
     case "wait": send = { ms: finite(args.ms) }; break;
     default:
   }
-  go();
+  go("send");
   const light = args.light === true && action !== "look" && action !== "snapshot" && action !== "screenshot";
   const r = await ask(b, action, light ? { ...send, light: true } : send, ACT_TIMEOUT_MS);
   b.lastAt = Date.now();
