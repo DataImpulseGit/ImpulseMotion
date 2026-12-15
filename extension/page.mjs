@@ -25,7 +25,11 @@ export function installPage(cfg) {
   const SEL = "a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=checkbox],[role=radio],[role=switch],[role=slider],[role=combobox],[role=textbox],[role=searchbox],[contenteditable]:not([contenteditable=false])";
   /** null: not told yet · true: reported · false: nothing is listened to. */
   let hears = null; let early = [];
-  let refs = []; let host = null; let ui = null; let live = false; let lastBeat = 0; let markedAt = 0;
+  /** An element keeps its number as long as it is in the page: the same one from a relevé to the next, whoever asked for it. */
+  const numbers = new WeakMap(); let refs = new Map(); let nextRef = 1;
+  const refOf = (el) => { let n = numbers.get(el); if (!n) { n = nextRef++; numbers.set(el, n); } refs.set(n, new WeakRef(el)); return n; };
+  const byRef = (n) => { const el = refs.get(n)?.deref(); return el && el.isConnected ? el : null; };
+  let host = null; let ui = null; let live = false; let lastBeat = 0; let markedAt = 0;
 
   // ── Describing one element ─────────────────────────────────────────────────────────────────────────
   const roleOf = (el) => { const tag = el.tagName.toLowerCase(); return el.getAttribute("role") || (tag === "a" ? "link" : tag === "input" ? `input:${el.type || "text"}` : tag); };
@@ -81,8 +85,18 @@ export function installPage(cfg) {
     }
     return "";
   }
+  /** « Modifier » twenty times in a table: the first words of its line say which one. */
+  function rowOf(el, known) {
+    for (let n = parentOf(el), i = 0; n && i < 14; n = parentOf(n), i++) {
+      if (n.tagName !== "TR" && n.getAttribute("role") !== "row") continue;
+      let t = known?.get(n);
+      if (t === undefined) { t = clean(String(n.innerText || "").split(/[\n\t]+/).find((w) => /\p{L}{3}/u.test(w)), 60); known?.set(n, t); }
+      return t;
+    }
+    return "";
+  }
   function describe(el) {
-    const kind = kindOf(el); const secret = secretOf(el, kind); const labels = labelsOf(el);
+    const row = rowOf(el); const kind = kindOf(el); const secret = secretOf(el, kind); const labels = labelsOf(el);
     // A button inside a button: the outer label counts too.
     for (let n = parentOf(el), i = 0; n && i < 5; n = parentOf(n), i++) if (n.matches("button,a[href],[role=button],[role=link],[role=menuitem],[role=switch],[role=option]")) labels.push(...labelsOf(n).filter((l) => l.length <= 160));
     const outerSwitch = kind !== "switch" && (() => { for (let n = parentOf(el), i = 0; n && i < 3; n = parentOf(n), i++) if (n.getAttribute("role") === "switch") return true; return false; })();
@@ -90,7 +104,7 @@ export function installPage(cfg) {
     const activeId = el.getAttribute("aria-activedescendant");
     const active = activeId ? el.getRootNode().getElementById?.(activeId) : null;
     return {
-      role: roleOf(el), name: nameOf(el), labels: labels.slice(0, 24), kind: outerSwitch ? "switch" : kind,
+      role: roleOf(el), name: nameOf(el), labels: labels.slice(0, 24), kind: outerSwitch ? "switch" : kind, ...(row ? { row } : {}),
       ...(secret ? { secret: true } : {}), ...(el.disabled || el.getAttribute("aria-disabled") === "true" ? { disabled: true } : {}),
       near: nearOf(el), ...(submit ? { submit: clean(submit.value || submit.innerText || submit.getAttribute("aria-label")) || "valider" } : {}), ...(active ? { active: clean(active.innerText || active.getAttribute("aria-label")) } : {}),
     };
@@ -113,8 +127,11 @@ export function installPage(cfg) {
   function* everything(root) { for (const el of root.querySelectorAll("*")) { yield el; if (el.shadowRoot) yield* everything(el.shadowRoot); } }
 
   function survey(max) {
-    const out = []; const seen = new Set(); refs = []; let sensitive = false;
+    const out = []; const seen = new Set(); const rows = new Map(); let sensitive = false;
+    for (const [n, r] of refs) if (!r.deref()?.isConnected) refs.delete(n);
+    told = false; watch(document);
     for (const el of everything(document)) {
+      if (el.shadowRoot) watch(el.shadowRoot);
       if (!el.matches(SEL)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 6 || r.height < 6 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
@@ -132,16 +149,16 @@ export function installPage(cfg) {
       const key = `${role}|${name}|${x}|${y}`;
       if (seen.has(key) || (!name && !value && !role.startsWith("input") && tag !== "textarea")) continue;
       seen.add(key);
-      refs.push(el);
-      out.push({ ref: refs.length - 1, role, name, ...(value ? { value } : {}), ...(el.disabled || el.getAttribute("aria-disabled") === "true" ? { disabled: true } : {}), x, y });
+      const row = rowOf(el, rows);
+      out.push({ ref: refOf(el), role, name, ...(row ? { row } : {}), ...(value ? { value } : {}), ...(el.disabled || el.getAttribute("aria-disabled") === "true" ? { disabled: true } : {}), x, y });
     }
     return { elements: out, sensitive, title: clean(document.title), body: String(document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 1200), w: innerWidth, h: innerHeight, scrollY: Math.round(scrollY), height: Math.round(document.documentElement.scrollHeight) };
   }
 
   /** The element of the last relevé, found again now: brought into view, described afresh. */
   function locate(ref) {
-    const el = refs[ref];
-    if (!el || !el.isConnected) return { gone: true };
+    const el = byRef(ref);
+    if (!el) return { gone: true };
     if (!centre(el).seen) el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     const c = centre(el);
     if (!c.seen) return { gone: true };
@@ -149,13 +166,13 @@ export function installPage(cfg) {
     return { x: c.x, y: c.y, el: d.secret ? { ...d, role: "input:password" } : d };
   }
   /** Is it really this element that a click at this point would reach? */
-  function reaches(ref, x, y) { const el = refs[ref]; const hit = deepAt(x, y); return !!el && !!hit && (hit === el || within(hit, el) || ownerOf(hit) === el); }
+  function reaches(ref, x, y) { const el = byRef(ref); const hit = deepAt(x, y); return !!el && !!hit && (hit === el || within(hit, el) || ownerOf(hit) === el); }
   function focusInfo() {
     const el = focused();
     if (!el || el === document.body || el === document.documentElement) return { kind: "none", role: "page", name: "", labels: [] };
     return describeHit(el);
   }
-  function focusRef(ref) { const el = refs[ref]; if (el && el.isConnected) el.focus({ preventScroll: false }); return focused() === el; }
+  function focusRef(ref) { const el = byRef(ref); if (el) el.focus({ preventScroll: false }); return !!el && focused() === el; }
   /** Before the text is inserted: everything selected (it will be replaced), or the cursor at the end. */
   function prepare(replace) {
     const el = focused(); if (!el) return false;
@@ -172,13 +189,32 @@ export function installPage(cfg) {
     return { ok: true, text: clean(hit.text), index: hit.index };
   }
   function setOption(index) { const el = focused(); if (!el || el.tagName !== "SELECT") return false; el.selectedIndex = index; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); return true; }
-  /** Resolves when the page has stopped changing for `idle` ms, or after `max`. */
-  const quiet = (idle, max) => new Promise((done) => {
-    let t = setTimeout(end, idle); const cap = setTimeout(end, max);
-    const mo = new MutationObserver(() => { clearTimeout(t); t = setTimeout(end, idle); });
-    function end() { clearTimeout(t); clearTimeout(cap); mo.disconnect(); done(true); }
-    mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-  });
+  /** The value the field shows now: what « c'est fait » is checked against. A secret one is never told. */
+  function valueOf(ref) {
+    const el = ref === null ? focused() : byRef(ref); if (!el) return null;
+    if (secretOf(el, kindOf(el))) return null;
+    return clean(el.tagName === "SELECT" ? el.selectedOptions[0]?.text : el.isContentEditable ? el.innerText : el.value, 400);
+  }
+
+  // ── Does the page react? ───────────────────────────────────────────────────────────────────────────
+  // After an action the driver looks at these instead of sleeping (reaction.mjs): what changed in the document,
+  // a resource that just came in (that it came, never which), and whether something new says « loading ».
+  let changes = 0; let lastChange = 0; let busyBefore = 0; let told = true; let eye = null; const watched = new WeakSet();
+  const changed = () => { changes++; lastChange = Date.now(); if (!told && hears) { told = true; signal({ k: "c" }); } };
+  function watch(root) {
+    if (watched.has(root)) return;
+    watched.add(root);
+    if (!eye) {
+      eye = new MutationObserver(changed);
+      try { new PerformanceObserver((l) => { if (l.getEntries().some((e) => /^(xmlhttprequest|fetch|script|css|iframe)$/.test(e.initiatorType))) changed(); }).observe({ type: "resource" }); } catch { /* the document alone, then */ }
+      for (const t of ["input", "change", "scroll", "toggle"]) addEventListener(t, changed, { capture: true, passive: true });
+    }
+    eye.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+  }
+  const busy = () => { let n = 0; for (const el of document.querySelectorAll("[aria-busy=true],[role=progressbar]")) { const r = el.getBoundingClientRect(); if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight) n++; } return n; };
+  /** Just before an action. */
+  function mark() { watch(document); changes = 0; busyBefore = busy(); return true; }
+  const sample = () => (watch(document), { changes, idle: changes ? Date.now() - lastChange : 0, busy: busy() > busyBefore });
 
   // ── What the person sees: the frame and the pill (top page only) ───────────────────────────────────
   // In the middle of the bottom edge: the platforms keep « Publier » in the right corner, it must stay in reach.
@@ -228,10 +264,10 @@ button{all:unset;flex:none;cursor:pointer;padding:4px 10px;border-radius:999px;b
     if (hears) for (const m of kept) signal(m);
     return hears;
   }
-  function stop(end = true) { live = false; hears = end ? false : null; early = []; host?.remove(); host = null; ui = null; refs = []; return true; }
+  function stop(end = true) { live = false; hears = end ? false : null; early = []; host?.remove(); host = null; ui = null; refs = new Map(); return true; }
   // The sharing can be cut from outside (Chrome's own banner): without a beat, the frame and the pill go by themselves — their absence proves the end.
   setInterval(() => { if (live && Date.now() - lastBeat > 7000) stop(false); }, 1500);
-  const rectOfRef = (ref) => { const el = refs[ref]; return el && el.isConnected ? rectOf(el) : null; };
+  const rectOfRef = (ref) => { const el = byRef(ref); return el ? rectOf(el) : null; };
 
   // ── The person's hand ──────────────────────────────────────────────────────────────────────────────
   const onPill = (e) => !!host && e.composedPath().includes(host);
@@ -242,7 +278,7 @@ button{all:unset;flex:none;cursor:pointer;padding:4px 10px;border-radius:999px;b
   for (const t of ["paste", "drop"]) addEventListener(t, (e) => { if (e.isTrusted) person({ k: "k", key: "" }); }, true);
   addEventListener("scroll", () => { if (Date.now() - markedAt > 600) unmark(); }, { capture: true, passive: true });
 
-  globalThis.__mo = { survey, locate, reaches, hit: (x, y) => describeHit(deepAt(x, y)), focusInfo, focusRef, prepare, choose, setOption, quiet, paint, listen, beat, stop, rectOfRef };
+  globalThis.__mo = { survey, locate, reaches, hit: (x, y) => describeHit(deepAt(x, y)), focusInfo, focusRef, prepare, choose, setOption, valueOf, mark, sample, paint, listen, beat, stop, rectOfRef };
   signal({ k: "h" }); // « I am here »: the answer is listen(…)
   return true;
 }

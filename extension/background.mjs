@@ -220,7 +220,7 @@ async function fromRelay(s, ws, m) {
   touch();
   let out;
   try { out = { ok: true, result: await s.driver.run(m.action, m.args && typeof m.args === "object" ? m.args : {}) }; } catch (e) {
-    out = { ok: false, code: e instanceof GuardError ? e.code : "page", error: e instanceof GuardError ? e.message : "L'onglet n'a pas répondu comme prévu. Reprends un relevé." };
+    out = { ok: false, code: e instanceof GuardError ? e.code : "page", ...(e instanceof GuardError && e.label ? { label: e.label } : {}), error: e instanceof GuardError ? e.message : "L'onglet n'a pas répondu comme prévu. Reprends un relevé." };
   }
   if (ws.readyState === 1) ws.send(JSON.stringify({ t: "res", id: m.id, ...out }));
 }

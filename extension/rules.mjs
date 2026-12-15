@@ -200,8 +200,8 @@ export function judgeType(el, text, { enter = false } = {}) {
   return enter ? judgeKey("Enter", el) : YES;
 }
 
-/** The element acted on is still the one of the relevé: same role, same name. */
-export const sameElement = (a, b) => !!a && !!b && a.role === b.role && fold(a.name) === fold(b.name);
+/** The element acted on is still the one of the relevé: same role, same name, and the same line of its table when both ends read one. */
+export const sameElement = (a, b) => !!a && !!b && a.role === b.role && fold(a.name) === fold(b.name) && (!a.row || !b.row || fold(a.row) === fold(b.row));
 
 // ── The relevé, as the model reads it (the same lines for the server's browser and the person's own) ─────
 export const elementLine = (e, i) => `[${i}] ${e.role} « ${e.name} »${e.value ? ` = ${e.value}` : ""}${e.disabled ? " (inactif)" : ""}`;

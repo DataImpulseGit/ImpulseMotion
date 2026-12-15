@@ -8,13 +8,13 @@ import { CLICKABLE_LABELS, RESERVED_LABELS, button, el, type El } from "./mon-ch
 /** A page made of one element after another, and Chrome's protocol around it: what the driver sends is kept. */
 function fakePage(elements: El[], opts: { url?: string; focus?: El } = {}) {
   const sent: Array<{ method: string; params: Record<string, unknown> }> = []; const notes: Array<{ event: string; data: Record<string, unknown> }> = [];
-  const page = { url: opts.url ?? "https://ads.google.com/aw/campaigns", elements, focus: opts.focus ?? elements[0], /** What is really under the mouse, when it is not the element aimed at. */ cover: null as El | null, /** False: the document is there, its script has not answered yet. */ hearing: true, told: [] as boolean[], /** Plays something at the moment the driver looks under the mouse. */ looked: () => undefined as void };
+  const page = { url: opts.url ?? "https://ads.google.com/aw/campaigns", elements, focus: opts.focus ?? elements[0], /** What is really under the mouse, when it is not the element aimed at. */ cover: null as El | null, /** False: the document is there, its script has not answered yet. */ hearing: true, told: [] as boolean[], typed: null as string | null, /** Plays something at the moment the driver looks under the mouse. */ looked: () => undefined as void };
   const at = (y: number) => elements[Math.floor((y - 5) / 10)];
   const script: Record<string, (...a: never[]) => unknown> = {
     survey: () => ({ elements: elements.map((e, i) => ({ ref: i, role: e.role, name: e.name, x: 50, y: 5 + i * 10 })), sensitive: elements.some((e) => e.secret), title: "Campagnes", body: "Texte", w: 1200, h: 5000, scrollY: 0, height: 5000 }),
     locate: ((ref: number) => (elements[ref] ? { x: 50, y: 5 + ref * 10, el: elements[ref] } : { gone: true })) as never,
     reaches: () => page.cover === null, hit: ((_x: number, y: number) => { page.looked(); return page.cover ?? at(y) ?? null; }) as never,
-    focusInfo: () => page.focus, focusRef: ((ref: number) => { page.focus = elements[ref]; return true; }) as never, prepare: () => true, quiet: () => true, paint: () => true, listen: ((on: boolean) => { page.told.push(on); return on && page.hearing; }) as never, rectOfRef: () => ({ x: 1, y: 1, w: 9, h: 9 }),
+    focusInfo: () => page.focus, focusRef: ((ref: number) => { page.focus = elements[ref]; return true; }) as never, prepare: () => true, mark: () => true, sample: () => ({ changes: 1, idle: 999, busy: false }), valueOf: () => String(page.typed ?? ""), paint: () => true, listen: ((on: boolean) => { page.told.push(on); return on && page.hearing; }) as never, rectOfRef: () => ({ x: 1, y: 1, w: 9, h: 9 }),
     beat: () => ({ title: "Campagnes", w: 1200, h: 5000, dpr: 1 }), choose: ((t: string) => ({ ok: true, text: t, index: 1 })) as never, setOption: () => true,
   };
   const driver = new TabDriver({
@@ -31,6 +31,7 @@ function fakePage(elements: El[], opts: { url?: string; focus?: El } = {}) {
         return { result: { value: m ? (script[m[1]] as (...a: unknown[]) => unknown)(...JSON.parse(`[${m[2]}]`)) : true } };
       }
       // The page reports Mo's own press, as Chrome does (« trusted »).
+      if (method === "Input.insertText") page.typed = String(params.text);
       if (method === "Input.dispatchMouseEvent" && params.type === "mousePressed") { page.focus = at(Number(params.y)) ?? page.focus; press({ k: "p", x: params.x, y: params.y }); }
       if (method === "Input.dispatchKeyEvent" && params.type !== "keyUp") press({ k: "k", key: params.key });
       return {};

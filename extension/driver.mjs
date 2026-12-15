@@ -6,7 +6,7 @@
  *
  *   attach(), stop()                  one tab, from the person's click to the end of the sharing
  *   onEvent(method, params, session)  what Chrome reports
- *   run(action, args)                 one action of Mo: probe | open | snapshot | click | type | press | scroll | wait | screenshot
+ *   run(action, args)                 one action of Mo: probe | open | snapshot | look | click | type | press | scroll | wait | screenshot
  *   setHuman(bool)                    the person takes, or gives back, the hand
  *
  * Before ANY input: the page is on the list, the person does not hold the hand,
@@ -14,17 +14,24 @@
  * just been described and judged (rules.mjs). What cannot be read is refused.
  * And the page now displayed has answered that it listens to the person: until it
  * has, Mo waits, so a click during a loading is never missed (hear(), ready()).
+ * For the fast loop (server/pilot-loop.mjs): « look » is the relevé with the lasting number of each element, kept
+ * up to date here while the page changes and given at once when nothing moved; `light: true` spares the relevé after
+ * an action and says instead how the page reacted. The checks are the same ones.
+ *
  * Reading and acting stop at FRAMES_MAX frames of the list; listening to the
  * person does not: every frame of the tab is told, whatever holds it (plant(), tell()).
  */
 import { ELEMENTS_MAX, KEYS, Ledger, SECRET_SOURCE, SITE_REFUSAL, frameAllowed, judgeClick, judgeKey, judgeType, openAddress, plainUrl, sameElement, siteVerdict } from "./rules.mjs";
 import { installPage } from "./page.mjs";
+import { PACE, PAGE_PACE, waitReaction } from "./reaction.mjs";
 
 export class GuardError extends Error { constructor(code, message, label = "") { super(message); this.code = code; this.label = label; } }
 const WORLD = "mo-partage"; const BINDING = "moPartageSignal";
 const SOURCE = `(${installPage.toString()})(${JSON.stringify({ secret: SECRET_SOURCE, keys: KEYS, binding: BINDING })})`;
 const FRAMES_MAX = 14; const BEAT_MS = 2000; const HEAR_MS = 8000; const HIDDEN_SHOT_MS = 1500;
 const SHOT_MAX_WIDTH = 1280;
+/** The relevé is kept up to date this long after the last request, and not more often than this: a tab nobody asks about costs nothing. */
+const KEEP_MS = 60_000; const KEEP_EVERY_MS = 900; const KEEP_QUIET_MS = 250;
 const KEYCODES = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, PageUp: 33, PageDown: 34, Home: 36, End: 35 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const within = (p, ms, message) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new GuardError("timeout", message)), ms); })]).finally(() => clearTimeout(t)); };
@@ -39,7 +46,7 @@ export class TabDriver {
    */
   constructor({ send, notify, shrink, timings = {} }) {
     this.raw = send; this.notify = notify; this.shrink = shrink ?? (async (data) => ({ data, width: 0 }));
-    this.settleMs = timings.settle ?? 1200; this.quietMs = timings.quiet ?? 250; this.firstMs = timings.first ?? 120; this.hearMs = timings.hear ?? HEAR_MS; this.beatMs = timings.beat ?? BEAT_MS;
+    this.pace = { cap: timings.settle ?? PACE.cap, quiet: timings.quiet ?? PACE.quiet, first: timings.first ?? PACE.first }; this.pagePace = timings.settle === undefined ? PAGE_PACE : this.pace; this.hearMs = timings.hear ?? HEAR_MS; this.beatMs = timings.beat ?? BEAT_MS;
     this.url = ""; this.title = ""; this.human = false; this.closed = false; this.dialog = false; this.hidden = false; this.loading = false; this.unseen = { tab: false, cast: false };
     this.working = ""; this.yours = null; this.elements = []; this.shot = null; this.view = { w: 1280, h: 800 };
     this.sessions = new Map([["", { parent: null, frameId: null }]]); this.contexts = new Map();
@@ -47,6 +54,8 @@ export class TabDriver {
     this.ears = new Map(); this.planting = false; this.replant = false;
     this.ledger = new Ledger(); this.chain = Promise.resolve(); this.beatTimer = null;
     /** Counts the pages of the tab; `heard` is the last one that said it listens to the person. */
+    /** The relevé ready to be given (look), and until when it is worth keeping. `places` numbers the documents of the tab. */
+    this.kept = null; this.keepUntil = 0; this.keepTimer = null; this.places = new Map(); this.lastKeep = 0;
     this.epoch = 1; this.heard = 0; this.hiddenTimer = null; this.casting = false;
   }
   send(method, params = {}, session = "") { return within(Promise.resolve(this.raw(method, params, session || undefined)), 12_000, SLOW); }
@@ -72,7 +81,7 @@ export class TabDriver {
     await this.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }] }, session).catch(() => undefined);
   }
   /** The tab is already out of reach (closed, or cut from Chrome's banner): the page script notices by itself. */
-  gone() { this.closed = true; clearInterval(this.beatTimer); clearTimeout(this.hiddenTimer); this.ledger.clear(); }
+  gone() { this.closed = true; clearInterval(this.beatTimer); clearTimeout(this.hiddenTimer); clearTimeout(this.keepTimer); this.kept = null; this.ledger.clear(); }
   async stop() {
     if (this.closed) return;
     this.gone();
@@ -169,7 +178,7 @@ export class TabDriver {
   }
   async setHuman(human) {
     if (this.closed || this.human === human) return;
-    this.human = human;
+    this.human = human; this.kept = null;
     this.ledger.clear();
     if (!human) { this.yours = null; this.elements = []; }
     this.changed();
@@ -247,7 +256,7 @@ export class TabDriver {
   moved(url, fresh = false) {
     const before = this.allowed;
     if (fresh) this.epoch++;
-    this.url = url; this.elements = []; this.shot = null;
+    this.url = url; this.elements = []; this.shot = null; this.kept = null;
     if (!this.allowed) { this.title = ""; void this.blank(); } else if (!before || !this.casting) void this.cast();
     this.changed();
     if (fresh || before !== this.allowed) void this.beat();
@@ -265,6 +274,7 @@ export class TabDriver {
       return;
     }
     if (!this.allowed) return;
+    if (m.k === "c") { this.kept = null; this.keepSoon(); return; }
     const frame = Array.from(this.contexts).find(([key, id]) => key.startsWith(`${session}|`) && id === p.executionContextId)?.[0] ?? `${session}|?`;
     if (this.ledger.seen({ ...m, frame }) === "person") void this.setHuman(true);
   }
@@ -369,16 +379,17 @@ export class TabDriver {
     this.ready();
     this.opened = false;
     if (action === "probe") return this.probe(args);
-    if (this.yours && action !== "snapshot") this.yours = null;
+    if (this.yours && action !== "snapshot" && action !== "look") this.yours = null;
     try {
       switch (action) {
         case "open": return await this.open(args);
         case "snapshot": return await this.snapshot();
+        case "look": return await this.look(args);
         case "click": return await this.click(args);
         case "type": return await this.type(args);
         case "press": return await this.press(args);
         case "scroll": return await this.scroll(args);
-        case "wait": await sleep(num(args.ms, 200, 8000) ?? 2000); return await this.snapshot();
+        case "wait": await sleep(num(args.ms, args.light === true ? 0 : 200, 8000) ?? 2000); return await this.after(args);
         case "screenshot": return await this.screenshot();
         default: throw new GuardError("action", "action inconnue");
       }
@@ -389,26 +400,66 @@ export class TabDriver {
   async snapshot() {
     await this.hear();
     this.ready();
+    const r = await this.survey();
+    this.elements = r.elements; this.kept = null;
+    return { ...r.said, elements: r.elements.map(({ role, name, value, disabled }) => ({ role, name, ...(value ? { value } : {}), ...(disabled ? { disabled } : {}) })) };
+  }
+  /** What is on screen, frame by frame: read here, given by snapshot() and look(). */
+  async survey() {
     const frames = await this.frames();
-    this.elements = []; let top = null; const texts = []; this.sensitive = false;
+    const elements = []; let top = null; const texts = []; this.sensitive = false;
     for (const f of frames) {
       if (!f.ok) { if (f.box && f.box.w > 60 && f.box.h > 30) this.sensitive = true; continue; }
       const r = await this.call(f, "survey", ELEMENTS_MAX).catch(() => null);
       if (!r) continue;
+      const place = this.docOf(f);
       if (!f.parent) { top = r; this.view = { ...this.view, w: r.w || this.view.w, h: r.h || this.view.h }; }
       if (r.sensitive) this.sensitive = true;
       if (r.body) texts.push(r.body);
       for (const e of r.elements) {
         const x = Math.round(e.x + f.ox), y = Math.round(e.y + f.oy);
-        if (this.elements.length >= ELEMENTS_MAX || x < 0 || y < 0 || x > this.view.w || y > this.view.h) continue;
-        const { ref, ...pub } = e;
-        this.elements.push({ ...pub, x, y, ref, frame: f });
+        if (elements.length >= ELEMENTS_MAX || x < 0 || y < 0 || x > this.view.w || y > this.view.h) continue;
+        elements.push({ ...e, x, y, frame: f, key: `${place}.${e.ref}` });
       }
     }
     // Asked again after reading: the page may have left for a sign-in meanwhile.
     this.ready();
     const text = top ? `${top.title} — ${texts.join(" ").slice(0, 1200)}` : "(page illisible pour l'instant — attends puis reprends un relevé)";
-    return { url: plainUrl(this.url), text, scrollY: top?.scrollY ?? 0, height: top?.height ?? 0, elements: this.elements.map(({ role, name, value, disabled }) => ({ role, name, ...(value ? { value } : {}), ...(disabled ? { disabled } : {}) })), ...(this.opened ? { note: "Un nouvel onglet s'est ouvert : tu ne le vois pas, seul l'onglet partagé t'est ouvert." } : {}) };
+    return { elements, said: { url: plainUrl(this.url), text, scrollY: top?.scrollY ?? 0, height: top?.height ?? 0, ...(this.opened ? { note: "Un nouvel onglet s'est ouvert : tu ne le vois pas, seul l'onglet partagé t'est ouvert." } : {}) } };
+  }
+  /** The document of a frame, by a small number: another document in the same frame is another one, so are its elements. */
+  docOf(f) {
+    const id = `${f.session}|${this.contexts.get(`${f.session}|${f.id}`)}|${f.parent ? 0 : this.epoch}`;
+    if (!this.places.has(id)) this.places.set(id, this.places.size + 1);
+    return this.places.get(id);
+  }
+  /** The relevé of the fast loop. At once when the page has not moved since it was last read; `fresh` reads it again whatever it says. */
+  async look(args = {}) {
+    this.keepUntil = Date.now() + KEEP_MS;
+    const kept = args.fresh === true ? null : this.kept;
+    const r = kept ?? await this.survey();
+    this.elements = r.elements; this.kept = r;
+    return { ...r.said, kept: !!kept, elements: r.elements.map(({ role, name, value, disabled, row, key }) => ({ role, name, key, ...(value ? { value } : {}), ...(disabled ? { disabled } : {}), ...(row ? { row } : {}) })) };
+  }
+  /** The page has moved: read again once it is calm, while a request was made lately and nobody holds the hand. */
+  keepSoon() {
+    clearTimeout(this.keepTimer);
+    if (this.closed || this.human || Date.now() > this.keepUntil) return;
+    this.keepTimer = setTimeout(() => {
+      this.chain = this.chain.then(async () => {
+        if (this.closed || this.human || !this.allowed || this.kept || Date.now() > this.keepUntil || this.heard !== this.epoch) return;
+        this.lastKeep = Date.now();
+        const sensitive = this.sensitive; const r = await this.survey(); this.sensitive ||= sensitive;
+        this.kept = r;
+      }).catch(() => undefined);
+    }, Math.max(KEEP_QUIET_MS, this.lastKeep + KEEP_EVERY_MS - Date.now()));
+  }
+  /** What an action gives back: the relevé, or for the fast loop how the page reacted. */
+  async after(args, more = {}) {
+    if (args.light !== true) return { ...more, ...(await this.snapshot()) };
+    await this.hear();
+    this.ready();
+    return { ...more, url: plainUrl(this.url), ...(this.reacted ? { react: this.reacted.ms, moved: this.reacted.moved, calm: this.reacted.why } : {}), ...(this.opened ? { note: "Un nouvel onglet s'est ouvert : tu ne le vois pas, seul l'onglet partagé t'est ouvert." } : {}) };
   }
 
   /** The element an action is about, described now. → { el, x, y, frame, ref? } */
@@ -453,6 +504,7 @@ export class TabDriver {
     await this.sure(hit.frame);
     this.ready();
     const p = { x: t.x, y: t.y, button: "left", clickCount: 1 };
+    await this.mark(hit.frame);
     this.notify("cursor", { x: t.x / this.view.w, y: t.y / this.view.h, label: hit.el?.name ?? "" });
     await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: t.x, y: t.y });
     this.ready();
@@ -461,11 +513,25 @@ export class TabDriver {
     await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...p });
     return hit.el;
   }
+  /** Just before the page is touched: its changes are counted from here, in the page and in the frame touched. */
+  async mark(frame) {
+    const [top] = await this.frames();
+    this.marked = { frames: frame && frame.id !== top.id ? [top, frame] : [top], epoch: this.epoch }; this.reacted = null;
+    await Promise.all(this.marked.frames.map((f) => (f.ok ? this.call(f, "mark").catch(() => undefined) : null)));
+    this.ready();
+  }
+  /** Until the page has reacted (reaction.mjs), never a delay decided in advance. */
   async settle() {
-    await sleep(this.firstMs);
-    for (let i = 0; i < 40 && this.loading && !this.closed; i++) await sleep(150);
-    const [top] = await this.frames().catch(() => []);
-    if (top?.ok) await this.call(top, "quiet", this.quietMs, this.settleMs).catch(() => undefined);
+    const { frames, epoch } = this.marked ?? { frames: [], epoch: this.epoch };
+    const sample = async () => {
+      const list = this.epoch === epoch ? frames : (await this.frames().catch(() => [])).slice(0, 1);
+      const all = (await Promise.all(list.map((f) => (f.ok ? this.call(f, "sample").catch(() => null) : null)))).filter(Boolean);
+      const moved = all.filter((s) => s.changes > 0);
+      return all.length ? { changes: moved.length, idle: moved.length ? Math.min(...moved.map((s) => s.idle)) : 0, busy: all.some((s) => s.busy) } : null;
+    };
+    this.reacted = await waitReaction({ sample, loading: () => this.loading, stopped: () => this.closed || this.human || this.dialog || !this.allowed, pace: this.pace, page: this.pagePace });
+    if (this.epoch !== epoch) this.reacted.moved = true;
+    return this.reacted;
   }
   async click(args) {
     const t = await this.target(args);
@@ -475,7 +541,7 @@ export class TabDriver {
     this.say(`Mo clique « ${name.slice(0, 40)} »`, `Mo a cliqué « ${name.slice(0, 60)} »`);
     await this.strike(t, judgeClick);
     await this.settle();
-    return { clicked: name.slice(0, 90), ...(await this.snapshot()) };
+    return this.after(args, { clicked: name.slice(0, 90) });
   }
   async type(args) {
     const text = typeof args.text === "string" ? args.text.slice(0, 5000) : "";
@@ -500,22 +566,25 @@ export class TabDriver {
       if (!pick?.ok) throw new GuardError("field", `Option introuvable dans « ${name} ».${pick?.options?.length ? ` Options : ${pick.options.join(", ")}.` : ""}`);
       // The option is judged under its own full name, not under the words that found it.
       this.hold(judgeType(focus.el, pick.text));
-      this.ready();
+      await this.mark(focus.frame);
       await this.call(focus.frame, "setOption", pick.index);
     } else {
       await this.call(focus.frame, "prepare", args.replace === true);
-      this.ready();
+      await this.mark(focus.frame);
       await this.send("Input.insertText", { text });
-      if (enter) { await sleep(150); await this.key("Enter"); }
+      // The list of a search field answers the text before Enter chooses in it.
+      if (enter) { await this.settle(); await this.key("Enter"); }
     }
     await this.settle();
-    return { typed: text.length, ...(await this.snapshot()) };
+    // Read back from the field itself, for the « done » of the fast loop.
+    const value = args.light === true ? await this.call(focus.frame, "valueOf", null).catch(() => null) : null;
+    return this.after(args, { typed: text.length, ...(typeof value === "string" ? { value } : {}) });
   }
   async key(key) {
     const focus = await this.focusAt();
     this.hold(judgeKey(key, focus.el));
     await this.sure(focus.frame);
-    this.ready();
+    await this.mark(focus.frame);
     this.ledger.expect({ k: "k", key, frame: `${focus.frame.session}|${focus.frame.id}` });
     const p = { key, code: key, windowsVirtualKeyCode: KEYCODES[key], nativeVirtualKeyCode: KEYCODES[key] };
     await this.send("Input.dispatchKeyEvent", { type: key === "Enter" ? "keyDown" : "rawKeyDown", ...p, ...(key === "Enter" ? { text: "\r", unmodifiedText: "\r" } : {}) });
@@ -527,27 +596,28 @@ export class TabDriver {
     this.say(`Mo appuie sur ${key}`, `Mo a appuyé sur ${key}`);
     await this.key(key);
     await this.settle();
-    return this.snapshot();
+    return this.after(args);
   }
   async scroll(args) {
     const dy = num(args.dy, -3000, 3000) ?? 600;
     this.say("Mo fait défiler la page");
-    await this.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: num(args.x, 0, this.view.w - 1) ?? Math.round(this.view.w / 2), y: num(args.y, 0, this.view.h - 1) ?? Math.round(this.view.h / 2), deltaX: 0, deltaY: dy });
+    await this.mark();
+    await this.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: num(args.x, 0, this.view.w - 1) ?? Math.round(this.view.w / 2), y: num(args.y, 0, this.view.h - 1) ?? Math.round(this.view.h / 2), deltaX: num(args.dx, -3000, 3000) ?? 0, deltaY: dy });
     await this.settle();
-    return this.snapshot();
+    return this.after(args);
   }
   async open(args) {
     if (args.url) {
       const url = openAddress(args.url);
       if (!url) throw new GuardError("site", SITE_REFUSAL.site);
       this.say("Mo ouvre une page", `Mo a ouvert ${new URL(url).hostname}`);
+      await this.mark();
       const r = await this.send("Page.navigate", { url });
       if (r?.errorText && !/ERR_ABORTED/.test(r.errorText)) throw new GuardError("page", `La page ne s'est pas ouverte (${r.errorText}).`);
-      this.loading = true;
-      await sleep(400);
+      if (this.epoch === this.marked.epoch) this.loading = true; // until Chrome says the new page is there
       await this.settle();
     }
-    return this.snapshot();
+    return this.after(args);
   }
   async screenshot() {
     // Looked at afresh: a secret field or a frame Mo may not read keeps the whole picture here.

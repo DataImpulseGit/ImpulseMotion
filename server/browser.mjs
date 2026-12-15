@@ -38,6 +38,7 @@ import fs from "node:fs";
 import { BrowserError, bridgeAct, bridgeOf, bridgeStatus, closeBridges, forgetLost, handleBridgeUpgrade, lostBridge } from "./bridge.mjs";
 import { elementLine, judgeClick, judgeKey, judgeType, SECRET_SOURCE, KEYS } from "../extension/rules.mjs";
 import { installPage } from "../extension/page.mjs";
+import { PAGE_PACE, waitReaction } from "../extension/reaction.mjs";
 
 export { BrowserError };
 export { mintBridgeToken } from "./bridge.mjs";
@@ -236,6 +237,12 @@ async function attach(s, page) {
   s.cdp = cdp;
   await cdp.send("Network.enable").catch(() => undefined);
   await cdp.send("Network.setBlockedURLs", { urls: BLOCKED_URLS }).catch(() => undefined);
+  // « Another page is loading », for the wait that follows an action (reacted).
+  s.loading = false;
+  await cdp.send("Page.enable").catch(() => undefined);
+  const top = page.mainFrame()._id;
+  cdp.on("Page.frameStartedLoading", (f) => { if (s.page === page && f.frameId === top) s.loading = true; });
+  cdp.on("Page.frameStoppedLoading", (f) => { if (s.page === page && f.frameId === top) s.loading = false; });
   cdp.on("Page.screencastFrame", (f) => {
     cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => undefined);
     if (s.page === page) sendFrame(s, Buffer.from(f.data, "base64"));
@@ -507,6 +514,12 @@ const look = (page, fn, ...args) => page.evaluate(`(${installPage.toString()})($
 
 const AGENT_ACTIONS = new Set(["open", "snapshot", "click", "type", "press", "scroll", "wait", "screenshot"]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Does the deed, then waits for the page to react (extension/reaction.mjs): no delay decided in advance. `pace` = the one of a page that has just opened. */
+async function reacted(s, page, deed, pace = {}) {
+  await look(page, "mark");
+  await deed();
+  return waitReaction({ sample: () => Promise.race([look(page, "sample"), sleep(1000).then(() => null)]), loading: () => s.loading === true, stopped: () => s.closing === true || s.human || s.page !== page, pace });
+}
 const cursor = (s, x, y, label) => emit(s, "cursor", { x, y, label: String(label || "").slice(0, 60) });
 
 async function snapshot(s) {
@@ -531,9 +544,8 @@ export async function act(userId, action, args = {}) {
       if (args.url) {
         const url = normalizeAddress(args.url);
         if (!url) throw new BrowserError("Adresse refusée : seulement les plateformes publicitaires (Meta, Google, TikTok).", 400);
-        await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => undefined);
-        await sleep(2500);
-      } else await sleep(1500);
+        await reacted(s, page, () => page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => undefined), { first: PAGE_PACE.first, quiet: PAGE_PACE.quiet, cap: PAGE_PACE.cap });
+      } else await reacted(s, page, () => undefined);
       return snapshot(mine(userId));
     }
     case "snapshot": return snapshot(s);
@@ -549,8 +561,7 @@ export async function act(userId, action, args = {}) {
       if (PUBLISH_RE.test(label)) throw new BrowserError(`« ${label} » met quelque chose en ligne : ce clic est réservé au consultant. Dis-lui que tout est prêt et qu'il peut cliquer lui-même dans le navigateur.`, 403);
       cursor(s, x, y, label);
       await page.mouse.move(x, y, { steps: 6 });
-      await page.mouse.click(x, y);
-      await sleep(1200);
+      await reacted(s, page, () => page.mouse.click(x, y));
       return { clicked: label || `${x},${y}`, ...(await snapshot(mine(userId))) };
     }
     case "type": {
@@ -568,24 +579,21 @@ export async function act(userId, action, args = {}) {
       }
       const focus = judgeType(await look(page, "focusInfo"), text, { enter: args.enter === true });
       if (!focus.ok) throw new BrowserError(focus.message, 403);
-      await page.keyboard.type(text, { delay: 12 }).catch(() => page.keyboard.sendCharacter(text));
-      if (args.enter === true) await page.keyboard.press("Enter");
-      await sleep(700);
+      await reacted(s, page, () => page.keyboard.type(text, { delay: 12 }).catch(() => page.keyboard.sendCharacter(text)));
+      if (args.enter === true) await reacted(s, page, () => page.keyboard.press("Enter"));
       return { typed: text.length, ...(await snapshot(mine(userId))) };
     }
     case "press": {
       const key = typeof args.key === "string" ? args.key : "";
       const verdict = judgeKey(key, await look(page, "focusInfo"));
       if (!verdict.ok) throw new BrowserError(verdict.message, 403);
-      await page.keyboard.press(key);
-      await sleep(700);
+      await reacted(s, page, () => page.keyboard.press(key));
       return snapshot(mine(userId));
     }
     case "scroll": {
       const dy = num(args.dy, -3000, 3000) ?? 600;
       await page.mouse.move(num(args.x, 0, s.view.width) ?? s.view.width / 2, num(args.y, 0, s.view.height) ?? s.view.height / 2);
-      await page.mouse.wheel({ deltaY: dy });
-      await sleep(700);
+      await reacted(s, page, () => page.mouse.wheel({ deltaY: dy }));
       return snapshot(s);
     }
     case "wait": { await sleep(num(args.ms, 200, 8000) ?? 2000); return snapshot(mine(userId)); }

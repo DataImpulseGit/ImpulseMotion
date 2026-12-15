@@ -8,6 +8,7 @@
  *   handleBridgeUpgrade(req, …)        the extension's WebSocket: the token is in the first message, never in the address
  *   bridgeOf(userId) / lostBridge      is their tab linked? was it, and is it gone?
  *   bridgeAct(userId, action, args)    one action of Mo in the tab
+ *   onLinked / watchBridge             for the fast loop (pilot.mjs): a tab has just been shared; the hand was taken, the tab is gone
  *
  * The rules of the extension (extension/rules.mjs) are applied here as well, on
  * what the extension says is under the click: the element is asked for first
@@ -21,7 +22,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ELEMENTS_MAX, IDLE_MS, KEYS, PROTOCOL, SITE_REFUSAL, formatSnapshot, judgeClick, judgeKey, judgeType, openAddress, plainUrl, sameElement, siteVerdict } from "../extension/rules.mjs";
 
-export class BrowserError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
+export class BrowserError extends Error { constructor(message, status = 400, { code = "", label = "" } = {}) { super(message); this.status = status; this.code = code; this.label = label; } }
 
 /** The identifier of the extension, fixed by the public key of its manifest (one more through the environment: the Chrome Web Store gives its own). */
 export const EXTENSION_IDS = ["iimeeeocclhedlolkpanpppliinigohn", ...String(process.env.BROWSER_EXTENSION_IDS || "").split(",").map((s) => s.trim())].filter((s) => /^[a-p]{32}$/.test(s));
@@ -55,7 +56,7 @@ export function useBridgeToken(secrets, token, now = Date.now()) {
 }
 
 // ── The linked tabs ─────────────────────────────────────────────────────────────────────────────────────
-/** @typedef {{ userId: string, ws: any, state: { url: string, allowed: boolean, why: string, human: boolean }, elements: any[], waiting: Map<number, any>, nextId: number, chain: Promise<any>, lastAt: number, startedAt: number, acts: number, timer: any, closed: boolean }} Bridge */
+/** @typedef {{ userId: string, ws: any, state: { url: string, allowed: boolean, why: string, human: boolean }, elements: any[], waiting: Map<number, any>, nextId: number, chain: Promise<any>, lastAt: number, startedAt: number, acts: number, timer: any, closed: boolean, watchers: Set<() => void> }} Bridge */
 /** @type {Map<string, Bridge>} */
 const bridges = new Map();
 /** People whose tab was linked and is gone: Mo says so, and never goes on in another browser by itself. */
@@ -65,13 +66,21 @@ export const bridgeOf = (userId) => bridges.get(userId) ?? null;
 export const lostBridge = (userId) => lost.get(userId) ?? null;
 /** The person opened the server's browser themselves: it may be used. */
 export const forgetLost = (userId) => { lost.delete(userId); };
+/** Why nothing may be done in the tab right now, or null. The same answer as before each action. */
+export function bridgeBlock(userId) { const b = bridges.get(userId); if (!b) return new BrowserError(LOST_MESSAGE, 410, { code: "closed" }); try { ready(b); return null; } catch (e) { return e; } }
+/** `fn` runs at each change of the tab's state (hand taken, page off the list, link gone). → stop watching */
+export function watchBridge(userId, fn) { const b = bridges.get(userId); if (!b) return () => undefined; b.watchers.add(fn); return () => { b.watchers.delete(fn); }; }
+const linkedHooks = new Set();
+/** `fn(userId)` runs each time a tab is linked. → stop */
+export function onLinked(fn) { linkedHooks.add(fn); return () => { linkedHooks.delete(fn); }; }
+const tellWatchers = (b) => { for (const fn of [...b.watchers]) { try { fn(); } catch { /* theirs */ } } };
 export const bridgeStatus = () => ({ linked: bridges.size });
 
 const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
 const list = (v, max, each) => (Array.isArray(v) ? v.slice(0, max).map(each) : []);
 /** What the extension says of an element, taken field by field. */
 const cleanElement = (e) => (e && typeof e === "object" ? {
-  role: str(e.role, 60), name: str(e.name, 240), labels: list(e.labels, 24, (l) => str(l, 240)), kind: str(e.kind, 20), near: str(e.near, 600), submit: str(e.submit, 120), active: str(e.active, 120),
+  role: str(e.role, 60), name: str(e.name, 240), labels: list(e.labels, 24, (l) => str(l, 240)), kind: str(e.kind, 20), row: str(e.row, 60), near: str(e.near, 600), submit: str(e.submit, 120), active: str(e.active, 120),
   ...(e.secret === true ? { secret: true } : {}), ...(e.own === true ? { own: true } : {}), ...(e.disabled === true ? { disabled: true } : {}),
 } : null);
 
@@ -80,10 +89,11 @@ function drop(b, why, { tell = null } = {}) {
   b.closed = true;
   clearInterval(b.timer);
   if (bridges.get(b.userId) === b) { bridges.delete(b.userId); lost.set(b.userId, { at: Date.now(), why }); }
-  for (const w of b.waiting.values()) w.fail(new BrowserError(LOST_MESSAGE, 410));
+  for (const w of b.waiting.values()) w.fail(new BrowserError(LOST_MESSAGE, 410, { code: "closed" }));
   b.waiting.clear(); b.elements = [];
   if (tell) { try { b.ws.send(JSON.stringify({ t: "close", why: tell })); } catch { /* gone */ } }
   try { b.ws.close(1000); } catch { /* gone */ }
+  tellWatchers(b); b.watchers.clear();
   log(`fin (${why}) — ${b.userId.slice(-6)}, ${Math.round((Date.now() - b.startedAt) / 1000)} s, ${b.acts} actions`);
 }
 const LOST_MESSAGE = "L'onglet de la personne n'est plus partagé. Rien n'a continué ailleurs. Dis-le-lui en une phrase : elle peut partager à nouveau un onglet depuis la carte « Mon Chrome ». N'essaie pas un autre navigateur.";
@@ -93,7 +103,7 @@ export function attachBridge(ws, userId, { pingMs = PING_MS, idleMs = IDLE_MS } 
   const before = bridges.get(userId);
   if (before) drop(before, "remplacé", { tell: "replaced" });
   /** @type {Bridge} */
-  const b = { userId, ws, state: { url: "", allowed: false, why: "site", human: false }, elements: [], waiting: new Map(), nextId: 1, chain: Promise.resolve(), lastAt: Date.now(), startedAt: Date.now(), acts: 0, timer: null, closed: false };
+  const b = { userId, ws, state: { url: "", allowed: false, why: "site", human: false }, elements: [], waiting: new Map(), nextId: 1, chain: Promise.resolve(), lastAt: Date.now(), startedAt: Date.now(), acts: 0, timer: null, closed: false, watchers: new Set() };
   bridges.set(userId, b); lost.delete(userId);
   b.timer = setInterval(() => {
     if (Date.now() - b.lastAt > idleMs) { drop(b, "inactif", { tell: "idle" }); return; }
@@ -108,6 +118,7 @@ export function attachBridge(ws, userId, { pingMs = PING_MS, idleMs = IDLE_MS } 
       const human = m.human === true;
       if (human !== b.state.human) b.lastAt = Date.now();
       b.state = { url: plainUrl(m.url), allowed: m.allowed === true, why: str(m.why, 10), human };
+      tellWatchers(b);
     } else if (m.t === "bye") drop(b, str(m.why, 20).replace(/[^a-z]/g, "") || "arrêté");
     else if (m.t === "res" && b.waiting.has(m.id)) { const w = b.waiting.get(m.id); b.waiting.delete(m.id); w.done(m); }
   });
@@ -115,6 +126,7 @@ export function attachBridge(ws, userId, { pingMs = PING_MS, idleMs = IDLE_MS } 
   ws.on("error", () => undefined);
   ws.send(JSON.stringify({ t: "ok", protocol: PROTOCOL, idleMs }));
   log(`relié — ${userId.slice(-6)}`);
+  for (const fn of linkedHooks) { try { fn(userId); } catch { /* theirs */ } }
   return b;
 }
 
@@ -140,46 +152,54 @@ export function handleBridgeUpgrade(req, socket, head, secrets, WebSocketServer)
 function ask(b, action, args, ms) {
   return new Promise((resolve, reject) => {
     const id = b.nextId++;
-    const timer = setTimeout(() => { b.waiting.delete(id); reject(new BrowserError("L'onglet de la personne n'a pas répondu à temps (il est peut-être caché). Reprends un relevé, ou demande-lui de l'afficher.", 504)); }, ms);
+    const timer = setTimeout(() => { b.waiting.delete(id); reject(new BrowserError("L'onglet de la personne n'a pas répondu à temps (il est peut-être caché). Reprends un relevé, ou demande-lui de l'afficher.", 504, { code: "timeout" })); }, ms);
     const settle = (fn) => (v) => { clearTimeout(timer); fn(v); };
-    b.waiting.set(id, { fail: settle(reject), done: settle((m) => (m.ok === true && m.result && typeof m.result === "object" ? resolve(m.result) : reject(new BrowserError(str(m.error, 600) || "L'onglet a refusé.", STATUS[m.code] ?? 400)))) });
+    b.waiting.set(id, { fail: settle(reject), done: settle((m) => (m.ok === true && m.result && typeof m.result === "object" ? resolve(m.result) : reject(new BrowserError(str(m.error, 600) || "L'onglet a refusé.", STATUS[m.code] ?? 400, { code: str(m.code, 20), label: str(m.label, 120) })))) });
     try { b.ws.send(JSON.stringify({ t: "do", id, action, args })); } catch { drop(b, "lien perdu"); }
   });
 }
 const STATUS = { human: 423, reserved: 403, secret: 403, unreadable: 403, site: 403, key: 400, changed: 409, dialog: 409, timeout: 504, closed: 410 };
 
-const ACTIONS = new Set(["open", "snapshot", "click", "type", "press", "scroll", "wait", "screenshot"]);
-const hold = (v) => { if (!v.ok) throw new BrowserError(v.message, STATUS[v.code] ?? 400); };
+const ACTIONS = new Set(["open", "snapshot", "look", "click", "type", "press", "scroll", "wait", "screenshot"]);
+const hold = (v) => { if (!v.ok) throw new BrowserError(v.message, STATUS[v.code] ?? 400, { code: v.code, label: v.label }); };
 /** Who holds the hand, and where the tab is: asked before each thing sent. */
 function ready(b) {
-  if (b.closed) throw new BrowserError(LOST_MESSAGE, 410);
-  if (b.state.human) throw new BrowserError("La personne a la main dans son onglet : dis-le-lui en une phrase et arrête-toi. Tu reprendras quand elle dira « Mo, continue » ou cliquera « Rendre la main à Mo ».", 423);
+  if (b.closed) throw new BrowserError(LOST_MESSAGE, 410, { code: "closed" });
+  if (b.state.human) throw new BrowserError("La personne a la main dans son onglet : dis-le-lui en une phrase et arrête-toi. Tu reprendras quand elle dira « Mo, continue » ou cliquera « Rendre la main à Mo ».", 423, { code: "human" });
   const site = b.state.allowed ? siteVerdict(b.state.url) : { ok: false, why: b.state.why };
-  if (!site.ok) throw new BrowserError(SITE_REFUSAL[site.why] ?? SITE_REFUSAL.site, 403);
+  if (!site.ok) throw new BrowserError(SITE_REFUSAL[site.why] ?? SITE_REFUSAL.site, 403, { code: "site" });
 }
 const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
-/** One action of Mo in the person's tab → the same compact result as the server's browser gives. */
-export function bridgeAct(userId, action, args = {}) {
+/**
+ * One action of Mo in the person's tab → the same compact result as the server's browser gives.
+ * Fast loop: `look` gives the elements themselves, each with its lasting `key`; `key` aims an action at one of them;
+ * `light: true` gives the page's reaction instead of a relevé; `guard()` is asked at the last moment, after the
+ * checks: false = the request was stopped meanwhile, nothing leaves.
+ */
+export function bridgeAct(userId, action, args = {}, { guard = () => true } = {}) {
   const b = bridges.get(userId);
   if (!b) return Promise.reject(new BrowserError(LOST_MESSAGE, 410));
   if (!ACTIONS.has(action)) return Promise.reject(new BrowserError("action inconnue", 400));
-  const next = b.chain.then(() => perform(b, action, args));
+  const next = b.chain.then(() => perform(b, action, args, guard));
   b.chain = next.catch(() => undefined);
   return next;
 }
 
-async function perform(b, action, args) {
-  ready(b);
+async function perform(b, action, args, guard) {
+  const go = () => { ready(b); if (!guard()) throw new BrowserError("Demande arrêtée : rien n'a été fait.", 409, { code: "stopped" }); };
+  go();
   b.lastAt = Date.now(); b.acts++;
-  const index = Number.isInteger(args.index) ? args.index : undefined;
+  const known = typeof args.key === "string" && (action === "click" || action === "type") ? b.elements.findIndex((e) => e.key && e.key === args.key) : -1;
+  if (known < 0 && typeof args.key === "string" && (action === "click" || action === "type")) throw new BrowserError("Cet élément n'est plus dans le relevé : rien n'a été fait. Reprends un relevé.", 409, { code: "changed" });
+  const index = known >= 0 ? known : Number.isInteger(args.index) ? args.index : undefined;
   const at = index !== undefined ? { index } : { x: finite(args.x), y: finite(args.y) };
   let send = {};
   /** The element as it is now, still the one of the relevé the model has read. */
   const probe = async (what) => {
     const r = await ask(b, "probe", what, PROBE_TIMEOUT_MS);
     const el = cleanElement(r.el);
-    if (what.index !== undefined && !sameElement(b.elements[what.index], el)) throw new BrowserError("Cet élément a changé depuis le relevé : rien n'a été fait. Reprends un relevé.", 409);
+    if (what.index !== undefined && !sameElement(b.elements[what.index], el)) throw new BrowserError("Cet élément a changé depuis le relevé : rien n'a été fait. Reprends un relevé.", 409, { code: "changed" });
     ready(b);
     return el;
   };
@@ -208,19 +228,24 @@ async function perform(b, action, args) {
       send = { key };
       break;
     }
-    case "scroll": send = { dy: finite(args.dy), x: finite(args.x), y: finite(args.y) }; break;
+    case "look": send = args.fresh === true ? { fresh: true } : {}; break;
+    case "scroll": send = { dx: finite(args.dx), dy: finite(args.dy), x: finite(args.x), y: finite(args.y) }; break;
     case "wait": send = { ms: finite(args.ms) }; break;
     default:
   }
-  const r = await ask(b, action, send, ACT_TIMEOUT_MS);
+  go();
+  const light = args.light === true && action !== "look" && action !== "snapshot" && action !== "screenshot";
+  const r = await ask(b, action, light ? { ...send, light: true } : send, ACT_TIMEOUT_MS);
   b.lastAt = Date.now();
   // The answer is believed only for a page of the list.
-  if (!siteVerdict(r.url).ok) throw new BrowserError(SITE_REFUSAL.site, 403);
+  if (!siteVerdict(r.url).ok) throw new BrowserError(SITE_REFUSAL.site, 403, { code: "site" });
+  if (light) return { url: plainUrl(r.url), react: finite(r.react) ?? 0, moved: r.moved === true, note: str(r.note, 300), ...(action === "click" ? { clicked: str(r.clicked, 90) } : {}), ...(typeof r.value === "string" ? { value: str(r.value, 400) } : {}) };
   if (action === "screenshot") {
     if (typeof r.image !== "string" || r.image.length > MAX_MESSAGE || !/^[A-Za-z0-9+/]+=*$/.test(r.image)) throw new BrowserError("Image illisible.", 502);
     return { image: r.image, mime: "image/jpeg", url: plainUrl(r.url) };
   }
-  b.elements = list(r.elements, ELEMENTS_MAX, (e) => ({ role: str(e?.role, 60), name: str(e?.name, 90), value: /^input:password/.test(str(e?.role, 60)) ? "" : str(e?.value, 90), disabled: e?.disabled === true }));
+  b.elements = list(r.elements, ELEMENTS_MAX, (e) => ({ role: str(e?.role, 60), name: str(e?.name, 90), value: /^input:password/.test(str(e?.role, 60)) ? "" : str(e?.value, 90), disabled: e?.disabled === true, ...(action === "look" ? { key: str(e?.key, 30), row: str(e?.row, 60) } : {}) }));
+  if (action === "look") return { url: plainUrl(r.url), text: str(r.text, 1500), scrollY: finite(r.scrollY) ?? 0, height: finite(r.height) ?? 0, note: str(r.note, 300), kept: r.kept === true, elements: b.elements.map((e) => ({ ...e })) };
   return {
     ...(action === "click" ? { clicked: str(r.clicked, 90) } : {}), ...(action === "type" ? { typed: send.text.length } : {}),
     ...formatSnapshot({ text: str(r.text, 1500), scrollY: finite(r.scrollY) ?? 0, height: finite(r.height) ?? 0, elements: b.elements }, { url: plainUrl(r.url), note: str(r.note, 300) }),
