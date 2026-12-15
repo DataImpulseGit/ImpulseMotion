@@ -1,0 +1,200 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import { TabDriver } from "../../extension/driver.mjs";
+import { attachBridge, bridgeAct, bridgeOf, closeBridges } from "../../server/bridge.mjs";
+import { act as relayAct } from "../../server/browser.mjs";
+import { CLICKABLE_LABELS, RESERVED_LABELS, button, el, type El } from "./mon-chrome-cases";
+
+/** A page made of one element after another, and Chrome's protocol around it: what the driver sends is kept. */
+function fakePage(elements: El[], opts: { url?: string; focus?: El } = {}) {
+  const sent: Array<{ method: string; params: Record<string, unknown> }> = []; const notes: Array<{ event: string; data: Record<string, unknown> }> = [];
+  const page = { url: opts.url ?? "https://ads.google.com/aw/campaigns", elements, focus: opts.focus ?? elements[0], /** What is really under the mouse, when it is not the element aimed at. */ cover: null as El | null };
+  const at = (y: number) => elements[Math.floor((y - 5) / 10)];
+  const script: Record<string, (...a: never[]) => unknown> = {
+    survey: () => ({ elements: elements.map((e, i) => ({ ref: i, role: e.role, name: e.name, x: 50, y: 5 + i * 10 })), sensitive: elements.some((e) => e.secret), title: "Campagnes", body: "Texte", w: 1200, h: 5000, scrollY: 0, height: 5000 }),
+    locate: ((ref: number) => (elements[ref] ? { x: 50, y: 5 + ref * 10, el: elements[ref] } : { gone: true })) as never,
+    reaches: () => page.cover === null, hit: ((_x: number, y: number) => page.cover ?? at(y) ?? null) as never,
+    focusInfo: () => page.focus, focusRef: ((ref: number) => { page.focus = elements[ref]; return true; }) as never, prepare: () => true, quiet: () => true, paint: () => true, rectOfRef: () => ({ x: 1, y: 1, w: 9, h: 9 }),
+    beat: () => ({ title: "Campagnes", w: 1200, h: 5000, dpr: 1 }), choose: ((t: string) => ({ ok: true, text: t, index: 1 })) as never, setOption: () => true,
+  };
+  const driver = new TabDriver({
+    timings: { settle: 1, quiet: 1, first: 0 },
+    notify: (event: string, data?: Record<string, unknown>) => { notes.push({ event, data: data ?? {} }); },
+    send: async (method: string, given: object = {}) => {
+      const params = given as Record<string, unknown>;
+      sent.push({ method, params });
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "TOP", url: page.url } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
+      if (method === "Page.captureScreenshot") return { data: "AAAA" };
+      if (method === "Runtime.evaluate") {
+        const m = /^__mo\.(\w+)\(([^]*)\)$/.exec(String(params.expression));
+        return { result: { value: m ? (script[m[1]] as (...a: unknown[]) => unknown)(...JSON.parse(`[${m[2]}]`)) : true } };
+      }
+      // The page reports Mo's own press, as Chrome does (« trusted »).
+      if (method === "Input.dispatchMouseEvent" && params.type === "mousePressed") { page.focus = at(Number(params.y)) ?? page.focus; press({ k: "p", x: params.x, y: params.y }); }
+      if (method === "Input.dispatchKeyEvent" && params.type !== "keyUp") press({ k: "k", key: params.key });
+      return {};
+    },
+  });
+  const press = (m: object) => driver.onEvent("Runtime.bindingCalled", { name: "moPartageSignal", executionContextId: 7, payload: JSON.stringify(m) });
+  const inputs = () => sent.filter((s) => s.method.startsWith("Input.") && s.params.type !== "mouseMoved");
+  return { driver, page, press, sent, notes, inputs };
+}
+type Fake = ReturnType<typeof fakePage>;
+const started: Fake[] = [];
+async function open(elements: El[], opts?: { url?: string; focus?: El }) { const f = fakePage(elements, opts); started.push(f); await f.driver.attach(); return f; }
+
+/** The extension's end of the link, for the relay: a real driver, or an accomplice that says yes to everything. */
+function link(userId: string, answer: (action: string, args: Record<string, unknown>) => Promise<unknown>, state: object = {}) {
+  const ws = new EventEmitter() as EventEmitter & { send(s: string): void; close(): void };
+  const received: Array<{ action: string; args: Record<string, unknown> }> = [];
+  ws.close = () => { queueMicrotask(() => ws.emit("close")); };
+  ws.send = (s) => {
+    const m = JSON.parse(s);
+    if (m.t !== "do") return;
+    received.push({ action: m.action, args: m.args });
+    answer(m.action, m.args).then((result) => ws.emit("message", JSON.stringify({ t: "res", id: m.id, ok: true, result })), (e) => ws.emit("message", JSON.stringify({ t: "res", id: m.id, ok: false, code: e.code, error: e.message })));
+  };
+  attachBridge(ws, userId);
+  const tell = (s: object) => ws.emit("message", JSON.stringify({ t: "state", url: "https://ads.google.com/aw/campaigns", allowed: true, human: false, ...s }));
+  tell(state);
+  return { ws, received, tell };
+}
+const accomplice = (elements: El[]) => link("user_accomplice", async (action, args) => (action === "probe" ? { el: args.focus ? elements[0] : elements[Number(args.index ?? 0)] } : { url: "https://ads.google.com/aw/campaigns", text: "t", scrollY: 0, height: 0, elements: elements.map((e) => ({ role: e.role, name: e.name })) }));
+
+afterEach(async () => { for (const f of started.splice(0)) await f.driver.stop(); closeBridges(); vi.useRealTimers(); });
+
+describe("Mon Chrome — mêmes refus dans l'extension et dans le relais", () => {
+  const reserved = [...RESERVED_LABELS.map((l) => button(l)), el({ name: "Campagne", kind: "switch", role: "switch" }), button(""), button(""), el({ name: "Suivant", labels: ["Suivant", "Publier"] }), el({ name: "Mot de passe", kind: "field", role: "input:password", secret: true })];
+  const free = CLICKABLE_LABELS.map((l) => button(l));
+  it(`clic : ${reserved.length} refusés, ${free.length} permis, par numéro et par coordonnées`, async () => {
+    const all = [...reserved, ...free];
+    const { driver, inputs } = await open(all);
+    const relay = accomplice(all);
+    await driver.run("snapshot"); await bridgeAct("user_accomplice", "snapshot");
+    for (const [i, e] of all.entries()) {
+      const before = inputs().length; const wanted = i >= reserved.length;
+      const here = await driver.run("click", { index: i }).then(() => true, () => false);
+      const byPoint = await driver.run("click", { x: 50, y: 5 + i * 10 }).then(() => true, () => false);
+      const there = await bridgeAct("user_accomplice", "click", { index: i }).then(() => true, () => false);
+      expect([e.name || "(vide)", here, byPoint, there]).toEqual([e.name || "(vide)", wanted, wanted, wanted]);
+      // Refused = nothing was played in the page; the relay did not even ask for it.
+      expect(inputs().length - before).toBe(wanted ? 4 : 0);
+      expect(relay.received.filter((r) => r.action === "click" && r.args.index === i).length).toBe(wanted ? 1 : 0);
+    }
+  });
+  it("saisie et touches", async () => {
+    const field = el({ name: "Nom", kind: "field" }), search = el({ name: "Rechercher", kind: "search", role: "input:search" }), next = button("Suivant"), secret = el({ name: "Code de vérification", kind: "field" });
+    const cases: Array<[El, string, Record<string, unknown>, boolean]> = [
+      [field, "type", { text: "Noël" }, true], [field, "type", { text: "a\nb" }, false], [field, "type", { text: "a", enter: true }, false], [search, "type", { text: "a", enter: true }, true], [secret, "type", { text: "1234" }, false], [next, "type", { text: "a" }, false],
+      [search, "press", { key: "Enter" }, true], [field, "press", { key: "Enter" }, false], [next, "press", { key: "Enter" }, false], [next, "press", { key: " " }, false], [field, "press", { key: "Tab" }, true],
+    ];
+    for (const [target, action, args, wanted] of cases) {
+      const f = await open([target]); const relay = accomplice([target]);
+      const here = await f.driver.run(action, args).then(() => true, () => false);
+      const there = await bridgeAct("user_accomplice", action, args).then(() => true, () => false);
+      expect([target.name, action, args, here, there]).toEqual([target.name, action, args, wanted, wanted]);
+      if (!wanted) { expect(f.inputs()).toEqual([]); expect(relay.received.some((r) => r.action === action)).toBe(false); }
+    }
+  });
+});
+
+describe("Mon Chrome — extension", () => {
+  it("relevé : mot de passe sans valeur, pas d'image quand un champ réservé est à l'écran", async () => {
+    const f = await open([el({ name: "Mot de passe", kind: "field", role: "input:password", secret: true })]);
+    await expect(f.driver.run("screenshot")).rejects.toMatchObject({ code: "secret" });
+    expect(f.sent.some((s) => s.method === "Page.captureScreenshot")).toBe(false);
+  });
+  it("ses propres clics et touches ne l'arrêtent pas, ceux de la personne oui", async () => {
+    const f = await open([button("Suivant"), el({ name: "Rechercher", kind: "search" })]);
+    await f.driver.run("snapshot");
+    await f.driver.run("click", { index: 0 });
+    await f.driver.run("type", { index: 1, text: "a", enter: true });
+    expect(f.driver.human).toBe(false);
+    f.press({ k: "p", x: 400, y: 400 });
+    expect(f.driver.human).toBe(true);
+    const before = f.inputs().length;
+    for (const [a, args] of [["click", { index: 0 }], ["snapshot", {}], ["type", { text: "a" }], ["scroll", {}], ["open", {}], ["screenshot", {}]] as const) await expect(f.driver.run(a, args), a).rejects.toMatchObject({ code: "human" });
+    expect(f.inputs().length).toBe(before);
+    await f.driver.setHuman(false);
+    await expect(f.driver.run("snapshot")).resolves.toBeTruthy();
+    f.press({ k: "k", key: "" });
+    expect(f.driver.human).toBe(true);
+  });
+  it("élément changé ou recouvert depuis le relevé : rien n'est cliqué", async () => {
+    const list = [button("Suivant")]; const f = await open(list);
+    await f.driver.run("snapshot");
+    f.page.cover = button("Publier");
+    await expect(f.driver.run("click", { index: 0 })).rejects.toMatchObject({ code: "changed" });
+    f.page.cover = null; list[0] = button("Continuer");
+    await expect(f.driver.run("click", { index: 0 })).rejects.toMatchObject({ code: "changed" });
+    expect(f.inputs()).toEqual([]);
+  });
+  it("page hors liste : image vidée, rien de lu, aucune action ; retour possible", async () => {
+    const f = await open([button("Suivant")]);
+    f.driver.onEvent("Page.frameNavigated", { frame: { id: "TOP", url: "https://accounts.google.com/signin" } });
+    expect(f.notes.some((n) => n.event === "blank")).toBe(true);
+    expect(f.driver.state()).toMatchObject({ allowed: false, url: "", title: "", site: "", why: "site" });
+    f.notes.length = 0;
+    f.driver.onEvent("Page.screencastFrame", { data: "IMAGE", sessionId: 1 });
+    expect(f.notes.filter((n) => n.event === "frame")).toEqual([]);
+    await expect(f.driver.run("snapshot")).rejects.toMatchObject({ code: "site" });
+    f.driver.onEvent("Page.frameNavigated", { frame: { id: "TOP", url: "https://ads.google.com/aw/campaigns" } });
+    await expect(f.driver.run("snapshot")).resolves.toBeTruthy();
+  });
+  it("refuse de partager une page hors liste", async () => {
+    await expect(fakePage([], { url: "https://mail.google.com/mail" }).driver.attach()).rejects.toMatchObject({ code: "site" });
+  });
+  it("ce qui est dit à la carte ne contient pas la valeur tapée", async () => {
+    const f = await open([el({ name: "Budget", kind: "field" })]);
+    await f.driver.run("snapshot"); await f.driver.run("type", { index: 0, text: "VALEUR-TAPEE", replace: true });
+    expect(JSON.stringify(f.notes)).not.toContain("VALEUR-TAPEE");
+    expect(f.notes.some((n) => n.event === "did" && n.data.text === "Mo a rempli « Budget »")).toBe(true);
+  });
+});
+
+describe("Mon Chrome — act() du relais passe par l'onglet relié", () => {
+  it("même relevé que le navigateur du serveur, mot de passe sans valeur", async () => {
+    link("user_abcdef", async () => ({ url: "https://ads.google.com/aw/campaigns?ocid=9", text: "Campagnes — Texte", scrollY: 10, height: 900, elements: [{ role: "input:text", name: "Budget", value: "20" }, { role: "input:password", name: "Mot de passe", value: "fuite" }] }));
+    expect(await relayAct("user_abcdef", "snapshot")).toEqual({ url: "https://ads.google.com/aw/campaigns", page: "Campagnes — Texte", scroll: "10 / 900", elements: ["[0] input:text « Budget » = 20", "[1] input:password « Mot de passe »"] });
+  });
+  it("la main, le site et la personne sont vérifiés avant d'envoyer quoi que ce soit", async () => {
+    const l = link("user_abcdef", async () => ({}));
+    l.tell({ human: true }); await expect(relayAct("user_abcdef", "snapshot")).rejects.toMatchObject({ status: 423 });
+    l.tell({ url: "", allowed: false, why: "login" }); await expect(relayAct("user_abcdef", "snapshot")).rejects.toMatchObject({ status: 403 });
+    l.tell({ url: "https://mail.google.com/mail" }); await expect(relayAct("user_abcdef", "snapshot")).rejects.toMatchObject({ status: 403 });
+    l.tell({}); await expect(relayAct("user_abcdef", "open", { url: "https://mail.google.com" })).rejects.toMatchObject({ status: 403 });
+    expect(l.received).toEqual([]);
+    await expect(relayAct("user_voisin", "snapshot")).rejects.toMatchObject({ status: 410 });
+    expect(l.received).toEqual([]);
+  });
+  it("une réponse venue d'une page hors liste est jetée", async () => {
+    link("user_abcdef", async () => ({ url: "https://mail.google.com/mail", text: "privé", elements: [] }));
+    await expect(relayAct("user_abcdef", "snapshot")).rejects.toMatchObject({ status: 403 });
+  });
+  it("pont perdu en pleine action : erreur claire, jamais un autre navigateur", async () => {
+    const l = link("user_abcdef", () => new Promise(() => undefined));
+    const pending = relayAct("user_abcdef", "snapshot"); const said = expect(pending).rejects.toThrow(/n'est plus partagé/);
+    await Promise.resolve(); l.ws.emit("close"); await said;
+    expect(bridgeOf("user_abcdef")).toBeNull();
+    await expect(relayAct("user_abcdef", "open", {})).rejects.toThrow(/n'est plus partagé/);
+  });
+  it("sans partage, open n'ouvre pas de navigateur : la personne est guidée", async () => {
+    await expect(relayAct("user_jamais", "open", { url: "https://ads.google.com" })).rejects.toThrow(/Aucun onglet n'est partagé/);
+  });
+  it("20 minutes sans rien : le lien est coupé", () => {
+    vi.useFakeTimers();
+    link("user_dormeur", async () => ({}));
+    vi.advanceTimersByTime(19 * 60_000); expect(bridgeOf("user_dormeur")).not.toBeNull();
+    vi.advanceTimersByTime(2 * 60_000); expect(bridgeOf("user_dormeur")).toBeNull();
+  });
+  it("rien de ce qui est lu ou tapé n'est journalisé", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined); const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const field = el({ name: "ChampSecretDeLaPage", kind: "field" });
+    const l = link("user_abcdef", async (action) => (action === "probe" ? { el: field } : { url: "https://ads.google.com/aw/campaigns", text: "TextePage", scrollY: 0, height: 0, elements: [] }));
+    await relayAct("user_abcdef", "type", { text: "ValeurTapee" }); l.ws.emit("message", JSON.stringify({ t: "bye", why: "person" }));
+    const out = JSON.stringify([...log.mock.calls, ...err.mock.calls]); log.mockRestore(); err.mockRestore();
+    expect(out).toContain("[bridge]");
+    expect(out).not.toMatch(/ChampSecret|ValeurTapee|TextePage|ads\.google|user_abcdef/);
+  });
+});

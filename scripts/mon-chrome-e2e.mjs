@@ -53,13 +53,29 @@ window.link=function(){window.port=chrome.runtime.connect(ID,{name:'mo'});port.p
  else if(m.t==='token?')fetch('/token').then(function(r){return r.json()}).then(function(j){port.postMessage({t:'token',token:j.token,relay:j.relay})})})}
 </script></body></html>`;
 
+// The real card (components/mo/browser-body.tsx), bundled for this page only: next-auth is the one stand-in.
+const CARD = path.join(WORK, "carte"); fs.mkdirSync(CARD);
+async function buildCard() {
+  const own = createRequire(path.join(ROOT, "package.json")); const esbuild = own("esbuild"); const tsx = path.join(CARD, "carte.tsx");
+  fs.writeFileSync(path.join(CARD, "session.ts"), `export const useSession=()=>({data:{user:{name:"Testeuse"}}});`);
+  fs.writeFileSync(tsx, `import {createRoot} from "react-dom/client";import {MoBrowserBody} from "@/components/mo/browser-body";createRoot(document.getElementById("c")!).render(<MoBrowserBody selected/>);`);
+  await esbuild.build({ entryPoints: [tsx], bundle: true, outfile: path.join(CARD, "carte.js"), jsx: "automatic", alias: { "@": ROOT, "next-auth/react": path.join(CARD, "session.ts") }, nodePaths: [path.join(ROOT, "node_modules")], define: { "process.env.NODE_ENV": '"production"' }, logLevel: "error" });
+  const css = path.join(ROOT, "app", "globals.css");
+  const out = await own("postcss")([own("@tailwindcss/postcss")({ base: ROOT })]).process(fs.readFileSync(css, "utf8"), { from: css });
+  fs.writeFileSync(path.join(CARD, "carte.css"), out.css);
+}
+const cardPage = (dark, hide) => `<!doctype html><html lang="fr" class="${dark ? "dark" : ""}" data-theme="${dark ? "dark" : "light"}"><meta charset="utf-8"><title>Mo (carte)</title><link rel="stylesheet" href="/carte.css">${hide ? "<script>window.chrome=undefined</script>" : ""}<body class="bg-ui-bg text-ui-fg" style="margin:12px"><div id="c" style="width:1012px;height:660px"></div><script src="/carte.js"></script></body></html>`;
+
 const certDir = path.join(WORK, "tls"); fs.mkdirSync(certDir);
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=test", "-keyout", `${certDir}/k.pem`, "-out", `${certDir}/c.pem`], { stdio: "ignore" });
 let wireText = ""; // everything the relay side receives from the extension, to prove what never travels
 const server = https.createServer({ key: fs.readFileSync(`${certDir}/k.pem`), cert: fs.readFileSync(`${certDir}/c.pem`) }, (q, r) => {
   const host = String(q.headers.host || "").split(":")[0];
   if (host === "impulsemotion.ai" && q.url === "/token") { r.setHeader("Content-Type", "application/json"); r.end(JSON.stringify({ token: mintBridgeToken(SECRET, USER).token, relay: `wss://${RELAY}/browser/bridge` })); return; }
+  if (host === "impulsemotion.ai" && q.url === "/api/mo/browser/bridge" && q.method === "POST") { r.setHeader("Content-Type", "application/json"); r.end(JSON.stringify({ token: mintBridgeToken(SECRET, USER).token, relay: `wss://${RELAY}/browser/bridge` })); return; }
+  if (host === "impulsemotion.ai" && /^\/carte\.(js|css)$/.test(q.url)) { r.setHeader("Content-Type", q.url.endsWith("js") ? "text/javascript" : "text/css"); r.end(fs.readFileSync(path.join(CARD, path.basename(q.url)))); return; }
   r.setHeader("Content-Type", "text/html; charset=utf-8");
+  if (host === "impulsemotion.ai" && q.url.startsWith("/carte")) { r.end(cardPage(q.url.includes("sombre"), q.url.includes("sans"))); return; }
   if (host === "ads.google.com" && q.url.startsWith("/aw")) r.setHeader("Content-Security-Policy", "style-src 'self' 'unsafe-inline'; require-trusted-types-for 'none'");
   r.end(host === "impulsemotion.ai" ? MO : host === "ads.google.com" ? ADS : host === "ads.tiktok.com" ? FRAME("TikTok") : host === "tagmanager.google.com" ? FRAME("GTM") : `<!doctype html><title>${host}</title><h1>Page privée ${host}</h1><input>`);
 });
@@ -209,6 +225,28 @@ try {
   check("second partage : clic sans s'arrêter", await (async () => { snap = await act("snapshot"); await act("click", { index: idx(/« Suivant »/) }); return (await mo.evaluate(() => state.human)) === false; })());
   await mo.close(); await sleep(1000);
   check("page Mo fermée : partage terminé", !(await pill()));
+
+  // The card itself.
+  await buildCard();
+  const card = await browser.newPage(); const says = () => card.evaluate(() => document.body.innerText);
+  const snapCard = (name) => card.screenshot({ path: path.join(SHOTS, `carte-${name}.png`) }).catch(() => undefined);
+  const waitFor = (re) => card.waitForFunction((s) => new RegExp(s).test(document.body.innerText), { timeout: 8000 }, re.source).then(() => true, () => false);
+  await card.goto("https://impulsemotion.ai/carte?sans"); check("carte : 4 étapes sans l'extension", await waitFor(/Relie ton Chrome à Mo/) && (await card.evaluate(() => document.querySelectorAll("ol > li").length)) === 4); await snapCard("installer-clair");
+  await card.goto("https://impulsemotion.ai/carte?sans&sombre"); await waitFor(/Relie ton Chrome/); await snapCard("installer-sombre");
+  await card.goto("https://impulsemotion.ai/carte"); check("carte : passe seule au choix de l'onglet", await waitFor(/Choisis l'onglet à partager/)); await snapCard("choisir");
+  await ads.bringToFront(); const p3 = await popup(); await p3.click("#main");
+  check("carte : en direct", await waitFor(/Google Ads/) && await card.waitForFunction(() => document.querySelector("img")?.naturalWidth > 100, { timeout: 15_000 }).then(() => true, () => false), await says()); await snapCard("direct");
+  snap = await act("snapshot"); await act("type", { index: idx(/Nom de la campagne/), text: "Noël 2026" });
+  check("carte : dernière action, sans la valeur", await waitFor(/Mo a rempli « Nom de la campagne »/) && !(await says()).includes("Noël 2026 ·")); 
+  snap = await act("snapshot"); await act("click", { index: idx(/« Publier »/) }).catch(() => undefined);
+  check("carte : à toi de cliquer", await waitFor(/clique toi-même sur « Publier »/)); await sleep(1700); await snapCard("a-toi");
+  await ads.bringToFront(); await sleep(400); await ads.screenshot({ path: path.join(SHOTS, "onglet-a-toi.png") }).catch(() => undefined);
+  await ads.mouse.click(30, 60); await card.bringToFront(); check("carte : tu as la main", await waitFor(/Rendre la main à Mo/)); await snapCard("main");
+  await card.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.innerText.includes("Rendre la main")).click()); check("carte : main rendue", await waitFor(/Je prends la main/));
+  await card.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.innerText.includes("Côte à côte"))?.click()); await sleep(1500);
+  check("côte à côte : deux fenêtres, onglet visible", await worker.evaluate(async () => (await chrome.windows.getAll()).length) >= 2 && !(await says()).includes("arrière-plan"), await says());
+  snap = await act("snapshot"); check("côte à côte : Mo travaille encore", (await act("click", { index: idx(/« Suivant »/) })).clicked === "Suivant");
+  await card.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.innerText.includes("Arrêter")).click()); check("carte : arrêtée", await waitFor(/Partage arrêté/)); await snapCard("arrete");
 } catch (e) { failed++; console.error("ARRÊT", e); } finally {
   await browser?.close().catch(() => undefined); xvfb.kill("SIGTERM"); server.close(); server.closeAllConnections?.();
   if (SHOTS !== WORK) fs.rmSync(WORK, { recursive: true, force: true });

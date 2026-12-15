@@ -30,11 +30,11 @@ const TAKEN = "La personne a la main dans son onglet : dis-le-lui en une phrase 
 
 export class TabDriver {
   /**
-   * @param {{ send: (method: string, params?: object, sessionId?: string) => Promise<any>, notify: (event: string, data?: any) => void, shrink?: (base64: string, maxWidth: number) => Promise<{ data: string, width: number }>, timings?: { settle?: number, quiet?: number } }} deps
+   * @param {{ send: (method: string, params?: object, sessionId?: string) => Promise<any>, notify: (event: string, data?: any) => void, shrink?: (base64: string, maxWidth: number) => Promise<{ data: string, width: number }>, timings?: { settle?: number, quiet?: number, first?: number } }} deps
    */
   constructor({ send, notify, shrink, timings = {} }) {
     this.raw = send; this.notify = notify; this.shrink = shrink ?? (async (data) => ({ data, width: 0 }));
-    this.settleMs = timings.settle ?? 1200; this.quietMs = timings.quiet ?? 250;
+    this.settleMs = timings.settle ?? 1200; this.quietMs = timings.quiet ?? 250; this.firstMs = timings.first ?? 120;
     this.url = ""; this.title = ""; this.human = false; this.closed = false; this.dialog = false; this.hidden = false; this.loading = false; this.unseen = { tab: false, cast: false };
     this.working = ""; this.yours = null; this.elements = []; this.shot = null; this.view = { w: 1280, h: 800 };
     this.sessions = new Map([["", { parent: null, frameId: null }]]); this.contexts = new Map(); this.contextFrames = new Map();
@@ -60,11 +60,11 @@ export class TabDriver {
     await this.send("Page.addScriptToEvaluateOnNewDocument", { source: SOURCE, worldName: WORLD }, session);
     await this.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, session).catch(() => undefined);
   }
+  /** The tab is already out of reach (closed, or cut from Chrome's banner): the page script notices by itself. */
+  gone() { this.closed = true; clearInterval(this.beatTimer); clearTimeout(this.hiddenTimer); this.ledger.clear(); }
   async stop() {
     if (this.closed) return;
-    this.closed = true;
-    clearInterval(this.beatTimer); clearTimeout(this.hiddenTimer);
-    this.ledger.clear();
+    this.gone();
     // The frame and the pill leave the page first: their absence is what tells the person it is over.
     await within((async () => {
       for (const [key, contextId] of this.contexts) await this.raw("Runtime.evaluate", { expression: "globalThis.__mo && __mo.stop()", contextId, returnByValue: true }, key.split("|")[0] || undefined).catch(() => undefined);
@@ -98,7 +98,7 @@ export class TabDriver {
     // Away from the list, nothing listens in the page: only the pill says that Mo does not see it.
     const s = this.state();
     if (!s.allowed) { await this.call(top, "paint", { top: true, mute: true, text: "Mo ne voit pas cette page.", human: this.human }).catch(() => undefined); return; }
-    const text = this.yours ? "C'est prêt. Vérifie, puis clique toi-même." : s.human ? "Tu as la main. Mo attend." : s.working ? s.working : "Mo voit cet onglet.";
+    const text = s.human ? "Tu as la main. Mo attend." : this.yours ? "C'est prêt. Vérifie, puis clique toi-même." : s.working ? s.working : "Mo voit cet onglet.";
     await this.call(top, "paint", { top: true, text, human: s.human, working: !!s.working, yours: !!this.yours, ...(this.yours?.mark ? { mark: this.yours.mark } : {}) }).catch(() => undefined);
     if (this.yours) this.yours.mark = null;
   }
@@ -381,7 +381,7 @@ export class TabDriver {
     return hit.el;
   }
   async settle() {
-    await sleep(120);
+    await sleep(this.firstMs);
     for (let i = 0; i < 40 && this.loading && !this.closed; i++) await sleep(150);
     const [top] = await this.frames().catch(() => []);
     if (top?.ok) await this.call(top, "quiet", this.quietMs, this.settleMs).catch(() => undefined);

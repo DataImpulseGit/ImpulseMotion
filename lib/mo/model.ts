@@ -112,7 +112,7 @@ export type MoCardPayload =
   | ({ type: "action" } & MoPublishAction)
   /** A client frame: a named zone of the board (lib/mo/frames.ts) the client's cards are laid in; never written by the model. */
   | { type: "frame"; clientId: string; clientName: string; color: string }
-  /** The piloted browser (server/browser.mjs on the relay): a live view the consultant watches and can take over; laid by the application, never written by the model. */
+  /** « Mon Chrome » (components/mo/browser-body.tsx): the tab the person shares from their own Chrome, live; laid by the application, never written by the model. */
   | { type: "browser" }
   /** The monthly workshop: a client's monthly report built on the board, published as Google Slides (lib/mo/monthly.ts); posted by Mo's tool, never written by the model. */
   | { type: "monthly"; doc: MonthlyDoc };
@@ -549,7 +549,7 @@ export function describeCards(cards: MoCard[]): string {
       case "file": return ` — fichier ${c.name}${c.assetId ? ` [asset ${c.assetId}]` : ""}${c.link ? " (dans le Drive)" : ""}`;
       case "action": return ` — publication ${c.status === "sent" ? "envoyée (PAUSED)" : c.status === "failed" ? "en échec" : "à confirmer par la personne"} : ${c.adset} [asset ${c.assetId}]`;
       case "frame": return " — cadre client";
-      case "browser": return " — navigateur piloté (outils browser) que la personne regarde en direct";
+      case "browser": return " — « Mon Chrome » (outils browser) : l'onglet que la personne partage, en direct";
       case "monthly": return ` — ATELIER MONTHLY (écris-y avec mo monthly_write, card = cet id) : ${describeMonthly(c.doc).slice(0, 2600)}`;
     }
   };

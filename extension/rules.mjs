@@ -166,7 +166,6 @@ export function judgeKey(key, el) {
 export function judgeType(el, text, { enter = false } = {}) {
   const t = String(text ?? "");
   if (!t) return no("text", "texte vide");
-  // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f\u0085\u2028\u2029]/.test(t)) return no("reserved", "Saut de ligne, tabulation ou caractère de contrôle refusés : un saut de ligne peut valider la page. Tape le texte sur une seule ligne.");
   if (!el || typeof el !== "object" || el.own || el.kind === "frame") return no("unreadable", "Aucun champ lisible ne recevrait ce texte : refusé. Clique d'abord le champ, ou donne son numéro.");
   if (isSecret(el)) return no("secret", SECRET_MESSAGE);

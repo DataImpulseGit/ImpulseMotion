@@ -76,7 +76,8 @@ async function showTab(tabId) {
   if (tab) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
 }
 /** Mo on the left, the shared tab on the right, in its own window: Chrome then paints both. */
-async function sideBySide(moTab, screen) {
+async function sideBySide(sender, screen) {
+  const moTab = await chrome.tabs.get(sender.id); // where it is now: the person may have moved it
   const n = (v, d) => (Number.isFinite(v) ? Math.round(v) : d);
   const left = n(screen?.left, 0), top = n(screen?.top, 0), width = Math.max(800, n(screen?.width, 1440)), height = Math.max(500, n(screen?.height, 860));
   const half = Math.floor(width / 2);
@@ -159,7 +160,7 @@ async function end(reason, message) {
   if (s.ws) { const ws = s.ws; s.ws = null; try { ws.send(JSON.stringify({ t: "bye", why: reason })); } catch { /* already closed */ } try { ws.close(1000); } catch { /* already closed */ } }
   badge(false);
   tell();
-  if (reason !== "banner" && reason !== "tab") { await s.driver.stop().catch(() => undefined); await chrome.debugger.detach({ tabId: s.tabId }).catch(() => undefined); } else s.driver.closed = true, clearInterval(s.driver.beatTimer), clearTimeout(s.driver.hiddenTimer);
+  if (reason !== "banner" && reason !== "tab") { await s.driver.stop().catch(() => undefined); await chrome.debugger.detach({ tabId: s.tabId }).catch(() => undefined); } else s.driver.gone();
 }
 
 chrome.debugger.onEvent.addListener((source, method, params) => { if (share && source.tabId === share.tabId) share.driver.onEvent(method, params ?? {}, source.sessionId ?? ""); });

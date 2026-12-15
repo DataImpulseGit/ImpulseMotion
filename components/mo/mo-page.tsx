@@ -50,6 +50,7 @@ import { MAX_UPLOAD_BYTES, cardClientOf, fileKindOf, isSheetCard, type SheetCard
 import { GRID, SNAP_SCREEN_PX, arrangeCards, linkAnchors, linkPath, rectOf, resizeRect, snapMove, topZ, type ArrangeLayout, type Guide, type HandleDir, type Rect } from "@/lib/mo/geometry";
 
 const sameGuides = (a: Guide[], b: Guide[]) => a.length === b.length && a.every((g, i) => g.axis === b[i].axis && g.pos === b[i].pos && g.from === b[i].from && g.to === b[i].to);
+import { myChrome } from "@/lib/mo/my-chrome";
 import { PERIOD_OPTIONS, completeQuickAsk, ghostTitle, orderClientCandidates, parseFactoryIntent, parseFollowUpIntent, parseFollowUpQuick, parseNavIntent, parseQuickIntent, targetIndexes, withClientAliases, type IntentClient, type QuickAsk, type QuickFollowUp, type QuickResult } from "@/lib/mo/intents";
 import { cardRemovedTooSoon, misunderstoodBy } from "@/lib/mo/measure";
 import { VOICE_MODES, asksAloud, asksToRepeat, boardChange, type VoiceMode } from "@/lib/mo/voice";
@@ -421,6 +422,9 @@ export function MoPage() {
       const left = orderRef.current(t, !!opts.silencedMo);
       if (left === null) return;
       t = left;
+      // « Je prends la main », « arrête mon Chrome » : about the shared tab (lib/mo/my-chrome.ts), even while Mo works in it.
+      const tabOrder = myChrome.order(t, via === "conversation");
+      if (tabOrder) { setLastSaid({ you: t, mo: tabOrder }); return; }
       const chips = chipsRef.current?.chips.filter((c) => !c.muted) ?? [];
       const picked = runRef.current || actingRef.current ? null : pickChip(t, chips.map((c) => c.label));
       if (picked !== null) { chips[picked].onPick(); return; }

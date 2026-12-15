@@ -70,8 +70,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const hasBrowserCard = cards.some((c) => c.type === "browser");
   const belt = moBeltFor(message, !!ctx.dataScope, { browserCard: hasBrowserCard });
-  // The piloted browser is asked for: its card is on the board before the model's first step, so the person watches from the start.
-  if (belt.name === "browser" && !hasBrowserCard) await postMoCards(board.id, [{ type: "browser", title: "Navigateur", subtitle: "Piloté par Mo · vous pouvez reprendre la main" }], at);
+  // « Mon Chrome » is asked for: its card is on the board before the model's first step, so the person watches from the start.
+  if (belt.name === "browser" && !hasBrowserCard) await postMoCards(board.id, [{ type: "browser", title: "Mon Chrome", subtitle: "Un onglet de ton Chrome, en direct · rien n'est publié sans ton clic" }], at);
   const relayBody: RelayChatBody = { ...moRelayBase(ctx, guard.session, board.id, belt, { ...(model ? { model } : {}), ...(effort ? { effort } : {}), account }), messages: relayMessages };
 
   // The message first (a tool that asks for the person's agreement reads it there), then the turn.
