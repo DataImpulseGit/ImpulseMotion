@@ -70,9 +70,27 @@ export function isEcho(heard: string, said: string): boolean {
   return h.filter((w) => s.has(w)).length / h.length >= 0.75;
 }
 
+/**
+ * The chip a spoken or typed answer points at (« Naturalia », « la deuxième »,
+ * « 2 »), or null: the sentence is then something else. Only when one chip
+ * matches; a long sentence is a new request.
+ */
+export function pickChip(text: string, labels: readonly string[]): number | null {
+  const t = fold(text).replace(new RegExp(`^(?:${MO}|euh|alors|bah|pour|c est|plutot|oui) `), "");
+  if (!t || t.split(" ").length > 6) return null;
+  const all = labels.map((l) => fold(l));
+  const same = all.findIndex((l) => l === t);
+  if (same >= 0) return same;
+  const nth = /^(?:la |le |numero |la numero )?(?:(\d{1,2})(?:e|er|ere|eme)?|(premiere?)|(deuxieme|seconde?)|(troisieme)|(quatrieme)|(cinquieme)|(derniere?))$/.exec(t);
+  if (nth) { const i = nth[1] ? Number(nth[1]) - 1 : nth[7] ? labels.length - 1 : [2, 3, 4, 5, 6].findIndex((g) => nth[g]); return i >= 0 && i < labels.length ? i : null; }
+  if (t.length < 3) return null;
+  const near = all.flatMap((l, i) => (l && (` ${l} `.includes(` ${t} `) || ` ${t} `.includes(` ${l} `)) ? [i] : []));
+  return near.length === 1 ? near[0] : null;
+}
+
 // ── Sentences said while a turn runs ─────────────────────────────────────────
 
-export interface QueuedPhrase { id: number; text: string; via: MoVia }
+export interface QueuedPhrase { id: number; text: string; via: MoVia; /** When it was said (ms): it keeps this date when it leaves. */ at?: number }
 export const QUEUE_MAX = 3;
 /** In order, three at most: the fourth is refused (the page says so), never dropped in silence. A correction goes first. */
 export function enqueuePhrase(queue: QueuedPhrase[], phrase: QueuedPhrase, first = false): { queue: QueuedPhrase[]; accepted: boolean } {

@@ -27,7 +27,7 @@ vi.mock("@/lib/creas/factory", () => { class FactoryError extends Error {} retur
 
 import { runMoTool, type MoToolContext } from "@/lib/mo/tools";
 import { announcedImages, generationGate } from "@/lib/mo/consent-gate";
-import { consentSince, type MoVia } from "@/lib/mo/consent";
+import { consentSince, saidAt, type MoVia } from "@/lib/mo/consent";
 import { asksToGenerate, isStopOrder, parseFactoryIntent, parseFollowUpIntent } from "@/lib/mo/intents";
 import type { MoMessage } from "@/lib/mo/model";
 
@@ -145,6 +145,12 @@ describe("lectures", () => {
     const T = at(-60);
     expect(consentSince([user("oui", -20, "voice"), user("Mo, confirme", -10, "voice")] as never, "meta_publish", T, now).ok).toBe(true);
     expect(consentSince([user("montre les créas", -20, "voice"), user("oui", -10)] as never, "meta_publish", T, now)).toEqual({ ok: false, reason: "other_turn" });
+  });
+  it("un « oui » tapé avant la préparation, resté en attente, n'accorde rien", () => {
+    const prepared = at(-5);
+    expect(consentSince([{ role: "user", content: "oui", at: saidAt(20_000, now) }], "meta_publish", prepared, now)).toEqual({ ok: false, reason: "not_yet" });
+    expect(consentSince([{ role: "user", content: "oui", at: saidAt(0, now) }], "meta_publish", prepared, now).ok).toBe(true);
+    for (const bad of [-5000, NaN, "x", undefined]) expect(saidAt(bad, now)).toBe(new Date(now).toISOString());
   });
   it("nombres annoncés : les prix ne comptent pas", () => {
     expect(announcedImages(["Je génère 2 visuels, environ 0,12 dollars ?"], 2)).toBe(2);

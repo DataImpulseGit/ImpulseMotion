@@ -15,15 +15,14 @@
  * fallback. `speak` replaces what is being said, `say` queues a sentence
  * after it (the answer is spoken sentence by sentence while it streams).
  * Barge-in: `begin()` (the person starts talking) cuts Mo's playback and
- * empties the queue. Hands-free (off by default, no wake word): the
- * microphone stays open, a level above the threshold starts an utterance
- * and 700 ms of silence ends it and sends it (lib/mo/voice.ts vadStep).
+ * empties the queue. The microphone that stays open from one sentence to the
+ * next is another hook (components/mo/use-conversation.ts).
  * `levelRef` carries the microphone level at 60 Hz for the visuals, `level`
  * is a throttled copy for React.
  */
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
-import { VAD_DEFAULT, initialSpeech, speechReduce, vadInitial, vadStep, type SpeechState, type VadState } from "@/lib/mo/voice";
+import { initialSpeech, speechReduce, type SpeechState } from "@/lib/mo/voice";
 
 interface RecognitionLike extends EventTarget {
   lang: string;
@@ -71,8 +70,6 @@ export interface VoiceState {
   transcribing: boolean;
   speaking: boolean;
   error: string | null;
-  /** Hands-free mode: the microphone stays open, a silence ends the sentence. */
-  handsFree: boolean;
 }
 
 export interface Voice extends VoiceState {
@@ -85,7 +82,16 @@ export interface Voice extends VoiceState {
   /** Says this after what is being said (sentence by sentence while the answer streams). */
   say: (text: string) => void;
   hush: () => void;
-  setHandsFree: (on: boolean) => void;
+  /** Read at once (the state follows one render later). */
+  isSpeaking: () => boolean;
+  /** The last sentence said out loud: the conversation recognises its echo. */
+  lastSpoken: () => string;
+}
+
+/** Why the microphone did not open, as the person reads it. */
+export function micErrorText(e: unknown): string {
+  const name = e instanceof Error ? e.name : "";
+  return name === "NotAllowedError" || name === "SecurityError" ? "Micro refusé : autorise le micro pour parler à Mo (icône dans la barre d'adresse)." : name === "NotFoundError" ? "Aucun micro détecté." : `Micro indisponible (${name || "erreur"}).`;
 }
 
 const SERVER_TTS = true;
@@ -118,14 +124,11 @@ export function useVoice(onFinal: (text: string) => void, options: VoiceOptions 
   const sttUrl = options.sttUrl ?? "/api/mo/stt";
   const liveRecognition = options.liveRecognition ?? true;
   const tooShortHint = options.tooShortHint ?? "Je n'ai rien entendu : maintiens l'orbe pendant que tu parles.";
-  const [state, setState] = useState<VoiceState>({ supported: false, listening: false, interim: "", level: 0, transcribing: false, speaking: false, error: null, handsFree: false });
+  const [state, setState] = useState<VoiceState>({ supported: false, listening: false, interim: "", level: 0, transcribing: false, speaking: false, error: null });
   /** The speech queue (lib/mo/voice.ts): what is being said, what waits. */
   const speech = useRef<SpeechState>(initialSpeech);
-  const handsFree = useRef(false);
-  const vad = useRef<VadState>(vadInitial);
   const speakingRef = useRef(false);
-  /** Set once the hook is built: the functions the level meter calls (defined below). */
-  const onVoice = useRef<{ start: () => void; end: () => void }>({ start: () => undefined, end: () => undefined });
+  const lastSpokenRef = useRef("");
   const levelRef = useRef(0);
   const lastLevelPush = useRef(0);
   const rec = useRef<RecognitionLike | null>(null);
@@ -177,24 +180,14 @@ export function useVoice(onFinal: (text: string) => void, options: VoiceOptions 
           analyser.getByteTimeDomainData(buf);
           let sum = 0;
           for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
-          const level = Math.min(1, Math.sqrt(sum / buf.length) * 6);
-          setLevel(level);
-          // Hands-free: the level meter is the end-point detector (a higher bar while Mo speaks, so its own voice does not count).
-          if (handsFree.current) {
-            const cfg = speakingRef.current ? { ...VAD_DEFAULT, threshold: VAD_DEFAULT.threshold * 2, minSpeechMs: 400 } : VAD_DEFAULT;
-            const r = vadStep(vad.current, level, performance.now(), cfg);
-            vad.current = r.state;
-            if (r.event === "start") onVoice.current.start();
-            else if (r.event === "end") onVoice.current.end();
-          }
+          setLevel(Math.min(1, Math.sqrt(sum / buf.length) * 6));
           if (audio.current) audio.current.raf = requestAnimationFrame(tick);
         };
         audio.current = { ctx, analyser, raf: requestAnimationFrame(tick) };
       } catch { /* no meter */ }
       return ms;
     } catch (e) {
-      const name = e instanceof Error ? e.name : "";
-      setState((s) => ({ ...s, error: name === "NotAllowedError" || name === "SecurityError" ? "Micro refusé : autorise le micro pour parler à Mo (icône dans la barre d'adresse)." : name === "NotFoundError" ? "Aucun micro détecté." : `Micro indisponible (${name || "erreur"}).` }));
+      setState((s) => ({ ...s, error: micErrorText(e) }));
       return null;
     }
   }, [setLevel]);
@@ -217,7 +210,6 @@ export function useVoice(onFinal: (text: string) => void, options: VoiceOptions 
     const mySession = ++session.current;
     transcript.current = "";
     chunks.current = [];
-    vad.current = vadInitial;
     setState((s) => ({ ...s, listening: true, interim: "", error: null, speaking: false, transcribing: false }));
 
     // Live transcript when the browser really offers it (Chrome).
@@ -344,6 +336,7 @@ export function useVoice(onFinal: (text: string) => void, options: VoiceOptions 
   const startUtterance = useRef<(text: string, generation: number) => void>(() => undefined);
   startUtterance.current = (clean: string, generation: number) => {
     speakingRef.current = true;
+    lastSpokenRef.current = clean;
     setState((s) => ({ ...s, speaking: true }));
     // The browser's own natural female French voice (Edge's neural voices, Chrome's Google voice, Apple's enhanced ones)
     // is better and instant; the relay's Piper voice is for the browsers without one (Brave, Firefox…).
@@ -378,23 +371,8 @@ export function useVoice(onFinal: (text: string) => void, options: VoiceOptions 
   /** Says this after what is being said. */
   const say = useCallback((text: string) => enqueue(text, false), [enqueue]);
 
-  // ── Hands-free (explicit mode, no wake word): the meter's end-point ends the sentence and sends it, then listens again ──
-  const endRef = useRef<() => void>(() => undefined);
-  endRef.current = end;
-  const beginRef = useRef<() => void>(() => undefined);
-  beginRef.current = begin;
-  onVoice.current = {
-    // The person starts talking while Mo speaks: Mo stops (barge-in). The recording restarts so the sent audio starts at the voice.
-    start: () => { if (speakingRef.current) hush(); const mr = recorder.current; const ms = stream.current; if (mr && ms && mr.state !== "inactive") { try { mr.ondataavailable = null; mr.stop(); const next = new MediaRecorder(ms, mr.mimeType ? { mimeType: mr.mimeType, audioBitsPerSecond: 32_000 } : undefined); chunks.current = []; next.ondataavailable = (ev) => { if (ev.data.size) chunks.current.push(ev.data); }; recorder.current = next; next.start(250); } catch { /* keep the running one */ } } },
-    end: () => { if (!holding.current) return; endRef.current(); window.setTimeout(() => { if (handsFree.current && !holding.current) beginRef.current(); }, 700); },
-  };
-  const setHandsFree = useCallback((on: boolean) => {
-    handsFree.current = on;
-    vad.current = vadInitial;
-    setState((s) => ({ ...s, handsFree: on }));
-    if (on) { if (!holding.current) beginRef.current(); }
-    else if (holding.current) cancel();
-  }, [cancel]);
+  const isSpeaking = useCallback(() => speakingRef.current, []);
+  const lastSpoken = useCallback(() => lastSpokenRef.current, []);
 
   // Voices load asynchronously in Chrome: touching the list once makes the French one available for the fallback.
   useEffect(() => {
@@ -406,7 +384,7 @@ export function useVoice(onFinal: (text: string) => void, options: VoiceOptions 
     return () => { synth.removeEventListener?.("voiceschanged", onVoices); synth.cancel(); };
   }, []);
 
-  useEffect(() => () => { holding.current = false; handsFree.current = false; rec.current?.abort(); recorder.current?.stop?.(); stopMeter(); stopTracks(); player.current?.pause(); }, [stopMeter, stopTracks]);
+  useEffect(() => () => { holding.current = false; rec.current?.abort(); recorder.current?.stop?.(); stopMeter(); stopTracks(); player.current?.pause(); }, [stopMeter, stopTracks]);
 
-  return { ...state, levelRef, begin, end, cancel, speak, say, hush, setHandsFree };
+  return { ...state, levelRef, begin, end, cancel, speak, say, hush, isSpeaking, lastSpoken };
 }

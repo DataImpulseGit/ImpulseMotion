@@ -5,7 +5,7 @@
  * the Guide bubble). Hold it (or Alt+M) and speak; release: Mo transcribes,
  * understands navigation at once ("ouvre le cockpit de Naturalia" → the page
  * opens in under a second, no model call), and asks the model for anything
- * else — spoken answer + cards on the consultant's home page « Aujourd'hui »
+ * else — an answer said when it shows nothing, cards on the consultant's home page « Aujourd'hui »
  * (/mo). States: idle → listening → transcribing → thinking → speaking →
  * done | error (retry). Hidden on /mo itself, which has the full experience.
  */
@@ -19,11 +19,14 @@ import { warmMoBoard } from "@/components/mo/warm";
 import type { MoBoardData } from "@/lib/mo/model";
 import { PERIOD_OPTIONS, completeQuickAsk, orderClientCandidates, parseNavIntent, parseQuickIntent, type IntentClient } from "@/lib/mo/intents";
 import { moStatusLabel } from "@/lib/mo/status";
-import { nextSentences, sayProgress } from "@/lib/mo/voice";
+import { useSpeakPolicy } from "@/components/mo/use-speak-policy";
+import { asksAloud, cardsOutcome } from "@/lib/mo/voice";
+import { isMumble } from "@/lib/mo/conversation";
+import type { MoVia } from "@/lib/mo/consent";
 import { AI_JOB_STARTED_EVENT, followJob, stopJob, type JobEvent } from "@/lib/ai-job-client";
 import { INITIAL_ACTIVITY, reduceActivity, type ActivityState } from "@/lib/ai-activity";
 
-interface Bubble { you: string; mo: string | null; cards: number; open: string | null; error?: string; retry?: string; /** Mo is missing one thing: the chips complete the sentence. */ chips?: Array<{ label: string; text: string }> }
+interface Bubble { you: string; mo: string | null; cards: number; open: string | null; error?: string; retry?: { text: string; via: MoVia }; /** Mo is missing one thing: the chips complete the sentence. */ chips?: Array<{ label: string; text: string }> }
 
 const HIDE_ON = ["/mo", "/login"];
 const BUBBLE_MS = 12_000;
@@ -40,12 +43,10 @@ export function MoDock() {
   const [elapsed, setElapsed] = useState(0);
   const follower = useRef<AbortController | null>(null);
   const bubbleTimer = useRef<number | null>(null);
-  const speakRef = useRef<(text: string) => void>(() => undefined);
-  /** Sentence already spoken from the stream (not said twice at the end). */
-  const earlySaid = useRef<string | null>(null);
+  /** The only door to Mo's voice: the sentence is written, and said when nothing could be shown. */
+  const speech = useSpeakPolicy();
+  const { tell } = speech;
   const streamText = useRef("");
-  const spokenCount = useRef(0);
-  const sayRef = useRef<(text: string) => void>(() => undefined);
   const pathRef = useRef(pathname);
   const clientsRef = useRef<IntentClient[]>([]);
   const seenTurns = useRef(0);
@@ -86,7 +87,7 @@ export function MoDock() {
   // The orb is pressed: the board is fetched if needed and Mo's process warmed meanwhile (fire and forget).
   const warmOnSpeak = useCallback(() => { if (boardId) warmMoBoard(boardId); else void ensureBoard().catch(() => undefined); }, [boardId, ensureBoard]);
 
-  const finish = useCallback(async (id: string, you: string) => {
+  const finish = useCallback(async (id: string, you: string, via: MoVia) => {
     // The "done" event is released once the answer is stored; a short retry covers a slow write anyway.
     let board: MoBoardData | null = null;
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -98,28 +99,27 @@ export function MoDock() {
       }
       await new Promise((res) => window.setTimeout(res, 500 * (attempt + 1)));
     }
-    if (!board) { showBubble({ you, mo: null, cards: 0, open: null, error: "Mo n'a pas répondu.", retry: you }); return; }
+    if (!board) { showBubble({ you, mo: null, cards: 0, open: null, error: "Mo n'a pas répondu.", retry: { text: you, via } }); tell("Mo n'a pas répondu.", { failed: true }); return; }
     const last = [...board.messages].reverse().find((m) => m.role === "assistant");
     const say = last?.say ?? null;
     const open = last?.open ?? null;
     const cards = last?.cardIds?.length ?? 0;
     // A result with cards stays until dismissed.
     showBubble({ you, mo: say, cards, open }, cards ? 0 : open ? 6_000 : BUBBLE_MS);
-    // What the stream did not say yet is said now (the rest of the sentence, or everything when nothing streamed).
-    if (say) { const left = earlySaid.current && say.startsWith(earlySaid.current) ? say.slice(earlySaid.current.length).trim() : earlySaid.current ? "" : say; if (left) sayRef.current(left); }
-    earlySaid.current = null;
-    spokenCount.current = 0;
+    if (say) { const o = cardsOutcome(last?.cardIds, board.cards); speech.end(say, { shown: o.shown || !!open, question: o.question }); }
     if (open) window.setTimeout(() => router.push(open), 700);
-  }, [router, showBubble]);
+  }, [router, showBubble, speech, tell]);
 
-  const send = useCallback(async (text: string) => {
+  const send = useCallback(async (text: string, via: MoVia) => {
     const t = text.trim();
     if (!t || run) return;
+    const retry = { text: t, via };
+    const asked = asksAloud(t);
     // Navigation understood here: no model, no wait.
     const nav = parseNavIntent(t, clientsRef.current);
     if (nav) {
       showBubble({ you: t, mo: nav.say, cards: 0, open: nav.path }, 5_000);
-      speakRef.current(nav.say);
+      tell(nav.say, { shown: true, asked });
       window.setTimeout(() => router.push(nav.path), 500);
       return;
     }
@@ -131,28 +131,29 @@ export function MoDock() {
         ? orderClientCandidates(quick.candidates, []).slice(0, 6).map((c) => ({ label: c.name, text: completeQuickAsk(quick, c) }))
         : PERIOD_OPTIONS.map((p) => ({ label: p.label, text: completeQuickAsk(quick, p) }));
       showBubble({ you: t, mo: quick.question, cards: 0, open: null, chips }, 0);
-      speakRef.current(quick.question);
+      tell(quick.question, { question: true });
       return;
     }
     const id = await ensureBoard();
-    if (!id) { showBubble({ you: t, mo: null, cards: 0, open: null, error: "Mo est indisponible.", retry: t }); return; }
+    if (!id) { showBubble({ you: t, mo: null, cards: 0, open: null, error: "Mo est indisponible.", retry }); return; }
     // Créas or figures of a named client over a period: run by the app at once, no model.
     if (quick) {
       setRun({ jobId: "quick", activity: INITIAL_ACTIVITY, startedAt: Date.now() });
       try {
-        const res = await fetch(`/api/mo/${id}/quick`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t }) });
+        const res = await fetch(`/api/mo/${id}/quick`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, via }) });
         if (res.status === 200) {
-          const j = (await res.json()) as { say: string; cardIds: string[] };
+          const j = (await res.json()) as { say: string; cardIds: string[]; cards?: MoBoardData["cards"]; rewritten?: boolean; failed?: boolean };
           setRun(null);
           showBubble({ you: t, mo: j.say, cards: j.cardIds.length, open: null }, j.cardIds.length ? 0 : BUBBLE_MS);
-          speakRef.current(j.say);
+          const o = cardsOutcome(j.cardIds, j.cards ?? []);
+          tell(j.say, { shown: o.shown || !!j.rewritten, question: o.question, failed: j.failed, asked });
           return;
         }
       } catch { /* the normal way below */ }
       setRun(null);
     }
     try {
-      const res = await fetch(`/api/mo/${id}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, page: pathRef.current }) });
+      const res = await fetch(`/api/mo/${id}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, via, page: pathRef.current }) });
       const j = (await res.json().catch(() => ({}))) as { jobId?: string; error?: string };
       if (!res.ok || !j.jobId) throw new Error(j.error ?? `Erreur ${res.status}`);
       window.dispatchEvent(new Event(AI_JOB_STARTED_EVENT));
@@ -162,23 +163,16 @@ export function MoDock() {
       const jobId = j.jobId;
       setRun({ jobId, activity: INITIAL_ACTIVITY, startedAt: Date.now() });
       streamText.current = "";
-      earlySaid.current = null;
-      spokenCount.current = 0;
+      speech.begin(asked);
+      let moToolRan = false;
       const onEvent = (e: JobEvent) => {
         if (e.type === "job") return;
-        // « say » comes first in the answer: spoken sentence by sentence as it streams (lib/mo/voice.ts).
+        if (e.type === "tool_call" && e.name?.startsWith("mcp__mo__")) moToolRan = true;
+        // « say » comes first in the answer: written as it streams, said when nothing else shows (use-speak-policy).
         if ((e.type === "delta" || e.type === "content") && typeof e.text === "string") {
           streamText.current = e.type === "content" && !streamText.current ? e.text : streamText.current + (e.type === "delta" ? e.text : "");
-          const progress = sayProgress(streamText.current);
-          if (progress && progress.text.trim()) {
-            const { sentences, spoken } = nextSentences(progress, spokenCount.current);
-            spokenCount.current = spoken;
-            if (sentences.length) {
-              earlySaid.current = `${earlySaid.current ? `${earlySaid.current} ` : ""}${sentences.join(" ")}`;
-              showBubble({ you: t, mo: earlySaid.current, cards: 0, open: null }, 0);
-              for (const sentence of sentences) sayRef.current(sentence);
-            }
-          }
+          const written = speech.stream(streamText.current, !moToolRan);
+          if (written) showBubble({ you: t, mo: written, cards: 0, open: null }, 0);
         }
         setRun((r) => (r && r.jobId === jobId ? { ...r, activity: reduceActivity(r.activity, e) } : r));
       };
@@ -186,16 +180,20 @@ export function MoDock() {
         if (outcome === "aborted") return;
         follower.current = null;
         setRun(null);
-        if (outcome === "failed") { showBubble({ you: t, mo: null, cards: 0, open: null, error: "La réponse a échoué.", retry: t }); return; }
-        await finish(id, t);
-      }).catch(() => { follower.current = null; setRun(null); showBubble({ you: t, mo: null, cards: 0, open: null, error: "Suivi interrompu.", retry: t }); });
+        if (outcome === "failed") { showBubble({ you: t, mo: null, cards: 0, open: null, error: "La réponse a échoué.", retry }); tell("La réponse a échoué.", { failed: true }); return; }
+        if (outcome === "stopped") { showBubble({ you: t, mo: "Arrêté.", cards: 0, open: null }); return; }
+        await finish(id, t, via);
+      }).catch(() => { follower.current = null; setRun(null); showBubble({ you: t, mo: null, cards: 0, open: null, error: "Suivi interrompu.", retry }); });
     } catch (e) {
-      showBubble({ you: t, mo: null, cards: 0, open: null, error: e instanceof Error ? e.message : "Mo n'a pas démarré.", retry: t });
+      const msg = e instanceof Error ? e.message : "Mo n'a pas démarré.";
+      showBubble({ you: t, mo: null, cards: 0, open: null, error: msg, retry });
+      tell(msg, { failed: true });
     }
-  }, [run, ensureBoard, finish, showBubble, router]);
+  }, [run, ensureBoard, finish, showBubble, router, speech, tell]);
 
-  const voice = useVoice(send);
-  useEffect(() => { speakRef.current = voice.speak; sayRef.current = voice.say; }, [voice.speak, voice.say]);
+  const heard = useCallback((text: string) => { if (!isMumble(text)) void send(text, "voice"); }, [send]);
+  const voice = useVoice(heard);
+  useEffect(() => { speech.bind(voice); }, [speech, voice]);
 
   // Alt+M held = talk (anywhere, even in a text field); Escape = quiet.
   useEffect(() => {
@@ -242,14 +240,14 @@ export function MoDock() {
           ) : null}
           {bubble?.chips && !status && (
             <div className="flex flex-wrap gap-1.5 pt-1">
-              {bubble.chips.map((c) => <button key={c.label} type="button" onClick={() => void send(c.text)} className="rounded-full border border-ui-accent bg-ui-accent-soft px-2.5 py-0.5 text-[12px] text-ui-accent-ink hover:bg-ui-accent-soft">{c.label}</button>)}
+              {bubble.chips.map((c) => <button key={c.label} type="button" onClick={() => void send(c.text, "click")} className="rounded-full border border-ui-accent bg-ui-accent-soft px-2.5 py-0.5 text-[12px] text-ui-accent-ink hover:bg-ui-accent-soft">{c.label}</button>)}
             </div>
           )}
           {bubble?.cards ? <Link href="/mo" className="inline-flex items-center gap-1 text-[12px] text-ui-accent-ink hover:text-ui-fg"><AudioLines className="w-3.5 h-3.5" /> {bubble.cards} carte{bubble.cards > 1 ? "s" : ""} · voir sur mon espace →</Link> : null}
           {(bubble?.error || voice.error) && (
             <div className="flex items-center gap-2 text-[12px] text-rose-300">
               <span className="flex-1">{bubble?.error ?? voice.error}</span>
-              {bubble?.retry && <button type="button" onClick={() => void send(bubble.retry!)} className="inline-flex items-center gap-1 text-ui-fg2 hover:text-ui-fg"><RotateCcw className="w-3 h-3" /> réessayer</button>}
+              {bubble?.retry && <button type="button" onClick={() => void send(bubble.retry!.text, bubble.retry!.via)} className="inline-flex items-center gap-1 text-ui-fg2 hover:text-ui-fg"><RotateCcw className="w-3 h-3" /> réessayer</button>}
             </div>
           )}
           {(bubble?.cards || bubble?.error || bubble?.chips) ? <button type="button" onClick={() => showBubble(null)} className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-ui-raised border border-ui-line text-ui-fg2 hover:text-ui-fg inline-flex items-center justify-center" aria-label="Fermer"><X className="w-3 h-3" /></button> : null}

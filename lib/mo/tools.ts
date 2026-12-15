@@ -8,7 +8,7 @@
  *   creative_metrics   metrics of named ads over a period (to put the figures under visuals already on the board)
  *   generate_creatives new visuals with fal.ai (Agnes as fallback), kept as CreativeAsset (origin "mo") and filed in the client's Drive folder « Créas »
  *   meta_targets       campaigns and ad sets of the client's Meta account (to choose where an ad goes)
- *   meta_publish_ad    a new Meta ad from a generated visual: a Pilotage action, prepared then sent on an explicit « oui » (created PAUSED, journaled in HQ)
+ *   meta_publish_ad    a new Meta ad from a generated visual: a Pilotage action, prepared then sent on the person's agreement, read by the server (lib/mo/consent-gate.ts) (created PAUSED, journaled in HQ)
  *   competitor_ads     the ads a brand runs right now (Meta Ad Library, public page read by the relay), posted as a card
  *   keep_template      one of them kept as a template (swipe file) of the client, analysed by the AI
  *   hq_write           a write in HQ, prepared as a card then confirmed by the person (lib/mo/hq-write.ts)
@@ -658,7 +658,7 @@ export async function metaPublishAd(ctx: MoToolContext, a: Args): Promise<ToolRe
     summary: { account: `${account.name} (act_${account.id.replace(/^act_/, "")})`, adset: op ? `${op.objectName ?? adsetId}` : adsetId, adsetId, page: identities?.pages.find((p) => p.id === pageId)?.name ?? pageId, pageId, instagram: instagramUserId ?? null, name: spec.name, primaryText: spec.primaryText, headline: spec.headline ?? null, link: spec.linkUrl, cta: spec.callToAction ?? "(bouton par défaut)", image: assetImage(asset.id), status_at_creation: "PAUSED (en pause : rien n'est dépensé avant activation dans le Gestionnaire)" },
     ...(textsFrom ? { texts_from: textsFrom, texts_note: `Textes et lien repris de la créa « ${textsFrom} » (la plus dépensée sur 30 jours) : dis-le à la personne.` } : {}),
     hq: (await hqProjectOf({ hqSlug: client.hqSlug, dashboardId: client.dashboardId })) ? "la publication sera consignée dans la fiche HQ du client" : "ATTENTION : ce client n'a pas de dossier HQ, l'envoi sera refusé tant qu'un dossier n'est pas rattaché (Admin → HQ).",
-    next: "Lis le résumé à la personne et attends un « oui » explicite ; alors rappelle meta_publish_ad avec confirm=true et cet actionId. L'aperçu expire dans 30 minutes.",
+    next: "Donne le résumé à la personne dans « say », avec « ask » (options « Confirme la publication », « Annule »), et attends son accord au message suivant (un « oui » entendu au micro ne suffit pas) ; alors rappelle meta_publish_ad avec confirm=true et cet actionId. L'aperçu expire dans 30 minutes.",
   };
 }
 

@@ -159,6 +159,12 @@ export function streamedOutcome(stream: string): { say: string; shown: boolean; 
   return { say: String(r.say), shown: some(r.cards) || some(r.update) || some(r.remove) || typeof r.open === "string", question: !!r.ask };
 }
 
+/** What an answer shows, from the cards it names: an « ask » card is a question, any other card is something to see. */
+export function cardsOutcome(cardIds: readonly string[] | undefined, cards: ReadonlyArray<{ id: string; type: string }>): { shown: boolean; question: boolean } {
+  const named = cards.filter((c) => cardIds?.includes(c.id));
+  return { shown: named.some((c) => c.type !== "ask"), question: named.some((c) => c.type === "ask") };
+}
+
 type BoardCard = { id: string; type: string } & Record<string, unknown>;
 const PLACE = new Set(["x", "y", "w", "h", "z", "minimized", "frame", "turn", "at"]);
 const contentOf = (c: BoardCard) => JSON.stringify(Object.fromEntries(Object.entries(c).filter(([k, v]) => !PLACE.has(k) && v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1))));

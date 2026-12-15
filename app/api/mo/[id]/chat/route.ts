@@ -1,7 +1,8 @@
 /**
  * POST /api/mo/[id]/chat → one turn of Mo on this board, detached (lib/ai-jobs).
- *   body { message, via?, model?, effort?, account?, page? } → 202 { jobId }
- *   `via` = how it was said (click | text | voice | conversation): kept with the message, read by lib/mo/consent.ts.
+ *   body { message, via?, waitedMs?, model?, effort?, account?, page? } → 202 { jobId }
+ *   `via` = how it was said (click | text | voice | conversation): kept with the message, read by lib/mo/consent.ts;
+ *   `waitedMs` = how long the sentence waited for the end of the previous turn (it is dated from when it was said).
  *   `page` = the path the person is on (sent by the orb present on every page), so
  *   "ouvre l'analyse de ce client" resolves against the page.
  *
@@ -15,7 +16,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireStaff } from "@/lib/auth-helpers";
 import type { RelayChatBody, RelayEffort, RelayMessage, RelayModel } from "@/lib/relay-chat";
 import { runningJobCount, runningJobOf, startAiJob } from "@/lib/ai-jobs";
-import { parseVia } from "@/lib/mo/consent";
+import { parseVia, saidAt } from "@/lib/mo/consent";
 import { describeCards } from "@/lib/mo/model";
 import { appendMoUserMessage, loadBoard, parseMoCards, parseMoMessages, postMoCards } from "@/lib/mo/thread";
 import { moBeltFor, moRelayBase, moTurnContext } from "@/lib/mo/turn";
@@ -33,7 +34,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if ("error" in guard) return guard.error;
   const t0 = Date.now();
   const { id } = await params;
-  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; model?: unknown; effort?: unknown; account?: unknown; page?: unknown; retried?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; waitedMs?: unknown; model?: unknown; effort?: unknown; account?: unknown; page?: unknown; retried?: unknown };
   const page = typeof body.page === "string" && /^\/[A-Za-z0-9\-_./?=&%:+,]{0,300}$/.test(body.page) ? body.page : null;
   const message = typeof body.message === "string" ? body.message.trim().slice(0, MAX_MESSAGE_CHARS) : "";
   if (!message) return NextResponse.json({ error: "message requis" }, { status: 400 });
@@ -74,7 +75,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const relayBody: RelayChatBody = { ...moRelayBase(ctx, guard.session, board.id, belt, { ...(model ? { model } : {}), ...(effort ? { effort } : {}), account }), messages: relayMessages };
 
   // The message first (a tool that asks for the person's agreement reads it there), then the turn.
-  await appendMoUserMessage(board.id, message, at, parseVia(body.via));
+  await appendMoUserMessage(board.id, message, saidAt(body.waitedMs), parseVia(body.via));
   const readyMs = Date.now() - t0;
   const started = await startAiJob({
     relayBody,

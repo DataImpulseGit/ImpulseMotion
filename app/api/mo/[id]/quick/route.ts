@@ -1,5 +1,5 @@
 /**
- * POST /api/mo/[id]/quick { message, via?, cardId?, retried? } → the quick path of Mo:
+ * POST /api/mo/[id]/quick { message, via?, waitedMs?, cardId?, retried? } → the quick path of Mo:
  * what the browser recognised (lib/mo/intents.ts) runs here at once, without
  * the model — the créas or the figures of a named client (parseQuickIntent),
  * and the follow-ups on the card at hand (parseFollowUpQuick): « deux autres
@@ -10,7 +10,7 @@
  * storeMoQuickTurn); the answer carries the whole board so the browser shows
  * the cards without a second round trip. « Quels skills a l'agence ? » is the
  * list the relay holds (server/hq-mo.mjs).
- *   → 200 { say, cardIds, cards, messages, turnId, rewritten? }
+ *   → 200 { say, cardIds, cards, messages, turnId, rewritten?, failed? }
  *   → 204                        not a quick ask after all (the browser then goes the normal way)
  *   → 409                        Mo is already answering on this board
  *   → 428 { needs, question, options? }  one thing missing (the client, the brands, a creatives card): the browser asks with chips
@@ -27,7 +27,7 @@ import { getAccountScope } from "@/lib/scope";
 import { listClientRegistry } from "@/lib/clients/registry";
 import { runningJobOf } from "@/lib/ai-jobs";
 import { parseFactoryIntent, parseFollowUpQuick, parseQuickIntent, withClientAliases, type FactoryIntent, type IntentClient, type QuickFollowUp, type QuickIntent } from "@/lib/mo/intents";
-import { parseVia } from "@/lib/mo/consent";
+import { parseVia, saidAt } from "@/lib/mo/consent";
 import { cardClientOf, cardPeriodOf, warehouseAdOf } from "@/lib/mo/act";
 import { moreLikeThisPrompt } from "@/lib/mo/brief";
 import { addClientCompetitor, getClientCompetitors } from "@/lib/competitors";
@@ -53,12 +53,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const guard = await requireStaff();
   if ("error" in guard) return guard.error;
   const { id } = await params;
-  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; cardId?: unknown; retried?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; waitedMs?: unknown; cardId?: unknown; retried?: unknown };
   const message = typeof body.message === "string" ? body.message.trim().slice(0, 400) : "";
   if (!message) return NextResponse.json({ error: "message requis" }, { status: 400 });
   const hintCardId = typeof body.cardId === "string" && /^[a-z0-9]{3,24}$/i.test(body.cardId) ? body.cardId : null;
   const via = parseVia(body.via);
-  const askedAt = new Date().toISOString();
+  const askedAt = saidAt(body.waitedMs);
   const t0 = Date.now();
 
   // Everything about the caller in parallel: the board, a running turn, the account, the scope (then the registry, cached 60 s).
@@ -98,6 +98,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   let touched = false;
   /** A card already on the board changed under the person's eyes: nothing to say out loud (lib/mo/voice.ts shouldSpeak). */
   let rewritten = false;
+  let failed = false;
   try {
     switch (plan.kind) {
       case "factory_approve": case "factory_generate": case "factory_repropose": {
@@ -248,6 +249,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const msg = e instanceof MoToolError || e instanceof HqWriteError ? e.message : "l'entrepôt n'a pas répondu";
     if (!(e instanceof MoToolError || e instanceof HqWriteError)) console.error(`[mo/quick] ${plan.kind} failed`, e);
     say = `Je n'ai pas pu : ${msg}`;
+    failed = true;
     specs = [];
   }
 
@@ -256,5 +258,5 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const totalMs = Date.now() - t0;
   const turnId = await recordMoTurn({ userId: guard.session.userId, boardId: board.id, path: "quick", kind, totalMs, firstCardMs: stored.cardIds.length ? totalMs : null, retried: body.retried === true });
   console.log(`[mo/quick] ${kind} ${totalMs} ms`);
-  return NextResponse.json({ say: stored.say, cardIds: stored.cardIds, cards: stored.cards, messages: stored.messages, turnId, ...(rewritten ? { rewritten } : {}) }, NO_STORE);
+  return NextResponse.json({ say: stored.say, cardIds: stored.cardIds, cards: stored.cards, messages: stored.messages, turnId, ...(rewritten ? { rewritten } : {}), ...(failed ? { failed } : {}) }, NO_STORE);
 }

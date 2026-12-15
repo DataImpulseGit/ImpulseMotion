@@ -23,6 +23,17 @@ export type MoVia = "click" | "text" | "voice" | "conversation";
 export const MO_VIAS: readonly MoVia[] = ["click", "text", "voice", "conversation"];
 export const parseVia = (v: unknown): MoVia | undefined => (MO_VIAS as readonly unknown[]).includes(v) ? (v as MoVia) : undefined;
 
+/**
+ * When a sentence was really said: one that waited for the end of a turn
+ * (« Ensuite : … ») is dated from when it was said, so a « oui » typed before
+ * something was ready never agrees to it. `waitedMs` comes from the browser: it
+ * can only make a sentence older, never newer.
+ */
+export function saidAt(waitedMs: unknown, now = Date.now()): string {
+  const ms = typeof waitedMs === "number" && Number.isFinite(waitedMs) ? Math.min(Math.max(0, waitedMs), 60 * 60_000) : 0;
+  return new Date(now - ms).toISOString();
+}
+
 /** What is agreed to: each act has its own words. */
 export type ConsentAct = "hq_write" | "meta_publish" | "factory_generate" | "factory_publish";
 

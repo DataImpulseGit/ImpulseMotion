@@ -319,7 +319,7 @@ export async function factoryPublish(d: FactoryToolDeps, a: Args): Promise<ToolR
     return {
       prepared: true, actionId: action.id, needs_confirmation: true, writes_open: targets.writesOpen, ads: action.operations.map((o) => o.line),
       ...(targets.defaults.from && !str(a.primaryText, 2000) ? { texts_note: `Texte et lien repris de la pub « ${targets.defaults.from} » (la plus dépensée sur 30 jours) : dis-le.` } : {}),
-      next: "Lis le résumé (combien de pubs, quel ensemble, en pause) et attends un « oui » explicite ; alors rappelle factory_publish avec confirm=true et cet actionId. L'aperçu expire dans 30 minutes.",
+      next: "Donne le résumé dans « say » (combien de pubs, quel ensemble, en pause), avec « ask » (options « Confirme la publication », « Annule »), et attends l'accord au message suivant (un « oui » entendu au micro ne suffit pas) ; alors rappelle factory_publish avec confirm=true et cet actionId. L'aperçu expire dans 30 minutes.",
     };
   } catch (e) { if (e instanceof FactoryError) throw d.error(e.message, e.status); throw e; }
 }

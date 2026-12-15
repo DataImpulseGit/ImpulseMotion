@@ -166,7 +166,7 @@ server.registerTool("meta_targets", {
 
 server.registerTool("meta_publish_ad", {
   title: "Publier un visuel en publicité Meta (en pause)",
-  description: "Ajoute un visuel généré (assetId) comme nouvelle publicité IMAGE dans un ensemble Meta du client, créée EN PAUSE. Deux temps obligatoires : 1) sans confirm → tout est vérifié et préparé, rien n'est envoyé : lis le résumé à la personne (ensemble, page, texte, lien) et attends un « oui » explicite ; 2) avec confirm=true et l'actionId reçu → la publicité est créée (en pause) et consignée dans HQ et dans le Pilotage. Ne mets jamais confirm=true sans que la personne ait dit oui à CE résumé.",
+  description: "Ajoute un visuel généré (assetId) comme nouvelle publicité IMAGE dans un ensemble Meta du client, créée EN PAUSE. Deux temps obligatoires : 1) sans confirm → tout est vérifié et préparé, rien n'est envoyé : lis le résumé à la personne (ensemble, page, texte, lien) et attends son accord au message suivant, relu par le serveur (un « oui » entendu au micro ne suffit pas) ; 2) avec confirm=true et l'actionId reçu → la publicité est créée (en pause) et consignée dans HQ et dans le Pilotage. Ne mets jamais confirm=true sans que la personne ait dit oui à CE résumé.",
   inputSchema: {
     client,
     assetId: z.string().max(40).optional().describe("Visuel généré par Mo ou le Studio (phase 1)."),
@@ -181,7 +181,7 @@ server.registerTool("meta_publish_ad", {
     pageId: z.string().max(30).optional().describe("Page Facebook ; devinée quand le compte n'en a qu'une."),
     instagramUserId: z.string().max(30).optional(),
     why: z.string().max(2000).optional().describe("Pourquoi (écrit dans HQ)."),
-    confirm: z.boolean().optional().describe("true = la personne a dit oui au résumé : envoi."),
+    confirm: z.boolean().optional().describe("true = la personne a donné son accord au résumé, au message suivant : envoi."),
     actionId: z.string().max(40).optional().describe("Identifiant reçu en phase 1 (requis avec confirm)."),
   },
 }, async (args) => call("meta_publish_ad", args, 180_000));
@@ -237,7 +237,7 @@ server.registerTool("factory_variations", {
 
 server.registerTool("factory_publish", {
   title: "Fabrique de statics : publier les gardées (Meta, en pause)",
-  description: "Publie les visuels GARDÉS d'une fabrique en publicités Meta image, une par visuel (titre = son copy), toutes EN PAUSE, via le Pilotage. DEUX TEMPS obligatoires : 1) sans confirm → tout est vérifié sur Meta, rien n'est envoyé (si needs revient, demande l'ensemble / la Page) ; lis le résumé (combien, quel ensemble, en pause) ; 2) seulement après un « oui » explicite à CE résumé → confirm=true + actionId. Texte et lien : ceux donnés, sinon ceux de la pub la plus dépensée du client (dis-le).",
+  description: "Publie les visuels GARDÉS d'une fabrique en publicités Meta image, une par visuel (titre = son copy), toutes EN PAUSE, via le Pilotage. DEUX TEMPS obligatoires : 1) sans confirm → tout est vérifié sur Meta, rien n'est envoyé (si needs revient, demande l'ensemble / la Page) ; lis le résumé (combien, quel ensemble, en pause) ; 2) seulement après l'accord de la personne au message suivant, relu par le serveur (un « oui » entendu au micro ne suffit pas) à CE résumé → confirm=true + actionId. Texte et lien : ceux donnés, sinon ceux de la pub la plus dépensée du client (dis-le).",
   inputSchema: {
     run: z.string().max(40).optional(), adsetId: z.string().regex(/^\d{5,25}$/).optional(), accountId: z.string().max(40).optional(), pageId: z.string().max(30).optional(),
     primaryText: z.string().max(2000).optional(), linkUrl: z.string().max(2000).optional(), callToAction: z.string().max(40).optional(), why: z.string().max(2000).optional(),

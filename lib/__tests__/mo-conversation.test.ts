@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { CUT, Downsampler, SPEECH_RATE, UtteranceCutter, encodeWav, levelOf, type CutEvent } from "@/lib/mo/audio";
-import { CONVERSATION_OFF, Conversation, HANG_MS, IDLE_CLOSE_MS, REOPEN_MS, conversationSign, dropPhrase, endsHanging, enqueuePhrase, isCorrection, isEcho, isMumble, parseVoiceOrder, type ConversationPorts, type ConversationState, type QueuedPhrase } from "@/lib/mo/conversation";
+import { CONVERSATION_OFF, Conversation, HANG_MS, IDLE_CLOSE_MS, REOPEN_MS, conversationSign, dropPhrase, endsHanging, enqueuePhrase, isCorrection, isEcho, isMumble, parseVoiceOrder, pickChip, type ConversationPorts, type ConversationState, type QueuedPhrase } from "@/lib/mo/conversation";
 
 const FRAME = 320; // 20 ms
 /** A block of a constant level (0..1 on the meter). */
@@ -286,6 +286,15 @@ describe("Ce qui est dit", () => {
     expect(full.accepted).toBe(false); expect(full.queue.map((x) => x.text)).toEqual(["p1", "p2", "p3"]);
     expect(dropPhrase(q, 2).map((x) => x.id)).toEqual([1, 3]);
     expect(enqueuePhrase(q, { id: 5, text: "non, plutôt LPEV", via: "conversation" }, true).queue.map((x) => x.id)).toEqual([5, 1, 2, 3]);
+  });
+  it("répondre à des puces par la voix", () => {
+    const clients = ["Naturalia", "LPEV", "Cours Legendre"];
+    expect(pickChip("Naturalia.", clients)).toBe(0); expect(pickChip("pour Cours Legendre", clients)).toBe(2);
+    expect(pickChip("la deuxième", clients)).toBe(1); expect(pickChip("2", clients)).toBe(1); expect(pickChip("la dernière", clients)).toBe(2); expect(pickChip("5", clients)).toBeNull();
+    expect(pickChip("Legendre", clients)).toBe(2);
+    for (const t of ["oui", "montre le CPA de Naturalia ce mois-ci par campagne", "stop", ""]) expect(pickChip(t, clients), t).toBeNull();
+    expect(pickChip("cette semaine", ["Cette semaine", "La semaine dernière"])).toBe(0);
+    expect(pickChip("semaine", ["Cette semaine", "La semaine dernière"])).toBeNull();
   });
   it("un état = une phrase", () => {
     const on: ConversationState = { ...CONVERSATION_OFF, phase: "listening", micOpen: true };
