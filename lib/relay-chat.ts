@@ -74,6 +74,8 @@ export interface RelayChatBody {
    * with the consultant; the server is dropped without a link.
    */
   figcraft?: { link: string };
+  /** The owner's connections assistant (/admin/connexions): opens the relay's read-only "ops" tools, and only those. */
+  ops?: true;
   /**
    * Mo (lib/mo): the consultant speaking and their board. The relay's "mo"
    * MCP server runs the application's tools (lib/mo/tools.ts) as that person;

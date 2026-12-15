@@ -39,6 +39,8 @@ let inflight = null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function source() { return SOURCE; }
+/** Forgets a remembered failure (its cause was just repaired). */
+export function reset() { lastFailure = null; }
 export function envConfigured() { return ENV_KEYS.every((k) => typeof process.env[k] === "string" && process.env[k].trim()); }
 /** Whether some token source is set up at all (used for logs / status). */
 export function configured() { return SOURCE === "hq" || envConfigured(); }

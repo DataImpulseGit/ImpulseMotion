@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth, signOut } from "@/auth";
 import { Zap } from "lucide-react";
+import { isOwner } from "@/lib/owner";
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const session = await auth();
@@ -26,6 +27,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
             {isAdmin && <AdminNavLink href="/admin/usage">Consommation IA</AdminNavLink>}
             {isAdmin && <AdminNavLink href="/admin/quotas">Quotas</AdminNavLink>}
             {isAdmin && <AdminNavLink href="/admin/hq">HQ</AdminNavLink>}
+            {isOwner(session) && <AdminNavLink href="/admin/connexions">Connexions</AdminNavLink>}
             <AdminNavLink href="/reports">Rapports IA</AdminNavLink>
             <AdminNavLink href="/admin/alerts/assistant">Alertes</AdminNavLink>
             <AdminNavLink href="/admin/auto-alerts">Alertes automatiques</AdminNavLink>

@@ -17,7 +17,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { looksLikeUsageLimit, makeWebhookNotifier } from "./quota.mjs";
 import * as hqOauth from "./hq-oauth.mjs";
-import { HOST_CREDENTIALS, startAuthWatch } from "./auth-watch.mjs";
+import { createConnections, ConnectionError, redact } from "./connections.mjs";
+import { HOST_CREDENTIALS, readClaudeLogin, startAuthWatch } from "./auth-watch.mjs";
 import { hqToolCall } from "./hq-client.mjs";
 import * as maxAccounts from "./max-accounts.mjs";
 import { createMcpPool, PoolTimeout } from "./mcp-pool.mjs";
@@ -220,6 +221,9 @@ const MO_MCP_SCRIPT = "/root/ImpulseMotion/server/mcp-mo.mjs";
 // Mo's piloted browser (server/browser.mjs, server/mcp-browser.mjs): a Chromium on this host the consultant
 // watches in a card of their board; the AI drives it for the consultant the app pinned (same context as "mo").
 const BROWSER_SERVER = "browser";
+// The owner's assistant on /admin/connexions (server/mcp-ops.mjs): reads the relay's connections, nothing else.
+const OPS_SERVER = "ops";
+const OPS_MCP_SCRIPT = "/root/ImpulseMotion/server/mcp-ops.mjs";
 const BROWSER_MCP_SCRIPT = "/root/ImpulseMotion/server/mcp-browser.mjs";
 const PHOTOCRAFT_CLI = process.env.PHOTOCRAFT_CLI || "/usr/local/bin/photocraft-cli";
 function photocraftConfigured() { return fs.existsSync(PHOTOCRAFT_CLI); }
@@ -557,6 +561,7 @@ const ALLOWED_MCP_SERVERS = new Set([
   PHOTOCRAFT_SERVER,
   MO_SERVER,
   BROWSER_SERVER,
+  OPS_SERVER,
 ]);
 
 // Per-server explicit tool allowlist for the CHAT (handleChat). Servers absent
@@ -679,8 +684,9 @@ const authNotifier = makeWebhookNotifier({
   slackChannel: process.env.RELAY_ALERT_SLACK_CHANNEL,
   appUrl: (process.env.APP_URL || "https://impulsemotion.ai").replace(/\/$/, ""),
 });
+const claudeLoginsToWatch = () => [{ id: maxAccounts.HOST_ACCOUNT, label: "compte serveur (bot@)", credentialsPath: HOST_CREDENTIALS }, ...maxAccounts.loginAccounts()];
 startAuthWatch({
-  accounts: () => [{ id: maxAccounts.HOST_ACCOUNT, label: "compte serveur (bot@)", credentialsPath: HOST_CREDENTIALS }, ...maxAccounts.loginAccounts()],
+  accounts: claudeLoginsToWatch,
   notify: authNotifier,
 });
 
@@ -793,7 +799,7 @@ function hqLocalEntry(token) {
   return { type: "http", url: HQ_MCP_URL, headers: { Authorization: `Bearer ${token}` } };
 }
 
-function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountScope, ga4PropertyId, hqToken = null, n8nToken = null, workspaceDir = null, gwsAuthState = null, clientBot = false, dataTools = null, figcraftLink = null, photocraft = false, mo = null }) {
+function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountScope, ga4PropertyId, hqToken = null, n8nToken = null, workspaceDir = null, gwsAuthState = null, clientBot = false, dataTools = null, figcraftLink = null, photocraft = false, mo = null, ops = false }) {
   let base;
   try { base = JSON.parse(fs.readFileSync(MCP_CONFIG, "utf8")); }
   catch (err) { console.error("[chat] mcp-config illisible:", err.message); return null; }
@@ -855,6 +861,12 @@ function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountSc
         args: [BROWSER_MCP_SCRIPT],
         env: { BROWSER_ACT_URL: `http://127.0.0.1:${PORT}/api/browser/act`, BROWSER_TOKEN: RELAY_SHARED_SECRET, BROWSER_USER: mo.userId, BROWSER_NAME: mo.name || "" },
       };
+      kept.push(name);
+      continue;
+    }
+    if (name === OPS_SERVER) {
+      if (!ops) continue;
+      mcpServers[name] = { command: "node", args: [OPS_MCP_SCRIPT], env: { OPS_URL: `http://127.0.0.1:${PORT}/api/connections`, OPS_TOKEN: RELAY_SHARED_SECRET } };
       kept.push(name);
       continue;
     }
@@ -1069,6 +1081,8 @@ function chatOptionsOf(body) {
     figcraft: body.figcraft,
     // Mo: { userId, boardId } = who speaks and on which board (server "mo").
     mo: body.mo,
+    // true = the owner's connections assistant (server "ops"), set by its one route only.
+    ops: body.ops === true,
   };
 }
 
@@ -1308,7 +1322,10 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
     servers = servers.filter((s) => s !== BROWSER_SERVER);
     console.error(`[chat] browser retiré — ${!moCtx ? "contexte mo absent" : "navigateur piloté non activé (MO_BROWSER=1)"}`);
   }
-  const scopedMcp = buildScopedMcpConfig({ servers, clientKey, clientKeys, accountScope, ga4PropertyId, hqToken, n8nToken, workspaceDir, gwsAuthState, clientBot, dataTools, figcraftLink, photocraft: photocraftOn, mo: moCtx });
+  // Connections assistant: only when the owner's route said so, alone in its chat, never for a client bot.
+  const opsOn = options.ops === true && !clientBot && servers.includes(OPS_SERVER) && RELAY_SHARED_SECRET.length >= 16;
+  servers = opsOn ? [OPS_SERVER] : servers.filter((s) => s !== OPS_SERVER);
+  const scopedMcp = buildScopedMcpConfig({ servers, clientKey, clientKeys, accountScope, ga4PropertyId, hqToken, n8nToken, workspaceDir, gwsAuthState, clientBot, dataTools, figcraftLink, photocraft: photocraftOn, mo: moCtx, ops: opsOn });
   if (scopedMcp) servers = scopedMcp.servers;
   const mcpConfigPath = scopedMcp ? scopedMcp.path : MCP_CONFIG;
   // A persistent process takes the file over for its whole life (below).
@@ -1921,6 +1938,35 @@ function readBody(req, maxBytes = BODY_MAX_BYTES) {
     req.on("error", reject);
   });
 }
+
+// ── Connections (owner's page) ──────────────────────────────────────────────
+const N8N_CONNECTION_LABELS = {
+  "meta-ads-impulse": ["Meta Ads", "Campagnes Facebook et Instagram"],
+  "mcp-google-ads": ["Google Ads", "Campagnes Google"],
+  "mcp-google-analytics": ["Google Analytics", "Audience et conversions des sites"],
+  "mcp-google-sheet": ["Google Sheets (n8n)", "Lecture des feuilles partagées"],
+  "mcp-tiktok-ads": ["TikTok Ads", "Campagnes TikTok"],
+  "mcp-merchant-center": ["Merchant Center", "Produits et flux Google Shopping"],
+  "mcp-magento-lpev": ["Magento LPEV", "Commandes du site LPEV"],
+  notion: ["Notion", "Pages et bases de l'agence"],
+};
+const connections = createConnections({
+  hqOauth,
+  gwsAuth,
+  mcpServers: () => {
+    let servers = {};
+    try { servers = JSON.parse(fs.readFileSync(MCP_CONFIG, "utf8")).mcpServers || {}; } catch { /* listed as nothing */ }
+    return Object.entries(servers).filter(([, e]) => e?.url).map(([id, e]) => {
+      const entry = withN8nAuth(e);
+      const [name, what] = N8N_CONNECTION_LABELS[id] ?? [id, "Serveur d'outils"];
+      return { id, name, what, url: entry.url, type: entry.type, headers: entry.headers };
+    });
+  },
+  claudeLogins: () => claudeLoginsToWatch().map((a) => {
+    const s = readClaudeLogin(a.credentialsPath);
+    return { id: a.id, label: a.label, ok: !s.dead, reason: s.reason, until: s.refreshExpiresAt ? new Date(s.refreshExpiresAt).toLocaleDateString("fr-FR", { timeZone: "Europe/Paris" }) : null };
+  }),
+});
 
 // ── Server ──────────────────────────────────────────────────────────────────
 const server = http.createServer(async (req, res) => {
@@ -2635,6 +2681,24 @@ const server = http.createServer(async (req, res) => {
       }
       // The screen and the consultant's mouse / keyboard travel on the live link (/browser/ws, the "upgrade" handler below).
       return send(404, { error: "Not found" });
+    }
+
+    // ── Connexions du relais (server/connections.mjs) : état, erreurs, reconnexion de HQ. Page du propriétaire. ──
+    if (url.pathname === "/api/connections" || url.pathname.startsWith("/api/connections/")) {
+      const send = (status, obj) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
+      if (!authorized(req)) return send(401, { error: "unauthorized" });
+      const route = `${req.method} ${url.pathname.slice("/api/connections".length)}`;
+      try {
+        if (route === "GET ") return send(200, await connections.status({ refresh: url.searchParams.get("refresh") === "1" }));
+        if (route === "GET /errors") return send(200, await connections.errors({ hours: url.searchParams.get("hours") }));
+        if (route === "POST /hq/start") return send(200, await connections.startHq());
+        if (route === "POST /hq/finish") return send(200, await connections.finishHq(await readBody(req, 16 * 1024)));
+        return send(404, { error: "Not found" });
+      } catch (e) {
+        const known = e instanceof ConnectionError;
+        console.error("[server] connexions :", redact(e instanceof Error ? e.message : e).slice(0, 200));
+        return send(known ? e.status : 500, { error: known ? e.message : "Le relais n'a pas pu traiter la demande." });
+      }
     }
 
     if (url.pathname === "/api/quota" && req.method === "GET") {
