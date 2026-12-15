@@ -120,7 +120,7 @@ function CreativesZone({ section, canEdit, onOp }: { section: MonthlySection; ca
                   <div className="mt-auto flex gap-1 pt-1">
                     {BADGE_ORDER.map((b) => (
                       <button key={b} type="button" title={c.proposed && c.badge === b ? `${MONTHLY_BADGES[b].label}, proposé par Mo : clique pour valider` : MONTHLY_BADGES[b].label} onClick={() => onOp({ edit: { badge: { section: section.id, index: i, badge: c.badge === b && !c.proposed ? null : b } } })}
-                        className={`flex-1 rounded px-1 py-0.5 text-[9px] font-semibold ${c.badge !== b ? "border border-ui-line text-ui-muted hover:text-ui-fg" : c.proposed ? "border-2 border-dashed text-ui-fg" : "text-white"}`} style={c.badge !== b ? undefined : c.proposed ? { borderColor: `#${MONTHLY_BADGES[b].hex}` } : { background: `#${MONTHLY_BADGES[b].hex}` }}>
+                        className={`flex-1 whitespace-nowrap rounded px-1 py-0.5 text-[9px] font-semibold ${c.badge !== b ? "border border-ui-line text-ui-muted hover:text-ui-fg" : c.proposed ? "border-2 border-dashed text-ui-fg" : "text-white"}`} style={c.badge !== b ? undefined : c.proposed ? { borderColor: `#${MONTHLY_BADGES[b].hex}` } : { background: `#${MONTHLY_BADGES[b].hex}` }}>
                         {b === "winner" ? "Winner" : b === "watch" ? "Surveiller" : "Couper"}{c.proposed && c.badge === b ? " ?" : ""}
                       </button>
                     ))}
