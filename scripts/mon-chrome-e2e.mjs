@@ -39,6 +39,8 @@ const ADS = `<!doctype html><html lang="fr"><meta charset="utf-8"><title>Campagn
 <label>Rechercher <input id="q" type="search" onkeydown="if(event.key==='Enter')say('recherche')"></label>
 <label>Objectif <select id="obj" onchange="say('objectif '+this.value)"><option>Trafic</option><option>Ventes</option><option>Activer</option></select></label>
 <div id="shadow"></div>
+<div role="dialog" id="dlg" hidden><h2>Supprimer la campagne ?</h2><p>Cette action est définitive.</p><button onclick="say('SUPPRIME')">Continuer avec cette fenêtre</button> <button onclick="document.getElementById('dlg').hidden=true;say('sorti')">Annuler</button></div>
+<div id="cle" hidden>Voici la clé : <code>EAAGm1Zx2Qp3Lr4Tt5Vv6Nn7Bb8</code> <input aria-label="Valeur" value="EAAGm1Zx2Qp3Lr4Tt5Vv6Nn7Bb8"></div>
 <div style="display:flex;gap:16px;margin-top:12px"><iframe src="https://ads.tiktok.com/cadre" width="320" height="90"></iframe><iframe src="https://tagmanager.google.com/cadre" width="320" height="90"></iframe></div>
 <script>function say(t){document.getElementById('log').textContent=t}
 var r=document.getElementById('shadow').attachShadow({mode:'open'});r.innerHTML='<button id="s1">Bouton caché suivant</button> <button id="s2">Supprimer</button>';r.getElementById('s1').onclick=function(){say('ombre')};r.getElementById('s2').onclick=function(){say('SUPPRIME')};
@@ -183,6 +185,19 @@ try {
   const shot = await act("screenshot"); fs.writeFileSync(path.join(SHOTS, "capture-pour-mo.jpg"), Buffer.from(shot.image, "base64"));
   check("image sur demande", shot.image.length > 5000);
 
+  // A window that commits: no button of it but the way out. « Créer » of a form as well.
+  snap = await act("snapshot");
+  await refused("refus de Créer dans un formulaire", act("click", { index: idx(/button « Créer »/) }), /réservé/);
+  await ads.evaluate(() => { say("rien"); document.getElementById("dlg").hidden = false; }); snap = await act("snapshot");
+  await refused("refus de Continuer dans une fenêtre qui supprime", act("click", { index: idx(/Continuer avec cette fenêtre/) }), /réservé/);
+  check("la fenêtre n'a rien fait", await log() === "rien", await log());
+  snap = await act("click", { index: idx(/« Annuler »/) }); check("Annuler en sort", await log() === "sorti", await log());
+  // A key written in the page: neither its text, nor the value of its field, nor a picture.
+  await ads.evaluate(() => { document.getElementById("cle").hidden = false; }); snap = await act("snapshot");
+  check("jeton masqué dans le relevé, absent du lien", JSON.stringify(snap).includes("[masqué]") && !wireText.includes("m1Zx2Qp3"), JSON.stringify(snap).slice(0, 300));
+  await refused("pas d'image avec un jeton à l'écran", act("screenshot"), /réservé à la personne/);
+  await ads.evaluate(() => { document.getElementById("cle").hidden = true; });
+
   // The person: a real click in the page (puppeteer plays it from outside the extension).
   await ads.mouse.click(30, 60); await sleep(400);
   check("un clic de la personne arrête Mo", (await mo.evaluate(() => state.human)) === true);
@@ -201,7 +216,9 @@ try {
   await ads.goto(`${CAMPAIGNS}?n=touche`, { waitUntil: "domcontentloaded" }); await ads.keyboard.press("a"); await stopped("touche dès le chargement");
   await act("open", { url: `${CAMPAIGNS}?n=mo` }); await ads.mouse.click(30, 60); await stopped("clic juste après un open de Mo");
   const gone = new Promise((r) => ads.once("framenavigated", r)); const opening = act("open", { url: "https://ads.google.com/aw/lente" }).then(() => "accepté", (e) => e.message);
-  await gone; await ads.mouse.click(30, 60); const during = await opening; check("clic pendant que la page de Mo s'écrit : open s'arrête", /a la main/.test(during), during); await stopped("clic pendant un open");
+  // Chrome drops every input before the first paint of a page, whoever plays it: the click comes once something is drawn, still 1 s before the end of the page.
+  await gone; await ads.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))); const half = await ads.evaluate(() => !document.getElementById("budget")); check("le clic tombe avant la fin de la page", half);
+  await ads.mouse.click(30, 60); const during = await opening; check("clic pendant que la page de Mo s'écrit : open s'arrête", /a la main/.test(during), during); await stopped("clic pendant un open");
   await ads.waitForSelector("#budget"); check("page écrite en deux fois : entière, pastille posée après", await ads.evaluate(() => document.documentElement.tagName === "HTML" && !!document.body.querySelector("#obj") && document.querySelectorAll("mo-partage").length === 1));
   for (const [what, src] of [["de la liste", "https://ads.tiktok.com/cadre?neuf"], ["hors liste", "https://exemple.fr/cadre"]]) {
     await ads.goto(`${CAMPAIGNS}?n=cadre`, { waitUntil: "load" }); await act("snapshot");

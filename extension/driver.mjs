@@ -21,13 +21,13 @@
  * Reading and acting stop at FRAMES_MAX frames of the list; listening to the
  * person does not: every frame of the tab is told, whatever holds it (plant(), tell()).
  */
-import { ELEMENTS_MAX, KEYS, Ledger, SECRET_SOURCE, SITE_REFUSAL, frameAllowed, judgeClick, judgeKey, judgeType, openAddress, plainUrl, sameElement, siteVerdict } from "./rules.mjs";
+import { ELEMENTS_MAX, KEYS, Ledger, SECRET_SOURCE, SITE_REFUSAL, frameAllowed, judgeClick, judgeKey, judgeType, maskTokens, openAddress, plainUrl, sameElement, siteVerdict } from "./rules.mjs";
 import { installPage } from "./page.mjs";
 import { PACE, PAGE_PACE, waitReaction } from "./reaction.mjs";
 
 export class GuardError extends Error { constructor(code, message, label = "") { super(message); this.code = code; this.label = label; } }
 const WORLD = "mo-partage"; const BINDING = "moPartageSignal";
-const SOURCE = `(${installPage.toString()})(${JSON.stringify({ secret: SECRET_SOURCE, keys: KEYS, binding: BINDING })})`;
+const SOURCE = `(${installPage.toString()})(${JSON.stringify({ secret: SECRET_SOURCE, keys: KEYS, binding: BINDING })}, ${maskTokens.toString()})`;
 const FRAMES_MAX = 14; const BEAT_MS = 2000; const HEAR_MS = 8000; const HIDDEN_SHOT_MS = 1500;
 const SHOT_MAX_WIDTH = 1280;
 /** The relevé is kept up to date this long after the last request, and not more often than this: a tab nobody asks about costs nothing. */
@@ -622,7 +622,7 @@ export class TabDriver {
   async screenshot() {
     // Looked at afresh: a secret field or a frame Mo may not read keeps the whole picture here.
     await this.snapshot();
-    if (this.sensitive) throw new GuardError("secret", "Un champ réservé à la personne (mot de passe, code, carte) ou un cadre d'un autre site est à l'écran : pas d'image. Travaille avec le relevé.");
+    if (this.sensitive) throw new GuardError("secret", "Un champ réservé à la personne (mot de passe, code, carte), un jeton, une clé ou un cadre d'un autre site est à l'écran : pas d'image. Travaille avec le relevé.");
     this.say("Mo regarde une image de la page", "Mo a regardé une image de la page");
     const url = this.url;
     const { data } = await this.send("Page.captureScreenshot", { format: "jpeg", quality: 60 });

@@ -14,12 +14,14 @@
  * on the list) or forgotten (it is not). Nothing the person does while a page
  * loads is lost, and nothing leaves a page Mo may not see.
  */
-export function installPage(cfg) {
+export function installPage(cfg, mask = (t) => t) {
   if (globalThis.__mo) return true;
   const secretRe = new RegExp(cfg.secret);
   const NAMED = new Set(cfg.keys);
-  const clean = (t, max = 90) => String(t || "").replace(/[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
-  const fold = (t) => clean(t, 400).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[’‘`´]/g, "'").replace(/_/g, " ").toLowerCase();
+  const bare = (t, max = 90) => String(t || "").replace(/[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
+  /** What leaves the page: a key or a token is hidden before the text is cut (rules.mjs maskTokens). */
+  const clean = (t, max = 90) => bare(mask(bare(t, 4000)), max);
+  const fold = (t) => bare(t, 400).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[’‘`´]/g, "'").replace(/_/g, " ").toLowerCase();
   const parentOf = (el) => el.assignedSlot || el.parentElement || (el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null);
   const within = (el, box) => { for (let n = el; n; n = parentOf(n)) if (n === box) return true; return false; };
   const SEL = "a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=checkbox],[role=radio],[role=switch],[role=slider],[role=combobox],[role=textbox],[role=searchbox],[contenteditable]:not([contenteditable=false])";
@@ -81,10 +83,16 @@ export function installPage(cfg) {
     for (let n = parentOf(el), i = 0; n && n !== document.body && i < 30; n = parentOf(n), i++) {
       const role = n.getAttribute("role") || "";
       const cls = typeof n.className === "string" ? n.className : "";
-      if (n.tagName === "DIALOG" || /^(dialog|alertdialog|menu|listbox|tooltip)$/.test(role) || n.getAttribute("aria-modal") === "true" || /(^|[\s_-])(popup|popover|dropdown|modal|dialog)/i.test(cls)) return clean(n.innerText, 600);
+      if (n.tagName === "DIALOG" || /^(dialog|alertdialog|menu|listbox|tooltip)$/.test(role) || n.getAttribute("aria-modal") === "true" || /(^|[\s_-])(popup|popover|dropdown|modal|dialog)/i.test(cls)) {
+        const t = mask(bare(n.innerText, 20_000));
+        // Its question is at the top, its buttons at the bottom: both ends are kept.
+        return { near: t.length > 1200 ? `${t.slice(0, 600)} … ${t.slice(-590)}` : t, ...(/^(menu|listbox)$/.test(role) ? { menu: true } : {}) };
+      }
     }
-    return "";
+    return { near: "" };
   }
+  const inForm = (el) => { for (let n = parentOf(el), i = 0; n && i < 40; n = parentOf(n), i++) if (n.tagName === "FORM" || n.getAttribute("role") === "form") return true; return false; };
+  const opensList = (el) => el.getAttribute("role") === "combobox" || /^(true|menu|listbox|tree|grid)$/.test(el.getAttribute("aria-haspopup") || "");
   /** « Modifier » twenty times in a table: the first words of its line say which one. */
   function rowOf(el, known) {
     for (let n = parentOf(el), i = 0; n && i < 14; n = parentOf(n), i++) {
@@ -106,7 +114,7 @@ export function installPage(cfg) {
     return {
       role: roleOf(el), name: nameOf(el), labels: labels.slice(0, 24), kind: outerSwitch ? "switch" : kind, ...(row ? { row } : {}),
       ...(secret ? { secret: true } : {}), ...(el.disabled || el.getAttribute("aria-disabled") === "true" ? { disabled: true } : {}),
-      near: nearOf(el), ...(submit ? { submit: clean(submit.value || submit.innerText || submit.getAttribute("aria-label")) || "valider" } : {}), ...(active ? { active: clean(active.innerText || active.getAttribute("aria-label")) } : {}),
+      ...nearOf(el), ...(el.form || inForm(el) ? { form: true } : {}), ...(opensList(el) ? { popup: true } : {}), ...(submit ? { submit: clean(submit.value || submit.innerText || submit.getAttribute("aria-label")) || "valider" } : {}), ...(active ? { active: clean(active.innerText || active.getAttribute("aria-label")) } : {}),
     };
   }
 
@@ -138,7 +146,7 @@ export function installPage(cfg) {
       const cs = getComputedStyle(el);
       if (cs.visibility === "hidden" || cs.display === "none" || cs.pointerEvents === "none" || Number(cs.opacity) === 0) continue;
       const tag = el.tagName.toLowerCase(); const kind = kindOf(el); const secret = secretOf(el, kind);
-      if (secret) sensitive = true;
+      if (secret || (/^(input|textarea)$/.test(tag) && mask(el.value) !== String(el.value ?? ""))) sensitive = true;
       if (out.length >= max) continue;
       const x = Math.round(Math.min(innerWidth - 2, Math.max(2, r.left + r.width / 2))); const y = Math.round(Math.min(innerHeight - 2, Math.max(2, r.top + r.height / 2)));
       const top = deepAt(x, y);
@@ -152,7 +160,10 @@ export function installPage(cfg) {
       const row = rowOf(el, rows);
       out.push({ ref: refOf(el), role, name, ...(row ? { row } : {}), ...(value ? { value } : {}), ...(el.disabled || el.getAttribute("aria-disabled") === "true" ? { disabled: true } : {}), x, y });
     }
-    return { elements: out, sensitive, title: clean(document.title), body: String(document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 1200), w: innerWidth, h: innerHeight, scrollY: Math.round(scrollY), height: Math.round(document.documentElement.scrollHeight) };
+    const text = String(document.body?.innerText || "").replace(/\s+/g, " ").trim(); const body = mask(text);
+    // A key or a token anywhere on the page: the picture stays here as well.
+    if (body !== text || out.some((e) => [e.name, e.value, e.row].some((t) => t && t.includes("[masqué]")))) sensitive = true;
+    return { elements: out, sensitive, title: clean(document.title), body: body.slice(0, 1200), w: innerWidth, h: innerHeight, scrollY: Math.round(scrollY), height: Math.round(document.documentElement.scrollHeight) };
   }
 
   /** The element of the last relevé, found again now: brought into view, described afresh. */

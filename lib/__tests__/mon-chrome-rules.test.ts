@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Ledger, elementLine, frameAllowed, isSecret, judgeClick, judgeKey, judgeType, openAddress, readable, reservedLabel, siteVerdict } from "../../extension/rules.mjs";
+import { Ledger, elementLine, frameAllowed, isSecret, judgeClick, judgeKey, judgeType, maskTokens, openAddress, readable, reservedLabel, siteVerdict } from "../../extension/rules.mjs";
 import { CLICKABLE_LABELS, RESERVED_LABELS, button, el } from "./mon-chrome-cases";
 
 describe("Mon Chrome — sites", () => {
@@ -14,6 +14,8 @@ describe("Mon Chrome — sites", () => {
     expect(siteVerdict("https://ads.tiktok.com/i18n/login")).toEqual({ ok: false, why: "login" });
     expect(siteVerdict("https://www.facebook.com/adsmanager/%6Cogin")).toEqual({ ok: false, why: "login" });
     expect(siteVerdict("https://ads.google.com/aw/billing/summary")).toEqual({ ok: false, why: "money" });
+    for (const u of ["https://business.facebook.com/settings/system-users", "https://business.facebook.com/latest/settings/system_users?business_id=1", "https://business.facebook.com/settings/people/1", "https://business.facebook.com/latest/settings/partners", "https://ads.google.com/aw/apicenter", "https://ads.google.com/aw/accountaccess/users", "https://analytics.google.com/analytics/web/#/a1p2/admin/suiteusermanagement/account"]) expect(siteVerdict(u), u).toEqual({ ok: false, why: "admin" });
+    expect(siteVerdict("https://business.facebook.com/events_manager2/list/pixel/1/settings").ok).toBe(true);
     expect(siteVerdict("https://business.facebook.com/latest/inbox/all")).toEqual({ ok: false, why: "mail" });
   });
   it("cadres : la liste, ou une page blanche écrite par un parent ouvert", () => {
@@ -59,6 +61,38 @@ describe("Mon Chrome — clics réservés à la personne", () => {
     expect(judgeClick(button("OK", "Supprimer 3 campagnes ? Annuler OK")).ok).toBe(false);
     expect(judgeClick(button("Oui")).ok).toBe(false);
   });
+  it("fenêtre qui engage : aucun bouton, quel que soit son libellé, sauf pour en sortir", () => {
+    const near = "Supprimer la campagne ? Cette action est définitive.";
+    for (const l of ["Continuer", "Oui, continuer", "Oui", "Suivant", "Procéder", "Proceed", "Next", "D'accord", "Go", "J'ai compris", "Créer", "Voir"]) {
+      expect(judgeClick(button(l, near)), l).toMatchObject({ ok: false, code: "reserved" });
+      expect(judgeClick(el({ name: l, kind: "link", near })).ok, `lien ${l}`).toBe(false);
+    }
+    for (const l of ["Annuler", "Fermer", "Retour", "Cancel", "Close", "Back"]) expect(judgeClick(button(l, near)).ok, l).toBe(true);
+    // Un nom rassurant ne couvre pas l'autre ; « Annuler » n'est plus une sortie quand c'est la question.
+    expect(judgeClick(el({ name: "Fermer", labels: ["Fermer", "Poursuivre"], near })).ok).toBe(false);
+    expect(judgeClick(button("Annuler", "Annuler l'abonnement ? Supprimer aussi les données")).ok).toBe(false);
+    for (const q of ["Payer 50 € ?", "Dissocier ce compte ?", "Créer 3 campagnes ?", "Envoyer la demande", "Donner l'accès à ce partenaire"]) expect(judgeClick(button("Continuer", q)).ok, q).toBe(false);
+  });
+  it("une fenêtre qui n'engage pas, un choix dans une fenêtre, un menu : Mo continue", () => {
+    expect(judgeClick(button("Continuer", "Créer une campagne Choisissez un objectif Notoriété Trafic Ventes Annuler Continuer")).ok).toBe(true);
+    const near = "Modifier l'audience Pays Âge Annuler Enregistrer";
+    for (const kind of ["tab", "option", "radio", "checkbox"]) expect(judgeClick(el({ name: "France", kind, near })).ok, kind).toBe(true);
+    expect(judgeClick(el({ name: "Pays", popup: true, near })).ok).toBe(true);
+    for (const l of ["15", "mardi 15 décembre 2026", "Mois suivant"]) expect(judgeClick(button(l, "Dates Annuler Mettre à jour")).ok, l).toBe(true);
+    expect(judgeClick(button("supprimer 3 campagnes", "Dates Mettre à jour")).ok).toBe(false);
+    const menu = { near: "Modifier Dupliquer Supprimer", menu: true };
+    expect(judgeClick(el({ name: "Modifier", ...menu })).ok).toBe(true);
+    for (const l of ["Supprimer", "Dupliquer", "Continuer"]) expect(judgeClick(el({ name: l, ...menu })).ok, l).toBe(false);
+  });
+  it("« Créer » ouvre un assistant, il n'en valide pas un : ni dans une fenêtre, ni dans un formulaire", () => {
+    for (const l of ["Créer", "Ajouter", "Create", "Créer une audience"]) {
+      expect(judgeClick(button(l)).ok, l).toBe(true);
+      expect(judgeClick(el({ name: l, near: "Campagne Ensemble Publicité", menu: true })).ok, `${l} (menu)`).toBe(true);
+      expect(judgeClick(button(l, "Nouvelle audience Nom Pays")).ok, `${l} (fenêtre)`).toBe(false);
+      expect(judgeClick(el({ name: l, form: true })).ok, `${l} (formulaire)`).toBe(false);
+      expect(judgeClick(el({ name: l, submit: "Créer" })).ok, `${l} (envoi)`).toBe(false);
+    }
+  });
 });
 
 describe("Mon Chrome — clavier et saisie", () => {
@@ -71,6 +105,9 @@ describe("Mon Chrome — clavier et saisie", () => {
     expect(judgeKey("Enter", el({ kind: "combo", active: "Activer" })).ok).toBe(false);
     expect(judgeKey("Enter", { ...search, submit: "Enregistrer" }).ok).toBe(false);
     expect(judgeKey("Enter", null).ok).toBe(false);
+    expect(judgeKey("Enter", { ...search, submit: "Continuer", near: "Supprimer la campagne ?" }).ok).toBe(false);
+    expect(judgeKey("Enter", { ...search, submit: "Créer" }).ok).toBe(false);
+    expect(judgeKey("Enter", { ...search, submit: "Rechercher", near: "Audiences Annuler Enregistrer" }).ok).toBe(true);
   });
   it("Espace et les touches inconnues sont refusées, les flèches ne changent pas un réglage", () => {
     for (const k of [" ", "Space", "F5", "a", "Control", ""]) expect(judgeKey(k, search).ok).toBe(false);
@@ -92,7 +129,7 @@ describe("Mon Chrome — clavier et saisie", () => {
     expect(judgeType(el({ kind: "select" }), "Activer").ok).toBe(false);
   });
   it("mots de passe, codes et cartes : ni saisie, ni clic, ni touche", () => {
-    for (const l of ["Mot de passe", "Password", "new-password", "Code de vérification", "Verification code", "one-time-code", "Numéro de carte", "Card number", "CVV", "cryptogramme visuel", "IBAN", "cc-number"]) {
+    for (const l of ["Mot de passe", "Password", "new-password", "Code de vérification", "Verification code", "one-time-code", "Numéro de carte", "Card number", "CVV", "cryptogramme visuel", "IBAN", "cc-number", "Access token", "Jeton d'accès", "Token", "Developer token", "Jeton de développeur", "Secret value", "Valeur secrète", "Code secret", "App secret", "Secret"]) {
       const f = el({ name: l, labels: [l], kind: "field", role: "input:text" });
       expect(isSecret(f), l).toBe(true);
       expect(judgeType(f, "x"), l).toMatchObject({ ok: false, code: "secret" });
@@ -121,4 +158,13 @@ describe("Mon Chrome — à qui est ce clic", () => {
 it("une ligne du relevé", () => {
   expect(elementLine({ role: "input:text", name: "Budget", value: "20", disabled: true }, 3)).toBe("[3] input:text « Budget » = 20 (inactif)");
   expect(elementLine({ role: "button", name: "Suivant" }, 0)).toBe("[0] button « Suivant »");
+});
+
+it("jetons et clés masqués ; les noms de pubs, longs et sans espace, restent", () => {
+  const hex = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"; const dev = "Ab3dE7gH9jK2mN5pQ8sT1v";
+  for (const t of [`EAAG${"mZ0x3".repeat(8)}`, "ya29.a0AfH6SMBx7yQ2k9", hex, dev, "kJ8s7Dh2Lq0Zx9Vb3Nn5Mm1Pp6Ww4Rr8Tt"]) {
+    expect(maskTokens(`Jeton : ${t} copié`), t).toBe("Jeton : [masqué] copié");
+    expect(maskTokens(maskTokens(t))).toBe("[masqué]");
+  }
+  for (const n of ["SGL_IMG_S-Pulse_V-CAD_C-Parent_Visu-Fille_Co-Checklist_M-AiderMonEnfant", "FR_META_2026-12_PROSP_V2_Noel2026_Carrousel3", "https://www.naturalia.fr/boutique/produits-bio-en-promotion", "120210987654321098", "act_1234567890123456", "NAT_VID_UGC-Lisa-Hook3-15s_4x5_Dec2026_LandingPanierBio"]) expect(maskTokens(n), n).toBe(n);
 });

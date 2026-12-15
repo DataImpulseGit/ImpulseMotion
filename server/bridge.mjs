@@ -20,7 +20,7 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { ELEMENTS_MAX, IDLE_MS, KEYS, PROTOCOL, SITE_REFUSAL, formatSnapshot, judgeClick, judgeKey, judgeType, openAddress, plainUrl, sameElement, siteVerdict } from "../extension/rules.mjs";
+import { ELEMENTS_MAX, IDLE_MS, KEYS, PROTOCOL, SITE_REFUSAL, formatSnapshot, judgeClick, judgeKey, judgeType, maskTokens, openAddress, plainUrl, sameElement, siteVerdict } from "../extension/rules.mjs";
 
 export class BrowserError extends Error { constructor(message, status = 400, { code = "", label = "" } = {}) { super(message); this.status = status; this.code = code; this.label = label; } }
 
@@ -77,10 +77,13 @@ const tellWatchers = (b) => { for (const fn of [...b.watchers]) { try { fn(); } 
 export const bridgeStatus = () => ({ linked: bridges.size });
 
 const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
+/** The words of the page: a key or a token is hidden here again, whatever the extension did. */
+const words = (v, max) => maskTokens(str(v, max));
 const list = (v, max, each) => (Array.isArray(v) ? v.slice(0, max).map(each) : []);
 /** What the extension says of an element, taken field by field. */
 const cleanElement = (e) => (e && typeof e === "object" ? {
-  role: str(e.role, 60), name: str(e.name, 240), labels: list(e.labels, 24, (l) => str(l, 240)), kind: str(e.kind, 20), row: str(e.row, 60), near: str(e.near, 600), submit: str(e.submit, 120), active: str(e.active, 120),
+  role: str(e.role, 60), name: words(e.name, 240), labels: list(e.labels, 24, (l) => words(l, 240)), kind: str(e.kind, 20), row: words(e.row, 60), near: words(e.near, 1300), submit: words(e.submit, 120), active: words(e.active, 120),
+  ...(e.menu === true ? { menu: true } : {}), ...(e.form === true ? { form: true } : {}), ...(e.popup === true ? { popup: true } : {}),
   ...(e.secret === true ? { secret: true } : {}), ...(e.own === true ? { own: true } : {}), ...(e.disabled === true ? { disabled: true } : {}),
 } : null);
 
@@ -240,16 +243,16 @@ async function perform(b, action, args, guard) {
   b.lastAt = Date.now();
   // The answer is believed only for a page of the list.
   if (!siteVerdict(r.url).ok) throw new BrowserError(SITE_REFUSAL.site, 403, { code: "site" });
-  if (light) return { url: plainUrl(r.url), react: finite(r.react) ?? 0, moved: r.moved === true, note: str(r.note, 300), ...(action === "click" ? { clicked: str(r.clicked, 90) } : {}), ...(typeof r.value === "string" ? { value: str(r.value, 400) } : {}) };
+  if (light) return { url: plainUrl(r.url), react: finite(r.react) ?? 0, moved: r.moved === true, note: str(r.note, 300), ...(action === "click" ? { clicked: words(r.clicked, 90) } : {}), ...(typeof r.value === "string" ? { value: words(r.value, 400) } : {}) };
   if (action === "screenshot") {
     if (typeof r.image !== "string" || r.image.length > MAX_MESSAGE || !/^[A-Za-z0-9+/]+=*$/.test(r.image)) throw new BrowserError("Image illisible.", 502);
     return { image: r.image, mime: "image/jpeg", url: plainUrl(r.url) };
   }
-  b.elements = list(r.elements, ELEMENTS_MAX, (e) => ({ role: str(e?.role, 60), name: str(e?.name, 90), value: /^input:password/.test(str(e?.role, 60)) ? "" : str(e?.value, 90), disabled: e?.disabled === true, ...(action === "look" ? { key: str(e?.key, 30), row: str(e?.row, 60) } : {}) }));
-  if (action === "look") return { url: plainUrl(r.url), text: str(r.text, 1500), scrollY: finite(r.scrollY) ?? 0, height: finite(r.height) ?? 0, note: str(r.note, 300), kept: r.kept === true, elements: b.elements.map((e) => ({ ...e })) };
+  b.elements = list(r.elements, ELEMENTS_MAX, (e) => ({ role: str(e?.role, 60), name: words(e?.name, 90), value: /^input:password/.test(str(e?.role, 60)) ? "" : words(e?.value, 90), disabled: e?.disabled === true, ...(action === "look" ? { key: str(e?.key, 30), row: words(e?.row, 60) } : {}) }));
+  if (action === "look") return { url: plainUrl(r.url), text: words(r.text, 1500), scrollY: finite(r.scrollY) ?? 0, height: finite(r.height) ?? 0, note: str(r.note, 300), kept: r.kept === true, elements: b.elements.map((e) => ({ ...e })) };
   return {
-    ...(action === "click" ? { clicked: str(r.clicked, 90) } : {}), ...(action === "type" ? { typed: send.text.length } : {}),
-    ...formatSnapshot({ text: str(r.text, 1500), scrollY: finite(r.scrollY) ?? 0, height: finite(r.height) ?? 0, elements: b.elements }, { url: plainUrl(r.url), note: str(r.note, 300) }),
+    ...(action === "click" ? { clicked: words(r.clicked, 90) } : {}), ...(action === "type" ? { typed: send.text.length } : {}),
+    ...formatSnapshot({ text: words(r.text, 1500), scrollY: finite(r.scrollY) ?? 0, height: finite(r.height) ?? 0, elements: b.elements }, { url: plainUrl(r.url), note: str(r.note, 300) }),
   };
 }
 

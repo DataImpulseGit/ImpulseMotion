@@ -36,7 +36,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 import { BrowserError, bridgeAct, bridgeOf, bridgeStatus, closeBridges, forgetLost, handleBridgeUpgrade, lostBridge } from "./bridge.mjs";
-import { elementLine, judgeClick, judgeKey, judgeType, SECRET_SOURCE, KEYS } from "../extension/rules.mjs";
+import { adminPage, elementLine, judgeClick, judgeKey, judgeType, maskTokens, SECRET_SOURCE, KEYS, SITE_REFUSAL } from "../extension/rules.mjs";
 import { installPage } from "../extension/page.mjs";
 import { PAGE_PACE, waitReaction } from "../extension/reaction.mjs";
 
@@ -510,7 +510,7 @@ function listElementsInPage(max) {
 
 /** The element under a point, or the focused one, described like in the person's own Chrome (extension/page.mjs), for the same rules. */
 const LOOK = JSON.stringify({ secret: SECRET_SOURCE, keys: KEYS, binding: "moPartageSignal" });
-const look = (page, fn, ...args) => page.evaluate(`(${installPage.toString()})(${LOOK}), __mo.${fn}(${args.map((a) => JSON.stringify(a)).join(",")})`).catch(() => null);
+const look = (page, fn, ...args) => page.evaluate(`(${installPage.toString()})(${LOOK}, ${maskTokens.toString()}), __mo.${fn}(${args.map((a) => JSON.stringify(a)).join(",")})`).catch(() => null);
 
 const AGENT_ACTIONS = new Set(["open", "snapshot", "click", "type", "press", "scroll", "wait", "screenshot"]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -523,10 +523,13 @@ async function reacted(s, page, deed, pace = {}) {
 const cursor = (s, x, y, label) => emit(s, "cursor", { x, y, label: String(label || "").slice(0, 60) });
 
 async function snapshot(s) {
+  if (adminPage(s.page.url())) throw new BrowserError(SITE_REFUSAL.admin, 403);
   const r = await s.page.evaluate(listElementsInPage, 140).catch(() => ({ elements: [], text: "(page illisible pour l'instant — attends puis reprends un relevé)", scrollY: 0, height: 0 }));
+  // Cut in the page before it is read here: what is left of a key is hidden as well (same rules as the person's own Chrome).
+  for (const e of r.elements) { e.name = maskTokens(e.name); if (e.value) e.value = maskTokens(e.value); }
   s.elements = r.elements;
   const lines = r.elements.map(elementLine);
-  return { url: safeUrl(s.page), page: r.text, scroll: `${r.scrollY} / ${r.height}`, elements: lines, ...(s.note ? { note: s.note } : {}) };
+  return { url: safeUrl(s.page), page: maskTokens(r.text), scroll: `${r.scrollY} / ${r.height}`, elements: lines, ...(s.note ? { note: s.note } : {}) };
 }
 
 /** One action of the AI on the consultant's browser → a compact result (a fresh snapshot after anything that changes the page). */
@@ -539,10 +542,12 @@ export async function act(userId, action, args = {}) {
   if (s.human) throw new BrowserError("Le consultant a repris la main sur le navigateur : dis-le-lui et attends qu'il te la rende, ne réessaie pas.", 423);
   touch(s);
   const page = s.page;
+  if (action !== "open" && action !== "snapshot" && adminPage(page.url())) throw new BrowserError(SITE_REFUSAL.admin, 403);
   switch (action) {
     case "open": {
       if (args.url) {
         const url = normalizeAddress(args.url);
+        if (url && adminPage(url)) throw new BrowserError(SITE_REFUSAL.admin, 403);
         if (!url) throw new BrowserError("Adresse refusée : seulement les plateformes publicitaires (Meta, Google, TikTok).", 400);
         await reacted(s, page, () => page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => undefined), { first: PAGE_PACE.first, quiet: PAGE_PACE.quiet, cap: PAGE_PACE.cap });
       } else await reacted(s, page, () => undefined);
@@ -598,6 +603,9 @@ export async function act(userId, action, args = {}) {
     }
     case "wait": { await sleep(num(args.ms, 200, 8000) ?? 2000); return snapshot(mine(userId)); }
     case "screenshot": {
+      // A password field or a key on screen keeps the whole picture here; a page that cannot be read is not pictured either.
+      const seen = await look(page, "survey", 140);
+      if (!seen || seen.sensitive) throw new BrowserError("Un mot de passe, un jeton ou une clé est à l'écran, ou la page ne se lit pas : pas d'image. Travaille avec le relevé.", 403);
       const data = await page.screenshot({ type: "jpeg", quality: 55, encoding: "base64" });
       return { image: data, mime: "image/jpeg", url: safeUrl(page) };
     }

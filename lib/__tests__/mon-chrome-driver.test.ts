@@ -88,6 +88,11 @@ describe("Mon Chrome — mêmes refus dans l'extension et dans le relais", () =>
       expect(relay.received.filter((r) => r.action === "click" && r.args.index === i).length).toBe(wanted ? 1 : 0);
     }
   };
+  it("fenêtre qui engage, formulaire, menu : ce que la page en dit arrive des deux côtés", async () => {
+    const near = "Supprimer la campagne ? Cette action est définitive. Annuler Continuer";
+    const no = [button("Continuer", near), button("Oui, continuer", near), button("Proceed", near), el({ name: "Créer", form: true }), el({ name: "Continuer", near: "Modifier Supprimer", menu: true })];
+    await play(no, [button("Annuler", near), el({ name: "Créer", near: "Campagne Audience", menu: true }), el({ name: "Pays", near: "Audience Enregistrer", popup: true })]);
+  });
   it("saisie et touches", async () => {
     const field = el({ name: "Nom", kind: "field" }), search = el({ name: "Rechercher", kind: "search", role: "input:search" }), next = button("Suivant"), secret = el({ name: "Code de vérification", kind: "field" });
     const cases: Array<[El, string, Record<string, unknown>, boolean]> = [
@@ -266,6 +271,12 @@ describe("Mon Chrome — act() du relais passe par l'onglet relié", () => {
   it("même relevé que le navigateur du serveur, mot de passe sans valeur", async () => {
     link("user_abcdef", async () => ({ url: "https://ads.google.com/aw/campaigns?ocid=9", text: "Campagnes — Texte", scrollY: 10, height: 900, elements: [{ role: "input:text", name: "Budget", value: "20" }, { role: "input:password", name: "Mot de passe", value: "fuite" }] }));
     expect(await relayAct("user_abcdef", "snapshot")).toEqual({ url: "https://ads.google.com/aw/campaigns", page: "Campagnes — Texte", scroll: "10 / 900", elements: ["[0] input:text « Budget » = 20", "[1] input:password « Mot de passe »"] });
+  });
+  it("un jeton lu dans la page est masqué par le relais aussi, quoi que l'extension ait laissé passer", async () => {
+    const token = `EAAG${"mZ0x3".repeat(9)}`;
+    link("user_abcdef", async () => ({ url: "https://ads.google.com/aw/campaigns", text: `Jeton ${token}`, scrollY: 0, height: 9, elements: [{ role: "input:text", name: `Clé ${token}`, value: token, row: token }] }));
+    const r = JSON.stringify(await relayAct("user_abcdef", "snapshot"));
+    expect(r).not.toContain("mZ0x3"); expect(r).toContain("[masqué]");
   });
   it("la main, le site et la personne sont vérifiés avant d'envoyer quoi que ce soit", async () => {
     const l = link("user_abcdef", async () => ({}));
