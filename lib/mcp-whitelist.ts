@@ -134,3 +134,6 @@ export const MO_SERVER = "mo" as const;
  * only by the Mo chat route when MO_BROWSER=1 (lib/mo/turn.ts).
  */
 export const BROWSER_SERVER = "browser" as const;
+
+/** State of the relay's connections and its errors, read-only (server/mcp-ops.mjs): the owner's page only. */
+export const OPS_SERVER = "ops" as const;

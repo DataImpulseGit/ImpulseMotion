@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
+import { isOwner } from "@/lib/owner";
 
 export async function requireSession() {
   const session = await auth();
@@ -46,6 +47,16 @@ export async function requireAdmin() {
   }
   if (session.role !== "admin") {
     return { error: NextResponse.json({ error: "forbidden" }, { status: 403 }) } as const;
+  }
+  return { session } as const;
+}
+
+/** The connections of the server (/admin/connexions): the owner alone, not every admin (lib/owner.ts).
+ *  Anyone else gets a 404: the page is not advertised. */
+export async function requireOwner() {
+  const session = await auth();
+  if (!session?.userId || !isOwner(session)) {
+    return { error: NextResponse.json({ error: "not found" }, { status: 404 }) } as const;
   }
   return { session } as const;
 }

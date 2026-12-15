@@ -84,6 +84,15 @@ async function refresh(t) {
   return next;
 }
 
+/** Takes over a connection freshly made in the browser (server/connections.mjs), without a restart. */
+export function adopt(t) {
+  save(t);
+  cache = t;
+  deadRefreshToken = null;
+  retryAt = 0;
+  console.log("[hq-oauth] nouvelle connexion enregistrée");
+}
+
 /** Whether a token file exists at all (used to decide if HQ can be offered on Bedrock). */
 export function configured() {
   return fs.existsSync(TOKEN_FILE);
