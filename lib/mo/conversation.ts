@@ -102,6 +102,11 @@ export function enqueuePhrase(queue: QueuedPhrase[], phrase: QueuedPhrase, first
   if (first) return { queue: [phrase, ...queue].slice(0, QUEUE_MAX + 1), accepted: true };
   return queue.length >= QUEUE_MAX ? { queue, accepted: false } : { queue: [...queue, phrase], accepted: true };
 }
+/** What the person reads when they leave a page with sentences still waiting: they are not sent elsewhere, and not lost in silence. */
+export const leftBehind = (queue: QueuedPhrase[]): string => {
+  const said = queue.map((q) => `« ${q.text.length > 60 ? `${q.text.slice(0, 59)}…` : q.text} »`).join(", ");
+  return queue.length > 1 ? `Tu as changé de page : ${said} n'ont pas été envoyées.` : `Tu as changé de page : ${said} n'a pas été envoyée.`;
+};
 export const dropPhrase = (queue: QueuedPhrase[], id: number) => queue.filter((q) => q.id !== id);
 
 // ── The conversation ─────────────────────────────────────────────────────────
@@ -129,12 +134,13 @@ export interface ConversationPorts {
   /** One microphone, 16 kHz mono blocks. Rejects with a sentence the person can read. */
   openMic(cb: { onFrame: (pcm: Float32Array) => void; onLost: () => void }): Promise<MicHandle>;
   transcribe(wav: ArrayBuffer): Promise<string>;
-  onText(text: string): void;
+  /** `silencedMo` = Mo was speaking and this very sentence made it quiet (a « stop » has then done its work; the next one is for the turn). */
+  onText(text: string, silencedMo: boolean): void;
   onState(state: ConversationState): void;
   onLevel(level: number): void;
   /** The person starts talking (Mo can get ready). */
   onSpeechStart(): void;
-  /** The person talks over Mo: Mo goes quiet. */
+  /** The person talks over Mo, or says « pause » under its voice: Mo goes quiet. */
   onBargeIn(): void;
   isMoSpeaking(): boolean;
   /** What Mo said last, to recognise its echo. */
@@ -157,6 +163,8 @@ export class Conversation {
   private lastPhraseAt = 0;
   private hiddenAt: number | null = null;
   private pausedBeforeCut = false;
+  /** The sentence being said made Mo quiet. */
+  private silencing = false;
 
   constructor(private readonly ports: ConversationPorts) {}
 
@@ -229,7 +237,7 @@ export class Conversation {
     void this.open(this.pausedBeforeCut ? { paused: true } : { notice: "Je t'écoute de nouveau" });
   }
 
-  hold(): void { if (!this.mic) return; this.cutter.hold(); this.set({ held: true, notice: null, error: null }); this.ports.onSpeechStart(); if (this.ports.isMoSpeaking()) this.ports.onBargeIn(); }
+  hold(): void { if (!this.mic) return; this.silencing = this.ports.isMoSpeaking(); this.cutter.hold(); this.set({ held: true, notice: null, error: null }); this.ports.onSpeechStart(); if (this.silencing) this.ports.onBargeIn(); }
   letGo(): void { if (!this.s.held) return; this.set({ held: false }); this.handle(this.cutter.release()); }
   clearNotice(): void { this.set({ notice: null, error: null }); }
 
@@ -251,8 +259,8 @@ export class Conversation {
   private handle(events: ReturnType<UtteranceCutter["release"]>) {
     for (const e of events) {
       const paused = this.s.phase === "paused";
-      if (e.type === "start") { if (!paused) { this.set({ phase: "hearing", notice: null, error: null }); this.ports.onSpeechStart(); } }
-      else if (e.type === "barge") { if (!paused) this.ports.onBargeIn(); }
+      if (e.type === "start") { this.silencing = false; if (!paused) { this.set({ phase: "hearing", notice: null, error: null }); this.ports.onSpeechStart(); } }
+      else if (e.type === "barge") { if (!paused) { this.silencing = true; this.ports.onBargeIn(); } }
       else {
         if (!paused && this.mic) this.set({ phase: "listening" });
         if (e.type === "utterance") this.hear(e.utterance);
@@ -265,6 +273,7 @@ export class Conversation {
     const talk = this.talk;
     const wav = encodeWav(u.pcm);
     const said = this.ports.moSaid();
+    const silencedMo = this.silencing;
     this.waiting++;
     if (this.s.phase !== "paused" || u.held) this.set({ transcribing: true });
     this.chain = this.chain.then(async () => {
@@ -275,11 +284,11 @@ export class Conversation {
       if (talk !== this.talk) return;
       if (!this.waiting) this.set({ transcribing: false });
       if (failure) { if (this.s.phase !== "paused" || u.held) this.set({ error: failure }); return; }
-      this.understand(text, u, said);
+      this.understand(text, u, said, silencedMo);
     });
   }
 
-  private understand(text: string, u: Utterance, said: string) {
+  private understand(text: string, u: Utterance, said: string, silencedMo: boolean) {
     if (isMumble(text)) return;
     const order = parseVoiceOrder(text);
     if (this.s.phase === "paused") {
@@ -288,16 +297,18 @@ export class Conversation {
       if (!u.held) return;
     }
     if (!order && (u.underMo || (u.overMo && isEcho(text, said)))) return;
+    // Said too briefly to cut Mo by its length (« Mo, pause »): the order does it.
+    if ((order?.kind === "pause" || order?.kind === "end") && this.ports.isMoSpeaking()) this.ports.onBargeIn();
     if (order?.kind === "pause") { this.pausedBeforeCut = true; this.pause(); return; }
     if (order?.kind === "end") { this.close("Conversation terminée."); return; }
-    if (order?.kind === "stop") { this.carry = null; this.deliver(text); return; }
+    if (order?.kind === "stop") { this.carry = null; this.deliver(text, silencedMo); return; }
     const whole = this.carry ? `${withoutTrail(this.carry.text)} ${text}` : text;
     this.carry = null;
     if (this.mic && (u.forced || (!u.held && endsHanging(whole)))) { this.carry = { text: whole, until: this.ports.now() + HANG_MS }; return; }
-    this.deliver(whole);
+    this.deliver(whole, silencedMo);
   }
   private flush() { const c = this.carry; this.carry = null; const t = c ? withoutTrail(c.text) : ""; if (t && !isMumble(t)) this.deliver(t); }
-  private deliver(text: string) { this.lastPhraseAt = this.ports.now(); this.ports.onText(text); }
+  private deliver(text: string, silencedMo = false) { this.lastPhraseAt = this.ports.now(); this.ports.onText(text, silencedMo); }
 }
 
 // ── What the person reads ────────────────────────────────────────────────────

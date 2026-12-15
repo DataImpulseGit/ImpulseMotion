@@ -316,7 +316,7 @@ const SMALL_NUMBERS: Record<string, number> = { un: 1, une: 1, "1": 1, deux: 2, 
 const SHEET_WORDS = /\b(google ?sheets?|g ?sheets?|sheets?|spreadsheets?|tableur|excel|feuille de calcul|xlsx?|csv)\b/;
 const SHEET_VERBS = /\b(mets?|mettre|met|exporte|exporter|export|exportes|envoie|envoyer|envoies|sors|sortir|passe|passer|bascule|basculer|colle|coller|copie|copier|balance|balancer|range|ranger|pose|poser|fais|fait|faire|genere|generer|cree|creer|transforme|convertis|convertir)\b/;
 
-const STOP_ORDER = /^(?:(?:mo|mot|mots|maux|m|no|nous|ok|non|bon|allez|hey|he|eh) )*(?:(?:stop|stoppe|stopper|arrete|arretes|arreter|arretez|coupe|chut|silence|tais toi|taisez vous|la ferme|ca suffit|c est bon arrete|arrete toi|arrete ca|stoppe ca|arrete tout|arrete de parler|arrete le tour)(?: |$))+(?:mo|mot|merci|s il te plait|stp|tout de suite)?$/;
+const STOP_ORDER = /^(?:(?:mo|mot|mots|maux|m|no|nous|ok|non|bon|allez|hey|he|eh) )*(?:(?:stop|stoppe|stopper|stop tout|stoppe tout|on arrete tout|arrete|arretes|arreter|arretez|coupe|chut|silence|tais toi|taisez vous|la ferme|ca suffit|c est bon arrete|arrete toi|arrete ca|stoppe ca|arrete tout|arrete de parler|arrete le tour)(?: |$))+(?:mo|mot|merci|s il te plait|stp|tout de suite)?$/;
 /** « Stop », « arrête », « chut », « coupe » with nothing named: the person wants quiet, or the turn stopped. Never a verdict on a visual (that needs « coupe la deuxième »). */
 export const isStopOrder = (text: string): boolean => STOP_ORDER.test(fold(text));
 

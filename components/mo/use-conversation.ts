@@ -86,7 +86,7 @@ export interface UseConversation {
   clearNotice: () => void;
 }
 
-export function useConversation({ voice, onText, onSpeechStart, onQuiet }: { voice: Voice; onText: (text: string) => void; onSpeechStart: () => void; /** The person talked over Mo, which goes quiet. */ onQuiet: () => void }): UseConversation {
+export function useConversation({ voice, onText, onSpeechStart }: { voice: Voice; /** `silencedMo` = saying it made Mo quiet. */ onText: (text: string, silencedMo: boolean) => void; onSpeechStart: () => void }): UseConversation {
   const [state, setState] = useState<ConversationState>(CONVERSATION_OFF);
   const [level, setLevel] = useState(0);
   const [supported, setSupported] = useState(false);
@@ -94,18 +94,18 @@ export function useConversation({ voice, onText, onSpeechStart, onQuiet }: { voi
   const [intro, setIntro] = useState(false);
   const levelRef = useRef(0);
   const lastPush = useRef(0);
-  const ports = useRef({ voice, onText, onSpeechStart, onQuiet });
-  useEffect(() => { ports.current = { voice, onText, onSpeechStart, onQuiet }; }, [voice, onText, onSpeechStart, onQuiet]);
+  const ports = useRef({ voice, onText, onSpeechStart });
+  useEffect(() => { ports.current = { voice, onText, onSpeechStart }; }, [voice, onText, onSpeechStart]);
 
   const conv = useRef<Conversation | null>(null);
   useEffect(() => {
     const c = new Conversation({
       openMic, transcribe,
-      onText: (t) => ports.current.onText(t),
+      onText: (t, silencedMo) => ports.current.onText(t, silencedMo),
       onState: (s) => { setState(s); if (s.micOpen) { setFlag(USED_KEY); setUsed(true); } },
       onLevel: (v) => { levelRef.current = v; const now = performance.now(); if (now - lastPush.current > 100 || v === 0) { lastPush.current = now; setLevel((l) => (Math.abs(l - v) > 0.02 ? v : l)); } },
       onSpeechStart: () => ports.current.onSpeechStart(),
-      onBargeIn: () => { ports.current.onQuiet(); ports.current.voice.hush(); },
+      onBargeIn: () => ports.current.voice.hush(),
       isMoSpeaking: () => ports.current.voice.isSpeaking(),
       moSaid: () => ports.current.voice.lastSpoken(),
       now: () => Date.now(),

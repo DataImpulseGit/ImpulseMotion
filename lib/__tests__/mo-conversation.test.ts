@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { CUT, Downsampler, SPEECH_RATE, UtteranceCutter, encodeWav, levelOf, type CutEvent } from "@/lib/mo/audio";
-import { CONVERSATION_OFF, Conversation, HANG_MS, IDLE_CLOSE_MS, REOPEN_MS, conversationSign, dropPhrase, endsHanging, enqueuePhrase, isCorrection, isEcho, isMumble, parseVoiceOrder, pickChip, type ConversationPorts, type ConversationState, type QueuedPhrase } from "@/lib/mo/conversation";
+import { CONVERSATION_OFF, Conversation, HANG_MS, IDLE_CLOSE_MS, REOPEN_MS, conversationSign, dropPhrase, endsHanging, enqueuePhrase, isCorrection, isEcho, isMumble, leftBehind, parseVoiceOrder, pickChip, type ConversationPorts, type ConversationState, type QueuedPhrase } from "@/lib/mo/conversation";
 
 const FRAME = 320; // 20 ms
 /** A block of a constant level (0..1 on the meter). */
@@ -95,7 +95,7 @@ describe("Découpage du micro ouvert", () => {
 
 /** The microphone, the transcription and the clock of a conversation, played by hand. */
 function stage(opts: { deny?: string } = {}) {
-  const got: string[] = []; const states: ConversationState[] = []; const answers: Array<string | Error> = [];
+  const got: string[] = []; const silenced: boolean[] = []; const states: ConversationState[] = []; const answers: Array<string | Error> = [];
   const mics: Array<{ stop: ReturnType<typeof vi.fn>; live: boolean; frame: (p: Float32Array) => void; lost: () => void }> = [];
   let clock = 0; let speaking = false; let late: Array<() => void> | null = null;
   const barge = vi.fn(() => { speaking = false; });
@@ -107,11 +107,11 @@ function stage(opts: { deny?: string } = {}) {
     mics.push(mic);
     return mic;
   });
-  const conv = new Conversation({ openMic, transcribe, onText: (t) => got.push(t), onState: (s) => states.push(s), onLevel: () => undefined, onSpeechStart: () => undefined, onBargeIn: barge, isMoSpeaking: () => speaking, moSaid: () => "Le coût par achat monte de douze pour cent", now: () => clock });
+  const conv = new Conversation({ openMic, transcribe, onText: (t, silencedMo) => { got.push(t); silenced.push(silencedMo); }, onState: (s) => states.push(s), onLevel: () => undefined, onSpeechStart: () => undefined, onBargeIn: barge, isMoSpeaking: () => speaking, moSaid: () => "Le coût par achat monte de douze pour cent", now: () => clock });
   const sound = async (level: number, forMs: number) => { for (let i = 0; i < ms(forMs); i++) { clock += 20; const m = mics.at(-1); if (m?.live) m.frame(block(level)); } await settle(); };
   const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
   const say = async (text: string | Error, voice = 600) => { answers.push(text); await sound(0.5, voice); await sound(0.01, 700); };
-  return { conv, got, states, mics, openMic, transcribe, barge, sound, say, settle, wait: (n: number) => { clock += n; }, moSpeaks: (v: boolean) => { speaking = v; }, openLate: () => { late = []; return () => late!.forEach((r) => r()); } };
+  return { conv, got, silenced, states, mics, openMic, transcribe, barge, sound, say, settle, wait: (n: number) => { clock += n; }, moSpeaks: (v: boolean) => { speaking = v; }, openLate: () => { late = []; return () => late!.forEach((r) => r()); } };
 }
 
 describe("Conversation avec Mo", () => {
@@ -190,6 +190,25 @@ describe("Conversation avec Mo", () => {
     expect(s.got).toHaveLength(1);
     s.moSpeaks(true); await s.say("Stop.", 300);
     expect(s.got.at(-1)).toBe("Stop.");
+  });
+  it("« Mo, pause » ou « fin de la conversation » dit brièvement sous la voix de Mo le fait taire aussi", async () => {
+    for (const [order, phase] of [["Mo, pause.", "paused"], ["Fin de la conversation.", "off"]] as const) {
+      const s = stage();
+      await s.conv.open(); await s.sound(0.01, 600);
+      s.moSpeaks(true); await s.say(order, 300);
+      expect(s.conv.state.phase, order).toBe(phase);
+      expect(s.barge, order).toHaveBeenCalledTimes(1);
+    }
+  });
+  it("le « stop » qui a fait taire Mo est signalé ; le suivant, même aussitôt, vise le tour", async () => {
+    const s = stage();
+    await s.conv.open(); await s.sound(0.01, 600);
+    s.moSpeaks(true); await s.say("Stop stop stop.", 900);
+    await s.say("Stop.", 300);
+    expect(s.got).toEqual(["Stop stop stop.", "Stop."]);
+    expect(s.silenced).toEqual([true, false]);
+    s.moSpeaks(true); s.conv.hold(); await s.sound(0.5, 600); s.transcribe.mockResolvedValueOnce("stop"); s.conv.letGo(); await s.settle();
+    expect(s.silenced.at(-1)).toBe(true);
   });
   it("une phrase commencée sur la fin d'une réponse n'est pas perdue quand Mo finit tout seul", async () => {
     const s = stage();
@@ -272,7 +291,7 @@ describe("Ce qui est dit", () => {
     for (const t of ["pause", "Mo, pause", "Mot pause.", "mets-toi en pause", "attends deux minutes", "n'écoute plus", "j'ai un appel", "ok Mo, pause s'il te plaît"]) expect(kind(t), t).toBe("pause");
     for (const t of ["Mo, reprends", "Mo on reprend", "maux reprend", "reprends", "Mo, tu es là ?", "bon merci à toi. Mo, reprends"]) expect(kind(t), t).toBe("resume");
     for (const t of ["fin de la conversation", "c'est bon merci", "merci Mo, c'est tout", "au revoir Mo", "coupe le micro", "termine la conversation"]) expect(kind(t), t).toBe("end");
-    for (const t of ["stop", "arrête", "chut", "tais-toi", "Mo, stop"]) expect(kind(t), t).toBe("stop");
+    for (const t of ["stop", "arrête", "chut", "tais-toi", "Mo, stop", "stop tout", "Mo, stoppe tout", "on arrête tout"]) expect(kind(t), t).toBe("stop");
   });
   it("tels que la transcription du relais les écrit (mesuré sur trois voix de synthèse)", () => {
     for (const t of ["Nous, mets-toi en pause.", "Nu pose.", "Pose"]) expect(kind(t), t).toBe("pause");
@@ -283,7 +302,7 @@ describe("Ce qui est dit", () => {
     for (const t of ["nous reprenons le rapport", "on reprend", "nous", "pose la carte à gauche"]) expect(kind(t), t).toBeNull();
   });
   it("ne vole pas une vraie demande", () => {
-    for (const t of ["mets la campagne en pause", "mets-la en pause", "merci", "c'est bon", "coupe la deuxième", "arrête la campagne Noël", "on reprend le rapport de LPEV", "montre les pubs en pause", "fin de mois pour Naturalia", "attends les chiffres de LPEV"]) expect(kind(t), t).toBeNull();
+    for (const t of ["coupe tout", "stop tout le budget de LPEV", "mets la campagne en pause", "mets-la en pause", "merci", "c'est bon", "coupe la deuxième", "arrête la campagne Noël", "on reprend le rapport de LPEV", "montre les pubs en pause", "fin de mois pour Naturalia", "attends les chiffres de LPEV"]) expect(kind(t), t).toBeNull();
   });
   it("marmonnements, suspens, corrections, écho", () => {
     for (const t of ["", "a", "euh", "Hum hum", "..."]) expect(isMumble(t), t).toBe(true);
@@ -302,6 +321,10 @@ describe("Ce qui est dit", () => {
     expect(full.accepted).toBe(false); expect(full.queue.map((x) => x.text)).toEqual(["p1", "p2", "p3"]);
     expect(dropPhrase(q, 2).map((x) => x.id)).toEqual([1, 3]);
     expect(enqueuePhrase(q, { id: 5, text: "non, plutôt LPEV", via: "conversation" }, true).queue.map((x) => x.id)).toEqual([5, 1, 2, 3]);
+  });
+  it("changer de page avec des phrases en attente : elles sont citées, pas envoyées ailleurs", () => {
+    expect(leftBehind([{ id: 1, text: "montre le CPA", via: "text" }])).toBe("Tu as changé de page : « montre le CPA » n'a pas été envoyée.");
+    expect(leftBehind([{ id: 1, text: "montre le CPA", via: "text" }, { id: 2, text: "et les créas", via: "text" }])).toContain("« montre le CPA », « et les créas » n'ont pas été envoyées");
   });
   it("répondre à des puces par la voix", () => {
     const clients = ["Naturalia", "LPEV", "Cours Legendre"];

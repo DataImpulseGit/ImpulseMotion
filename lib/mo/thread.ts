@@ -63,7 +63,9 @@ export async function appendMoAnswer(boardId: string, text: string, at: string):
   const laid = layoutWithFrames(cards, specs, turn, at);
   const placed = laid.placed;
   // The cards the person should look at: the ones the tools posted during this turn, the rewritten ones, the new ones (a removed id is not on the board any more).
-  const postedByTools = cards.filter((c) => c.turn === turn && !isFrame(c) && !messages.some((m) => m.cardIds?.includes(c.id))).map((c) => c.id);
+  // Dated after the last answer too: on a full board (MO_MAX_MESSAGES) the turn number stops growing, and the cards of turns long gone would pass for new ones.
+  const lastAnswerAt = messages.filter((m) => m.role === "assistant").at(-1)?.at ?? "";
+  const postedByTools = cards.filter((c) => c.turn === turn && c.at > lastAnswerAt && !isFrame(c) && !messages.some((m) => m.cardIds?.includes(c.id))).map((c) => c.id);
   const cardIds = [...new Set([...postedByTools, ...updated.touched.filter((id) => cards.some((c) => c.id === id)), ...placed.map((c) => c.id)])];
   const all = capCards(laid.cards);
   const msgs: MoMessage[] = [...messages, { role: "assistant" as const, content: text, at, say: answer.say, cardIds, ...(answer.open ? { open: answer.open } : {}) }].slice(-MO_MAX_MESSAGES);

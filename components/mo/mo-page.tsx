@@ -38,7 +38,8 @@ import { WaveCanvas, type WaveMood } from "@/components/mo/wave-canvas";
 import { useVoice } from "@/components/mo/use-voice";
 import { useConversation } from "@/components/mo/use-conversation";
 import { useSpeakPolicy } from "@/components/mo/use-speak-policy";
-import { dropPhrase, enqueuePhrase, isCorrection, isMumble, parseVoiceOrder, pickChip, QUEUE_MAX, type QueuedPhrase } from "@/lib/mo/conversation";
+import { judgeTurnEnd } from "@/lib/mo/turn-end";
+import { dropPhrase, enqueuePhrase, isCorrection, isMumble, leftBehind, parseVoiceOrder, pickChip, QUEUE_MAX, type QueuedPhrase } from "@/lib/mo/conversation";
 import type { MoVia } from "@/lib/mo/consent";
 import { nextEscape } from "@/lib/mo/escape";
 import { CARD_SIZES, COL_GAP, type MoBoardData, type MoCard, type MoCardPatch, type MoCardSpec } from "@/lib/mo/model";
@@ -62,7 +63,7 @@ interface Run { jobId: string; startedAt: number; activity: ActivityState }
 interface LastTurn { id: string | null; text: string; at: number; cardIds: string[]; path: "nav" | "quick" | "act" | "model" | "ask"; firstCardSent: boolean }
 interface QuickResponse { say: string; cardIds: string[]; cards?: MoCard[]; messages?: MoBoardData["messages"]; turnId?: string | null; needs?: "client" | "brands" | "card"; question?: string; options?: string[]; error?: string; failed?: boolean }
 /** How a sentence reached Mo: a chip is a click; `waitedMs` = it waited for the end of the turn before. */
-interface SendOptions { fromChip?: boolean; via?: MoVia; waitedMs?: number }
+interface SendOptions { fromChip?: boolean; via?: MoVia; waitedMs?: number; /** Saying it already made Mo quiet: a « stop » has then done its work. */ silencedMo?: boolean }
 /** An action of the board running (POST /api/mo/[id]/act): which card, which button, since when. */
 interface Acting { cardId: string | null; key: CardBusy; action: string; startedAt: number }
 interface ActResponse { say?: string; cardIds?: string[]; card?: MoCard; open?: string; needs?: { adset: Array<{ adsetId: string; adset: string; campaign: string; spend_30d: number; status: string | null }> }; turnId?: string; error?: string }
@@ -79,8 +80,6 @@ const rectOfCard = (c: MoCard) => ({ x: c.x, y: c.y, w: c.w, h: c.h ?? CARD_SIZE
 /** Chips offered when Mo asks for the client (the rest behind « autre… »). */
 const MAX_CHIPS = 6;
 
-/** Mo was quieted by the voice itself: the « stop » that did it, understood a moment later, must not stop the turn too. */
-const QUIETED_MS = 6_000;
 const SUGGESTIONS = [
   "Hello Mo, montre-moi les créas Meta de Naturalia postées vendredi avec CPA, CPL et leads.",
   "Compare ça avec les créas de la semaine d'avant.",
@@ -140,12 +139,11 @@ export function MoPage() {
   /** The only door to Mo's voice (lib/mo/voice.ts shouldSpeak). */
   const speech = useSpeakPolicy();
   const { tell } = speech;
-  /** Mo was made quiet by the person's voice at (ms). */
-  const quietedAt = useRef(0);
+  /** The key or the orb went down while Mo was speaking: this sentence made it quiet. */
+  const silencedByTalk = useRef(false);
   /** The cards as they were when the turn started: what changed since is what the answer shows. */
   const cardsAtStart = useRef<MoCard[]>([]);
   const follower = useRef<AbortController | null>(null);
-  const seenTurns = useRef<number>(-1);
   const pending = useRef<Map<string, MoCardPatch>>(new Map());
   const flushTimer = useRef<number | null>(null);
   /** The last turn, for the measures (reformulation within 60 s, 👎, card removed within 30 s). */
@@ -195,10 +193,12 @@ export function MoPage() {
     viewOwner.current = null;
     const home = pagesRef.current?.home.id;
     router.replace(id === home ? "/mo" : `/mo?b=${id}`);
+    const from = boardStateRef.current?.id;
     const j = await loadBoard(id);
+    // What waited was said about the page left: it must not be answered on this one.
+    if (from && from !== id && queuedRef.current.length) { setError(leftBehind(queuedRef.current)); setQueued([]); }
     // Back on /mo later, this page reopens (lib/mo/last-page.ts).
     if (home) saveLastPage(home, id);
-    seenTurns.current = j.board.messages.filter((m) => m.role === "assistant").length;
     if (j.jobId) { cardsAtStart.current = j.board.cards; speech.begin(); followRef.current?.(j.jobId, id); }
     const last = [...j.board.messages].reverse();
     const you = last.find((m) => m.role === "user");
@@ -214,7 +214,7 @@ export function MoPage() {
       if (rects.length) boardRef.current?.fit(rects, 90);
     }, 60);
     return j.board;
-  }, [loadBoard, router, speech]);
+  }, [loadBoard, router, speech, setQueued]);
   const followRef = useRef<((jobId: string, boardId: string) => void) | null>(null);
 
   /** A new page: free, or the client's (created when missing). Opens it. */
@@ -233,21 +233,22 @@ export function MoPage() {
   const finishTurn = useCallback(async (id: string, outcome: JobOutcome) => {
     // The "done" event is released after the answer is stored; a short retry covers a slow write anyway.
     // The person went to another page meanwhile: the answer waits on its own board, nothing moves under their eyes.
-    if (boardStateRef.current && boardStateRef.current.id !== id) { setGhost(null); setJournalTick((t) => t + 1); return; }
+    const elsewhere = () => !!boardStateRef.current && boardStateRef.current.id !== id;
+    const leaveIt = () => { setGhost(null); setJournalTick((t) => t + 1); };
+    if (elsewhere()) { leaveIt(); return; }
     let j: Awaited<ReturnType<typeof loadBoard>> | null = null;
-    let answered = false;
+    let end = judgeTurnEnd(null, outcome);
     for (let attempt = 0; attempt < 4; attempt++) {
       j = await loadBoard(id).catch(() => null);
-      const count = j?.board.messages.filter((m) => m.role === "assistant").length ?? 0;
-      if (j && count > seenTurns.current) { seenTurns.current = count; answered = true; break; }
-      // A stopped or failed turn has no answer to wait for.
-      if (j && outcome !== "done") break;
+      end = judgeTurnEnd(j?.board.messages ?? null, outcome);
+      if (!end.readAgain) break;
       await new Promise((r) => window.setTimeout(r, 500 * (attempt + 1)));
+      if (elsewhere()) { leaveIt(); return; }
     }
-    if (outcome === "failed" || (!answered && outcome !== "stopped")) tell(outcome === "failed" ? "La réponse a échoué." : "Mo n'a pas répondu.", { failed: true });
+    if (end.failure) tell(end.failure, { failed: true });
     if (!j) { setError("Mo n'a pas répondu."); return; }
     // Without a new answer, the last one on the board is an old one: neither written again nor said.
-    const last = answered ? [...j.board.messages].reverse().find((m) => m.role === "assistant") : undefined;
+    const last = end.answer;
     const ids = new Set(last?.cardIds ?? []);
     setFresh(ids);
     knownIds.current = new Set(j.board.cards.map((c) => c.id));
@@ -396,8 +397,8 @@ export function MoPage() {
 
   /** `send` is called from the chips it offers (428 answers): through this ref, so the callback does not depend on itself. */
   const sendRef = useRef<(text: string, opts?: SendOptions) => Promise<void>>(async () => undefined);
-  /** Orders to Mo itself (stop, pause, end…): set below, once the voice exists. True when the sentence was one. */
-  const orderRef = useRef<(text: string) => boolean>(() => false);
+  /** Orders to Mo itself (stop, pause, end…): set below, once the voice exists. Returns what is left to send: null when the sentence was an order and nothing else. */
+  const orderRef = useRef<(text: string, silencedMo: boolean) => string | null>((text) => text);
   /** How the last sentence arrived: « Réessayer » sends it again as it was said, never as something stronger (lib/mo/consent.ts). */
   const lastVia = useRef<MoVia>("text");
   const clearNotice = useRef<() => void>(() => undefined);
@@ -413,11 +414,13 @@ export function MoPage() {
   }, []);
   /** The only way in, typed or spoken: orders to Mo, then the chips on screen, then the request itself — which waits when Mo is busy. */
   const send = useCallback(async (text: string, opts: SendOptions = {}) => {
-    const t = text.trim();
+    let t = text.trim();
     if (!t || !board) return;
     const via: MoVia = opts.fromChip ? "click" : opts.via ?? "text";
     if (!opts.fromChip) {
-      if (orderRef.current(t)) return;
+      const left = orderRef.current(t, !!opts.silencedMo);
+      if (left === null) return;
+      t = left;
       const chips = chipsRef.current?.chips.filter((c) => !c.muted) ?? [];
       const picked = runRef.current || actingRef.current ? null : pickChip(t, chips.map((c) => c.label));
       if (picked !== null) { chips[picked].onPick(); return; }
@@ -542,10 +545,8 @@ export function MoPage() {
             const next = { cards: j.cards, messages: j.messages };
             setBoard((b) => (b ? { ...b, ...next } : b));
             cards = next.cards;
-            seenTurns.current = next.messages.filter((m) => m.role === "assistant").length;
           } else {
             const loaded = await loadBoard(board.id);
-            seenTurns.current = loaded.board.messages.filter((m) => m.role === "assistant").length;
             cards = loaded.board.cards;
           }
           tell(j.say, { ...boardChange(cardsAtStart.current, cards), failed: j.failed, asked });
@@ -587,7 +588,6 @@ export function MoPage() {
       if (stopWanted.current) void stopJob(j.jobId).catch(() => undefined);
       startTurn("model", j.turnId ?? null);
       window.dispatchEvent(new Event(AI_JOB_STARTED_EVENT));
-      seenTurns.current = board.messages.filter((m) => m.role === "assistant").length;
       follow(j.jobId, board.id);
       void listBoards();
     } catch (e) {
@@ -614,52 +614,51 @@ export function MoPage() {
   }, [run, acting, ask, choice, queued, setQueued]);
   const dropQueued = useCallback((id: number) => setQueued(dropPhrase(queuedRef.current, id)), [setQueued]);
 
-  const heard = useCallback((text: string) => { if (!isMumble(text)) void sendRef.current(text, { via: "voice" }); }, []);
+  const heard = useCallback((text: string) => { if (!isMumble(text)) void sendRef.current(text, { via: "voice", silencedMo: silencedByTalk.current }); }, []);
   const voice = useVoice(heard);
   useEffect(() => { speech.bind(voice); }, [speech, voice]);
   // A dictation starts, the composer takes the focus: Mo's process is warmed on the relay meanwhile (fire and forget).
   const boardIdRef = useRef<string | null>(null);
   useEffect(() => { boardIdRef.current = board?.id ?? null; }, [board]);
   const warm = useCallback(() => warmMoBoard(boardIdRef.current), []);
-  const inConversation = useCallback((text: string) => void sendRef.current(text, { via: "conversation" }), []);
-  const onQuiet = useCallback(() => { quietedAt.current = Date.now(); }, []);
-  const conversation = useConversation({ voice, onText: inConversation, onSpeechStart: warm, onQuiet });
+  const inConversation = useCallback((text: string, silencedMo: boolean) => void sendRef.current(text, { via: "conversation", silencedMo }), []);
+  const conversation = useConversation({ voice, onText: inConversation, onSpeechStart: warm });
   useEffect(() => { clearNotice.current = conversation.clearNotice; }, [conversation.clearNotice]);
   /** « Stop », « pause », « fin de la conversation », « répète » : for Mo itself, typed or spoken, even while a turn runs. */
-  orderRef.current = (text) => {
+  orderRef.current = (text, silencedMo) => {
     const answer = (mo: string) => setLastSaid({ you: text, mo });
     if (asksToRepeat(text)) {
       const last = lastSaidRef.current?.mo;
       if (last) tell(last, { asked: true }); else answer("Je n'ai encore rien dit.");
-      return true;
+      return null;
     }
     const order = parseVoiceOrder(text);
     switch (order?.kind) {
       case "stop":
-        if (voice.isSpeaking()) { voice.hush(); return true; }
+        if (voice.isSpeaking()) { voice.hush(); return null; }
         // The voice that said « stop » already made Mo quiet: that was the order.
-        if (Date.now() - quietedAt.current < QUIETED_MS) return true;
-        if (stopTurn()) return true;
+        if (silencedMo) return null;
+        if (stopTurn()) return null;
         if (runRef.current || actingRef.current) setError("Ce qui est en cours ne peut plus être arrêté."); else answer("Je ne fais rien en ce moment.");
-        return true;
+        return null;
       case "pause":
         voice.hush();
         if (conversation.state.micOpen) conversation.pause(); else answer("La conversation n'est pas ouverte : le micro est fermé.");
-        return true;
+        return null;
       case "end":
         voice.hush();
         if (conversation.active) conversation.close(); else answer("Très bien.");
-        return true;
+        return null;
       case "resume":
         // Outside a pause, « reprends » is a request like another.
-        if (conversation.state.phase !== "paused" && conversation.state.phase !== "cut") return false;
+        if (conversation.state.phase !== "paused" && conversation.state.phase !== "cut") return text;
         conversation.resume();
-        return true;
-      default: return false;
+        return order.rest || null;
+      default: return text;
     }
   };
   /** The key or the orb goes down: the open microphone of the conversation, else push-to-talk. */
-  const talkDown = useCallback(() => { warm(); if (voice.isSpeaking()) quietedAt.current = Date.now(); if (conversation.state.micOpen) conversation.hold(); else voice.begin(); }, [warm, voice, conversation]);
+  const talkDown = useCallback(() => { warm(); silencedByTalk.current = voice.isSpeaking(); if (conversation.state.micOpen) conversation.hold(); else voice.begin(); }, [warm, voice, conversation]);
   const talkUp = useCallback(() => { if (conversation.state.held) conversation.letGo(); else voice.end(); }, [voice, conversation]);
   /** The camera of the open page, kept for the next visit (debounced: the view changes at every frame of a pan). */
   const viewSaveTimer = useRef<number | null>(null);
@@ -1269,7 +1268,7 @@ export function MoPage() {
       )}
 
       {/* Bottom: the composer (always there) */}
-      <Composer ref={composerRef} voice={voice} conversation={conversation} queue={queued} onDropQueued={dropQueued} onListen={speech.listen} running={running} lastSaid={lastSaid} error={error ?? conversation.state.error} ask={composerAsk ?? choice} onSend={(t) => void send(t)} onEscape={escape} onFocus={warm} onBegin={() => { warm(); if (voice.isSpeaking()) quietedAt.current = Date.now(); }} onThumbsDown={() => patchTurn(lastTurn.current?.id ?? null, { misunderstood: true })} className="absolute inset-x-0 bottom-0 pb-5" />
+      <Composer ref={composerRef} voice={voice} conversation={conversation} queue={queued} onDropQueued={dropQueued} onListen={speech.listen} running={running} lastSaid={lastSaid} error={error ?? conversation.state.error} ask={composerAsk ?? choice} onSend={(t) => void send(t)} onEscape={escape} onFocus={warm} onBegin={() => { warm(); silencedByTalk.current = voice.isSpeaking(); }} onThumbsDown={() => patchTurn(lastTurn.current?.id ?? null, { misunderstood: true })} className="absolute inset-x-0 bottom-0 pb-5" />
     </div>
   );
 }

@@ -22,6 +22,7 @@ import { moStatusLabel } from "@/lib/mo/status";
 import { useSpeakPolicy } from "@/components/mo/use-speak-policy";
 import { asksAloud, cardsOutcome } from "@/lib/mo/voice";
 import { isMumble } from "@/lib/mo/conversation";
+import { judgeTurnEnd } from "@/lib/mo/turn-end";
 import type { MoVia } from "@/lib/mo/consent";
 import { AI_JOB_STARTED_EVENT, followJob, stopJob, type JobEvent } from "@/lib/ai-job-client";
 import { INITIAL_ACTIVITY, reduceActivity, type ActivityState } from "@/lib/ai-activity";
@@ -49,7 +50,6 @@ export function MoDock() {
   const streamText = useRef("");
   const pathRef = useRef(pathname);
   const clientsRef = useRef<IntentClient[]>([]);
-  const seenTurns = useRef(0);
   useEffect(() => { pathRef.current = pathname; }, [pathname]);
 
   // First use: a one-time hint; the clients for the instant navigation.
@@ -80,7 +80,6 @@ export function MoDock() {
     if (!r.ok) return null;
     const j = (await r.json()) as { board: MoBoardData };
     setBoardId(j.board.id);
-    seenTurns.current = j.board.messages.filter((m) => m.role === "assistant").length;
     warmMoBoard(j.board.id);
     return j.board.id;
   }, [boardId]);
@@ -90,23 +89,25 @@ export function MoDock() {
   const finish = useCallback(async (id: string, you: string, via: MoVia) => {
     // The "done" event is released once the answer is stored; a short retry covers a slow write anyway.
     let board: MoBoardData | null = null;
+    let end = judgeTurnEnd(null, "done");
     for (let attempt = 0; attempt < 4; attempt++) {
       const r = await fetch(`/api/mo/${id}`, { cache: "no-store" }).catch(() => null);
       if (r?.ok) {
         board = ((await r.json()) as { board: MoBoardData }).board;
-        const count = board.messages.filter((m) => m.role === "assistant").length;
-        if (count > seenTurns.current) { seenTurns.current = count; break; }
+        end = judgeTurnEnd(board.messages, "done");
+        if (!end.readAgain) break;
       }
       await new Promise((res) => window.setTimeout(res, 500 * (attempt + 1)));
     }
-    if (!board) { showBubble({ you, mo: null, cards: 0, open: null, error: "Mo n'a pas répondu.", retry: { text: you, via } }); tell("Mo n'a pas répondu.", { failed: true }); return; }
-    const last = [...board.messages].reverse().find((m) => m.role === "assistant");
-    const say = last?.say ?? null;
-    const open = last?.open ?? null;
-    const cards = last?.cardIds?.length ?? 0;
+    // No answer to this question: said as such, never replaced by the previous answer.
+    const last = end.answer;
+    if (!board || !last) { showBubble({ you, mo: null, cards: 0, open: null, error: "Mo n'a pas répondu.", retry: { text: you, via } }); tell("Mo n'a pas répondu.", { failed: true }); return; }
+    const say = last.say ?? null;
+    const open = last.open ?? null;
+    const cards = last.cardIds?.length ?? 0;
     // A result with cards stays until dismissed.
     showBubble({ you, mo: say, cards, open }, cards ? 0 : open ? 6_000 : BUBBLE_MS);
-    if (say) { const o = cardsOutcome(last?.cardIds, board.cards); speech.end(say, { shown: o.shown || !!open, question: o.question }); }
+    if (say) { const o = cardsOutcome(last.cardIds, board.cards); speech.end(say, { shown: o.shown || !!open, question: o.question }); }
     if (open) window.setTimeout(() => router.push(open), 700);
   }, [router, showBubble, speech, tell]);
 
