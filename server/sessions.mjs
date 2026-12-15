@@ -120,6 +120,18 @@ class TurnHandle extends EventEmitter {
     return true;
   }
 
+  /**
+   * Stops what the model is writing and keeps the process: the turn ends with
+   * its `result` (subtype error_during_execution) a few tens of ms later, the
+   * conversation stays (checked on CLI 2.1.347). No answer in `graceMs`: killed.
+   */
+  interrupt(graceMs = 3_000) {
+    if (this.ended || this.interrupted) return;
+    this.interrupted = true;
+    if (this.fallback || !this.entry.write(`${JSON.stringify({ type: "control_request", request_id: `stop-${Date.now()}`, request: { subtype: "interrupt" } })}\n`)) { this.kill(); return; }
+    setTimeout(() => { if (!this.ended) this.kill(); }, graceMs).unref();
+  }
+
   /** A line of the event stream for this turn. */
   deliver(line) {
     if (this.ended) return;

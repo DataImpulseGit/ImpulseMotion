@@ -60,7 +60,8 @@ export function deeds(done) {
  * @param {object} o
  * @param {string} o.request  the sentence of the person · `recent`: the last messages, already shortened
  * @param {{ look: (o?: { fresh?: boolean }) => Promise<any>, act: (action: string, args: object, guard: () => boolean) => Promise<any>, shot: () => Promise<{ image: string, mime: string } | null>, blocked: () => ({ code: string, message: string } | null) }} o.tab
- * @param {{ ask: (prompt: string, o: { onText: (t: string) => void, signal: AbortSignal, image?: any, strong?: boolean }) => Promise<{ ended: boolean, error?: string }> }} o.model
+ * @param {{ knows?: (strong: boolean) => boolean, ask: (prompt: string, o: { onText: (t: string) => void, signal: AbortSignal, image?: any, strong?: boolean }) => Promise<{ ended: boolean, error?: string }> }} o.model
+ *   `knows` = the session that will answer has followed this request from its start (else it is told everything again)
  * @param {import("./pilot-page.mjs").PageText} o.page
  * @param {(text: string) => void} [o.say]
  * @param {AbortSignal} [o.signal]  the request is stopped
@@ -110,8 +111,11 @@ export async function runPilot({ request, recent = "", tab, model, page, say = (
       // The first one was kept up to date by the extension; after acting, the page is read again.
       page.take(await live(tab.look({ fresh: turns > 0 })));
       const readMs = now() - lookAt;
-      const prompt = turns === 0
-        ? `${recent ? `Conversation juste avant (pour comprendre, pas à refaire) :\n${recent}\n\n` : ""}NOUVELLE DEMANDE de la personne : ${request}\n\n${page.render()}`
+      const newcomer = turns === 0 || model.knows?.(strong) === false;
+      if (newcomer) page.whole();
+      const already = deeds(done);
+      const prompt = newcomer
+        ? `${recent ? `Conversation juste avant (pour comprendre, pas à refaire) :\n${recent}\n\n` : ""}NOUVELLE DEMANDE de la personne (les précédentes sont closes) : ${request}\n\n${already ? `Déjà fait pour cette demande : ${already}.\n` : ""}${feedback ? `${feedback}\n\n` : ""}${page.render()}`
         : `${feedback}\n\n${page.render()}\n\nLa demande reste : ${trim(request, 400)}`;
       turns++;
       const askAt = now(); let firstMs = null; let cut = false; let finish = null; let moved = 0; const notes = []; const batch = []; let leftAt = null;
@@ -177,6 +181,8 @@ export async function runPilot({ request, recent = "", tab, model, page, say = (
       signal.removeEventListener("abort", giveUp);
       if (failed) throw failed;
       if (finish) return finish;
+      // Early start: nothing was written to hold, the end of the sentence is waited for all the same before asking again.
+      if (gate) await live(gate);
       if (said.error && !batch.length) return end("failed", "", { error: said.error });
       if (reader.dropped && !cut) notes.push(`${MAX_ORDERS} ordres au plus : la suite n'a pas été jouée.`);
       if (!batch.length && !notes.length) notes.push("Aucun ordre lu. Réponds seulement par des ordres, un par ligne.");

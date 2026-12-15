@@ -27,7 +27,9 @@ export class PageText {
   get(n) { return this.byNumber.get(n) ?? null; }
   byKey(key) { return this.look?.elements.find((e) => e.key === key) ?? null; }
   /** A new request: what was seen before no longer proves anything, and the relevé goes whole. */
-  restart() { this.sent = new Map(); this.sentText = ""; this.sentUrl = ""; this.seen = ""; }
+  restart() { this.whole(); this.seen = ""; }
+  /** Somebody reads who saw nothing yet (new session, stronger model): the relevé goes whole, what was seen still counts. */
+  whole() { this.sent = new Map(); this.sentText = ""; this.sentUrl = ""; }
 
   /** The whole relevé the first time, then the differences; whole again when most of it is new. */
   render() {

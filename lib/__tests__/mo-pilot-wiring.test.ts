@@ -1,0 +1,176 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EARLY_MS, answerWriter, continueInto, createPilot, readPilot } from "../../server/pilot.mjs";
+import { argsFor, createPilotModel } from "../../server/pilot-model.mjs";
+import * as pool from "../../server/sessions.mjs";
+import { parseMoAnswer } from "@/lib/mo/model";
+import { judgeClick } from "../../extension/rules.mjs";
+import { button, el, type El } from "./mon-chrome-cases";
+
+// ── A « claude » that speaks the protocol of the real one (stream-json, interrupt), and writes what the test told it ──
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mo-pilot-")); const SCRIPT = path.join(dir, "script.json"); const SEEN = path.join(dir, "seen.log");
+const CLI = `#!${process.execPath}
+const fs=require("fs");const out=(o)=>process.stdout.write(JSON.stringify(o)+"\\n");let cost=0,cut=null,buf="";
+fs.appendFileSync(${JSON.stringify(SEEN)},JSON.stringify({start:process.pid,args:process.argv.slice(2),thinking:process.env.MAX_THINKING_TOKENS,secret:process.env.RELAY_SHARED_SECRET||""})+"\\n");
+process.stdin.on("data",(d)=>{buf+=d;const l=buf.split("\\n");buf=l.pop();for(const x of l)if(x.trim())on(JSON.parse(x))});process.stdin.on("end",()=>process.exit(0));
+function end(subtype,text){cost+=0.001;out({type:"result",subtype,is_error:subtype!=="success",result:text||"",total_cost_usd:cost,usage:{input_tokens:2,output_tokens:9,cache_read_input_tokens:50,cache_creation_input_tokens:5},modelUsage:{},num_turns:1})}
+function on(m){
+ if(m.type==="control_request"){out({type:"control_response",response:{subtype:"success",request_id:m.request_id}});if(cut){cut();cut=null}return}
+ const text=typeof m.message.content==="string"?m.message.content:m.message.content.map(c=>c.text||"[image]").join(" ");
+ fs.appendFileSync(${JSON.stringify(SEEN)},JSON.stringify({ask:text,pid:process.pid})+"\\n");
+ const rules=JSON.parse(fs.readFileSync(${JSON.stringify(SCRIPT)},"utf8"));const r=rules.find(x=>text.includes(x.when))||{say:'done "prêt"'};
+ out({type:"system",subtype:"init"});if(r.limit)return end("success_",r.limit);
+ const parts=r.say.split(/(?<=\\n)/);let i=0,t=null;cut=()=>{clearTimeout(t);end("error_during_execution")};
+ out({type:"stream_event",event:{type:"message_start",message:{usage:{input_tokens:2}}}});
+ (function next(){if(i>=parts.length){cut=null;return end("success",r.say)}out({type:"stream_event",event:{type:"content_block_delta",delta:{type:"text_delta",text:parts[i++]}}});t=setTimeout(next,r.gap||1)})();
+}`;
+const script = (rules: Array<{ when: string; say?: string; gap?: number; limit?: string }>) => fs.writeFileSync(SCRIPT, JSON.stringify(rules));
+const seen = () => fs.readFileSync(SEEN, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as { ask?: string; pid?: number; start?: number; args?: string[]; thinking?: string; secret?: string });
+const asks = () => seen().filter((s) => s.ask);
+beforeAll(() => { fs.writeFileSync(path.join(dir, "claude"), CLI, { mode: 0o755 }); });
+afterAll(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const USER = "user_pilot_1"; const BOARD = "board1";
+const refusedBy: string[] = [];
+/** One person, their tab, and the fast loop around them. */
+function rig(items: El[]) {
+  fs.writeFileSync(SEEN, "");
+  const tab = { items: items.map((e, i) => ({ ...e, key: `1.${i}`, value: "" })), played: [] as string[], block: null as null | { code: string; message: string }, watchers: new Set<() => void>(), link: {} as object | null, linkedFn: (() => undefined) as (u: string) => void };
+  const hold = (code: string, message: string, label = "") => { throw Object.assign(new Error(message), { code, label }); };
+  const pilot = createPilot({
+    log: (m: string) => { logs.push(m); },
+    bridge: {
+      act: async (_u: string, action: string, args: Record<string, unknown>, o?: { guard?: () => boolean }) => {
+        await wait(1); if (tab.block) hold(tab.block.code, tab.block.message);
+        if (action === "look") return { url: "https://ads.google.com/aw/campaigns", text: "Campagnes", scrollY: 0, height: 0, note: "", elements: tab.items.map((e) => ({ key: e.key, role: e.role, name: e.name, value: e.value, row: "" })) };
+        const e = tab.items.find((x) => x.key === args.key);
+        if (action === "click") { const v = judgeClick(e) as { ok: boolean; code: string; message: string; label: string }; if (!v.ok) hold(v.code, v.message, v.label); }
+        if (o?.guard && !o.guard()) hold("stopped", "arrêtée");
+        if (action === "type" && e) e.value = String(args.text);
+        tab.played.push(`${action} ${e?.name ?? ""}`);
+        return { url: "https://ads.google.com/aw/campaigns", react: 1, moved: true, note: "", ...(action === "type" ? { value: e?.value } : {}) };
+      },
+      block: () => tab.block ?? (tab.link ? null : { code: "closed", message: "plus partagé" }), watch: (_u: string, fn: () => void) => { tab.watchers.add(fn); return () => tab.watchers.delete(fn); }, onLinked: (fn: (u: string) => void) => { tab.linkedFn = fn; }, linked: () => tab.link,
+    },
+    modelFor: (userId: string) => createPilotModel({ userId, pool, accounts: { pick: () => "host", ok: () => true, refused: (_id: string, t: string) => { refusedBy.push(t); return true; }, spawn: () => ({ cwd: dir, env: { PATH: `${dir}:/usr/bin:/bin`, MAX_THINKING_TOKENS: "0" }, stdio: ["pipe", "pipe", "pipe"] }) } }),
+  });
+  open.push(pilot);
+  return { tab, pilot, take: (code: string) => { tab.block = { code, message: "La personne a la main" }; for (const fn of tab.watchers) fn(); } };
+}
+const open: Array<{ close: () => void }> = []; const logs: string[] = [];
+afterEach(() => { for (const p of open.splice(0)) p.close(); pool.evictAll("test"); logs.length = 0; });
+
+/** The job's side of the answer: what the page receives. */
+function sink() {
+  const closers: Array<() => void> = []; const s = { writableEnded: false, events: [] as Array<{ type: string; text?: string; cost?: number; model?: string }>, text: "", write(c: string) { for (const l of c.split("\n")) if (l.startsWith("data:")) { const e = JSON.parse(l.slice(5)); s.events.push(e); if (e.type === "delta") s.text += e.text; } return true; }, end() { s.writableEnded = true; }, on(_e: string, fn: () => void) { closers.push(fn); return s; }, stop: () => closers.forEach((f) => f()) };
+  return s;
+}
+const ask = (message: string, more: object = {}) => ({ userId: USER, boardId: BOARD, message, recent: "", sessionKey: "mo:board1:browser", ...more });
+const field = (name: string) => el({ name, kind: "field" });
+
+describe("Boucle rapide — de bout en bout dans le relais", () => {
+  it("une demande : jouée dans l'onglet, répondue comme un tour ordinaire, comptée", async () => {
+    script([{ when: "NOUVELLE DEMANDE", say: 'say "Je mets 50."\ntype #1 "50"\nclick #2\ndone "Le budget affiche 50."', gap: 5 }]);
+    const r = rig([field("Budget"), button("Suivant")]); const s = sink();
+    expect(await r.pilot.serve(ask("mets 50 de budget"), s)).toEqual({ answered: true });
+    expect(r.tab.played).toEqual(["type Budget", "click Suivant"]);
+    expect(parseMoAnswer(s.text).say).toBe("Je mets 50. Le budget affiche 50."); expect(s.writableEnded).toBe(true);
+    expect(s.events.map((e) => e.type)).toEqual(["activity", "delta", "delta", "usage", "done"]);
+    expect(s.events.find((e) => e.type === "usage")).toMatchObject({ cost: 0.001, model: "claude-haiku-5-5", provider: "subscription" });
+    expect(logs.join("\n")).not.toMatch(/Budget|50 de|ads\.google/);
+  });
+  it("la session est chaude, sans outil, sans réflexion, sans trace sur disque, et sert d'une demande à l'autre", async () => {
+    script([{ when: "réponds", say: 'done "prêt"' }, { when: "NOUVELLE DEMANDE", say: 'done "La page Campagnes est ouverte."' }]);
+    const r = rig([button("Suivant")]); r.tab.linkedFn(USER); await expect.poll(() => asks().length).toBe(1);
+    await wait(20); await r.pilot.serve(ask("où suis-je"), sink()); await r.pilot.serve(ask("et là"), sink());
+    const starts = seen().filter((x) => x.start); expect(starts.length).toBe(1); expect(new Set(asks().map((a) => a.pid)).size).toBe(1);
+    const args = starts[0].args!; expect(args[args.indexOf("--tools") + 1]).toBe(""); expect(args).toContain("--strict-mcp-config"); expect(args).not.toContain("--mcp-config"); expect(args).toContain("--no-session-persistence"); expect(starts[0].thinking).toBe("0");
+    expect(argsFor("x").join(" ")).not.toMatch(/bedrock|--allowedTools/);
+  });
+  it("le tour est coupé sans tuer le processus : la demande suivante reste chaude", async () => {
+    script([{ when: "premiere", say: `click #1\n${'say "bla"\n'.repeat(60)}`, gap: 20 }, { when: "NOUVELLE DEMANDE", say: 'done "Voilà la page."' }]);
+    const r = rig([button("Publier")]); const s = sink(); const t0 = Date.now(); await r.pilot.serve(ask("premiere"), s);
+    expect(Date.now() - t0).toBeLessThan(900); expect(s.text).toContain("Ce clic est pour toi"); expect(r.tab.played).toEqual([]);
+    await r.pilot.serve(ask("seconde"), sink()); expect(seen().filter((x) => x.start).length).toBe(1);
+  });
+  it("stop : plus rien ne part, la réponse se ferme proprement", async () => {
+    script([{ when: "NOUVELLE", say: "click #1\nclick #1\nclick #1\nclick #1\n", gap: 25 }]);
+    const r = rig([button("Suivant")]); const s = sink(); const p = r.pilot.serve(ask("avance"), s);
+    await expect.poll(() => r.tab.played.length).toBeGreaterThan(0); s.stop(); const n = r.tab.played.length; await p; await wait(80);
+    expect(r.tab.played.length).toBe(n); expect(parseMoAnswer(s.text).say).toContain("Arrêté"); expect(s.writableEnded).toBe(true);
+  });
+  it("main reprise pendant le lot : arrêt immédiat ; main déjà prise : dit sans appeler le modèle", async () => {
+    script([{ when: "NOUVELLE", say: "click #1\nclick #1\nclick #1\n", gap: 25 }]);
+    const r = rig([button("Suivant")]); const s = sink(); const p = r.pilot.serve(ask("avance"), s);
+    await expect.poll(() => r.tab.played.length).toBeGreaterThan(0); r.take("human"); const n = r.tab.played.length; await p; await wait(60);
+    expect(r.tab.played.length).toBe(n); expect(parseMoAnswer(s.text).say).toContain("Tu as la main");
+    const before = asks().length; const s2 = sink(); await r.pilot.serve(ask("avance encore"), s2); expect(asks().length).toBe(before); expect(s2.text).toContain("Tu as la main");
+  });
+});
+
+describe("Boucle rapide — repli sur le parcours actuel", () => {
+  it("onglet absent, page hors liste : la main passe, sans rien avoir écrit", async () => {
+    const r = rig([button("Suivant")]); r.tab.link = null; const s = sink();
+    expect(await r.pilot.serve(ask("avance"), s)).toMatchObject({ answered: false, note: "" }); expect(s.text).toBe(""); expect(s.writableEnded).toBe(false);
+    r.tab.link = {}; r.tab.block = { code: "site", message: "hors liste" }; expect(await r.pilot.serve(ask("avance"), sink())).toMatchObject({ answered: false });
+  });
+  it("compte saturé : signalé, et la demande part par le parcours ordinaire", async () => {
+    script([{ when: "NOUVELLE", limit: "Claude AI usage limit reached" }]); const s = sink();
+    expect(await rig([button("Suivant")]).pilot.serve(ask("avance"), s)).toMatchObject({ answered: false }); expect(refusedBy.at(-1)).toContain("limit"); expect(s.text).toBe("");
+  });
+  it("demande qui n'est pas pour la page : passe la main avec ce qui est déjà fait et ce que ça a coûté", async () => {
+    script([{ when: "NOUVELLE DEMANDE", say: 'type #1 "50"\ntools "comparer à Meta"' }]); const r = rig([field("Budget")]);
+    const out = await r.pilot.serve(ask("mets 50 et compare"), sink()) as { answered: boolean; note: string; carried: { cost: number } };
+    expect(out).toMatchObject({ answered: false, carried: { cost: 0.001 } }); expect(out.note).toContain("rempli « Budget »"); expect(out.note).toContain("sans refaire");
+  });
+  it("ce que la boucle a fait est raconté au parcours ordinaire, une fois", async () => {
+    script([{ when: "compare", say: 'tools "x"' }, { when: "NOUVELLE DEMANDE", say: 'click #1\ndone "C\'est avancé."' }]); const r = rig([button("Suivant")]);
+    await r.pilot.serve(ask("avance"), sink());
+    expect((await r.pilot.serve(ask("compare"), sink()) as { note: string }).note).toMatch(/La personne : avance[^]*cliqué « Suivant »/);
+    expect((await r.pilot.serve(ask("compare"), sink()) as { note: string }).note).toBe("");
+  });
+  it("une phrase déjà dite : la réponse ordinaire finit dans le même JSON", () => {
+    for (const [answer, say, cards] of [['{"say":"Fini.","cards":[{"type":"note","title":"T","markdown":"m"}]}', "Je regarde. Fini.", 1], ["Voilà la suite.", "Je regarde. Voilà la suite.", 0], ["", "Je regarde.", 0]] as const) {
+      const s = sink(); const w = answerWriter(s); w.say("Je regarde.");
+      const c = continueInto(s, w); if (answer) c.write(`data: ${JSON.stringify({ type: "delta", text: answer })}\n\n`); c.write('data: {"type":"done"}\n\n'); c.end();
+      const a = parseMoAnswer(s.text); expect([a.say, a.cards.length]).toEqual([say, cards]); expect(s.writableEnded).toBe(true);
+    }
+  });
+  it("sans la part « pilot » de l'app, ou sans personne : parcours ordinaire", () => {
+    expect(readPilot({ mo: { userId: USER, boardId: BOARD } })).toBeNull(); expect(readPilot({ pilot: { message: "x" } })).toBeNull(); expect(readPilot({ pilot: { message: "x" }, mo: { userId: "../etc" } })).toBeNull();
+    expect(readPilot({ pilot: { message: " va ", recent: [{ role: "user", content: "a" }, { role: "assistant", content: "b\nc" }] }, mo: { userId: USER, boardId: BOARD } })).toEqual({ userId: USER, boardId: BOARD, message: "va", recent: "La personne : a\nMo : b c" });
+  });
+});
+
+describe("Boucle rapide — départ anticipé dans le relais (S4.21)", () => {
+  const early = (r: ReturnType<typeof rig>, text: string, more: object = {}) => r.pilot.early({ userId: USER, boardId: BOARD, text, recent: [], ...more });
+  const S = [{ when: "NOUVELLE DEMANDE", say: 'say "Je mets 50."\ntype #1 "50"\ndone "Le budget affiche 50."' }];
+  it("phrase finale identique : les lignes retenues partent, sans second appel", async () => {
+    script(S); const r = rig([field("Budget")]); expect(early(r, "mets 50 € de budget")).toMatchObject({ started: true });
+    await expect.poll(() => asks().length).toBe(1); await wait(40); expect(r.tab.played).toEqual([]);
+    const s = sink(); await r.pilot.serve(ask("Mets 50 euros de budget, s'il te plaît."), s);
+    expect(r.tab.played).toEqual(["type Budget"]); expect(asks().length).toBe(1); expect(s.text).toContain("Le budget affiche 50"); expect(logs.join()).toContain("départ anticipé de");
+  });
+  it("montant, nom ou négation changés : jeté, et la vraie demande repart de zéro", async () => {
+    for (const final of ["mets 500 € de budget", "mets 50 € de budget sur Noël", "ne mets pas 50 € de budget"]) {
+      script([{ when: `: ${final}`, say: 'done "La page Campagnes est là."' }, ...S]); const r = rig([field("Budget")]); early(r, "mets 50 € de budget"); await expect.poll(() => asks().length).toBe(1); await wait(20);
+      const s = sink(); await r.pilot.serve(ask(final), s); expect(r.tab.played, final).toEqual([]); expect(asks().length, final).toBe(2); expect(s.text).toContain("La page Campagnes est là"); r.pilot.close(); pool.evictAll("t");
+    }
+  });
+  it("jamais de phrase finale, annulation, autre tableau : rien n'est joué", async () => {
+    script(S); const r = rig([field("Budget")]); early(r, "mets 50 € de budget"); await wait(60); expect(early(r, "", { cancel: true })).toMatchObject({ started: false }); await wait(30); expect(r.tab.played).toEqual([]);
+    early(r, "mets 50 € de budget"); await expect.poll(() => asks().length).toBeGreaterThan(1); const s = sink(); await r.pilot.serve(ask("mets 50 € de budget", { boardId: "board2" }), s); expect(r.tab.played).toEqual(["type Budget"]);
+    expect(EARLY_MS).toBeLessThanOrEqual(30_000);
+  });
+  it("un seul à la fois : le nouveau remplace, le même n'est pas relancé", async () => {
+    script(S); const r = rig([field("Budget")]); early(r, "mets 50 de"); expect(early(r, "mets 50 de")).toMatchObject({ reason: "déjà en cours" }); expect(early(r, "mets 50 de budget")).toMatchObject({ reason: "lancé" });
+    await wait(60); expect(logs.filter((l) => l.includes("jeté")).length).toBe(1); expect(r.tab.played).toEqual([]);
+  });
+  it("sans texte partiel, ou onglet indisponible : parcours normal", async () => {
+    script(S); const r = rig([field("Budget")]); expect(early(r, "")).toMatchObject({ started: false }); r.tab.link = null; expect(early(r, "mets 50")).toMatchObject({ started: false }); r.tab.link = {};
+    await r.pilot.serve(ask("mets 50 de budget"), sink()); expect(r.tab.played).toEqual(["type Budget"]);
+  });
+});

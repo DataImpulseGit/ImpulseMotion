@@ -26,6 +26,9 @@ import { createMcpPool, PoolTimeout } from "./mcp-pool.mjs";
 import * as voice from "./voice.mjs";
 import * as adlib from "./adlib.mjs";
 import * as pilotBrowser from "./browser.mjs";
+import * as tabBridge from "./bridge.mjs";
+import { createPilot, continueInto, readPilot } from "./pilot.mjs";
+import { createPilotModel } from "./pilot-model.mjs";
 import * as gwsAuth from "./gws-auth.mjs";
 import { handleSheetsRequest } from "./sheets-direct.mjs";
 import { buildSystemPrompt, buildTurnPrompt, cliTokenEnv, createTurnMeter, promptLogExcerpt } from "./relay-prompt.mjs";
@@ -433,7 +436,7 @@ const CLIENT_KEY_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
 // fields, announced by /health. The application reads it before relying on a
 // field an older relay would silently ignore (lib/dashboard-copilot.ts), so
 // the relay and the application can be deployed in any order.
-const CAPABILITIES = ["turnContext", "hqGuidance", "sheetsDirect", "toolAllowlist", "jobs", "figcraft", "photocraft", "voice", "adlib", "chatWarm", "moHq", ...(pilotBrowser.pilotConfigured() ? ["browser"] : []), ...(pilotBrowser.bridgeConfigured() ? ["myChrome"] : [])];
+const CAPABILITIES = ["turnContext", "hqGuidance", "sheetsDirect", "toolAllowlist", "jobs", "figcraft", "photocraft", "voice", "adlib", "chatWarm", "moHq", ...(pilotBrowser.pilotConfigured() ? ["browser"] : []), ...(pilotBrowser.bridgeConfigured() ? ["myChrome"] : []), ...(fastLoopOn() ? ["pilot"] : [])];
 // Detached turns (jobs) hold no HTTP response open: they may run longer than
 // a streamed one, up to this cap.
 const DETACHED_MAX_BUDGET_MS = Number(process.env.RELAY_DETACHED_MAX_BUDGET_MS || 15 * 60 * 1000);
@@ -1089,6 +1092,44 @@ async function handleChat(messages, allowedServers, accountScope, res, systemPro
     lock?.release();
     throw err;
   }
+}
+
+// ── Fast loop of « Mon Chrome » (server/pilot.mjs) ──────────────────────────
+// A request about the tab a person shares goes through it first; whatever it
+// cannot start or finish comes back to handleChat. MO_PILOT=0 switches it off.
+function fastLoopOn() { return pilotBrowser.bridgeConfigured() && !["0", "false", "off"].includes((process.env.MO_PILOT || "").trim().toLowerCase()); }
+const pilot = fastLoopOn() ? createPilot({
+  bridge: { act: tabBridge.bridgeAct, block: tabBridge.bridgeBlock, watch: tabBridge.watchBridge, onLinked: tabBridge.onLinked, linked: tabBridge.bridgeOf },
+  onBusy: () => { activeTurns += 1; let on = true; return () => { if (on) { on = false; activeTurns -= 1; } }; },
+  modelFor: (userId) => createPilotModel({
+    userId, pool: sessionPool, log: (m) => console.error(`[usage] pilot : ${m}`),
+    accounts: {
+      pick: () => maxAccounts.pickForStaff() ?? maxAccounts.HOST_ACCOUNT,
+      ok: (id) => !!maxAccounts.monitor(id) && !maxAccounts.monitor(id).exhausted(),
+      spawn: (id) => ({ cwd: RELAY_CLAUDE_CWD, env: { ...childBaseEnv(), TERM: "dumb", MAX_THINKING_TOKENS: "0", ...maxAccounts.envFor(id) }, stdio: ["pipe", "pipe", "pipe"] }),
+      refused: (id, text) => {
+        const token = id !== maxAccounts.HOST_ACCOUNT && /failed to authenticate|oauth access token|401/i.test(text);
+        if (!token && !looksLikeUsageLimit(text)) return false;
+        void maxAccounts.monitor(id)?.markExhausted(token ? `jeton refusé : ${text.slice(0, 120)}` : text);
+        return true;
+      },
+    },
+  }),
+}) : null;
+
+/** A detached turn: the fast loop when it is about the shared tab, else (or after it) the ordinary chat, on the same answer. */
+async function answerJob(body, chatOptions, sink) {
+  let messages = body.messages; let carried = null; let out = sink;
+  const ask = pilot && activeTurns < MAX_CONCURRENT_TURNS ? readPilot(body) : null;
+  if (ask) {
+    const r = await pilot.serve({ ...ask, sessionKey: typeof body.sessionKey === "string" ? body.sessionKey : "" }, sink);
+    if (r.answered) return;
+    carried = r.carried;
+    // What the fast loop did is unknown to this conversation: it travels with the message.
+    if (r.note) messages = messages.map((m, i) => (i === messages.length - 1 && typeof m.content === "string" ? { ...m, content: `${m.content}\n\n[Fait par toi dans l'onglet partagé depuis ta dernière réponse ici :\n${r.note}]` } : m));
+    if (r.writer.open) out = continueInto(sink, r.writer);
+  }
+  await handleChat(messages, body.allowedServers, body.accountScope, out, body.systemPrompt, body.budgetMs, body.dataScope, body.provider, { ...chatOptions, detached: true, ...(carried ? { carried } : {}) });
 }
 
 /** The per-turn options a /api/chat body carries (shared with /api/chat/warm). */
@@ -2159,7 +2200,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(202, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ jobId: job.id }));
         console.log(`[jobs] ${job.id} lancé (${job.meta.sessionKey ?? "sans session"})`);
-        handleChat(body.messages, body.allowedServers, body.accountScope, job.sink, body.systemPrompt, body.budgetMs, body.dataScope, body.provider, { ...chatOptions, detached: true })
+        answerJob(body, chatOptions, job.sink)
           .catch((err) => {
             console.error(`[jobs] ${job.id} échec avant lancement:`, err.message || err);
             failChat(job.sink, "La demande n'a pas pu être lancée (erreur interne du relay). Réessayez ; si l'erreur persiste, prévenez un administrateur.");
@@ -2171,6 +2212,16 @@ const server = http.createServer(async (req, res) => {
         failChat(res, "La demande n'a pas pu être lancée (erreur interne du relay). Réessayez ; si l'erreur persiste, prévenez un administrateur.");
       });
       return;
+    }
+
+    // The person is still speaking, their tab is shared: the fast loop starts thinking and holds everything (server/pilot.mjs).
+    if (url.pathname === "/api/pilot/early" && req.method === "POST") {
+      const reply = (status, json) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(json)); };
+      if (!authorized(req)) return reply(401, { error: "unauthorized" });
+      const body = await readBody(req).catch(() => null);
+      if (!pilot) return reply(200, { started: false, reason: "boucle rapide coupée" });
+      if (body?.cancel !== true && activeTurns >= MAX_CONCURRENT_TURNS) return reply(200, { started: false, reason: "relais occupé" });
+      return reply(200, pilot.early({ userId: body?.userId, boardId: String(body?.boardId ?? "").slice(0, 60), text: body?.text, recent: body?.recent, cancel: body?.cancel === true }));
     }
 
     // Detached turns: GET /api/jobs/:id?after=N replays the log past N then
