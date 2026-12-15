@@ -10,7 +10,7 @@
  *   it never calms down                 → `cap` ms, never more
  *   another page is loading             → the loading has its own limit (`load`), then the new page settles
  */
-export const PACE = Object.freeze({ first: 150, quiet: 80, cap: 1500, step: 30 });
+export const PACE = Object.freeze({ first: 250, quiet: 80, cap: 1500, step: 30 });
 /** Another page: an application writes itself in several goes, its silences are longer. */
 export const PAGE_PACE = Object.freeze({ load: 12_000, quiet: 400, first: 400, cap: 4000 });
 

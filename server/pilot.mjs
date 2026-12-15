@@ -79,6 +79,10 @@ export function continueInto(sink, writer) {
  * @param {object} d
  * @param {{ act: Function, block: (userId: string) => any, watch: Function, onLinked: Function, linked: (userId: string) => any }} d.bridge
  * @param {(userId: string) => any} d.modelFor  a createPilotModel per person
+ * @param {(m: string) => void} [d.log]
+ * @param {{ turns: number, ms: number, stuck: number }} [d.limits]
+ * @param {() => () => void} [d.onBusy]  a turn begins → to call when it ends
+ * @param {() => number} [d.now]
  */
 export function createPilot({ bridge, modelFor, log = (m) => console.log(`[pilot] ${m}`), limits, onBusy = () => () => undefined, now = Date.now }) {
   /** userId → { model, page, tab (the link the numbers belong to), run, early, notes } */

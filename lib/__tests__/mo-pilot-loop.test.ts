@@ -21,8 +21,8 @@ function fakeTab(items: El[], over: { url?: string; text?: string } = {}) {
         if (state.block) throw err(state.block.code, state.block.message);
         const e = state.items.find((x) => x.key === args.key);
         if (args.key && !e) throw err("changed", "Cet élément a changé depuis le relevé.");
-        const verdict = action === "click" ? judgeClick(e) : action === "type" ? judgeType(e, args.text as string, {}) : action === "press" ? judgeKey(args.key as string, state.focus) : { ok: true };
-        if (!verdict.ok) throw err((verdict as { code: string }).code, (verdict as { message: string }).message, (verdict as { label?: string }).label);
+        const verdict: { ok: boolean; code?: string; message?: string; label?: string } = action === "click" ? judgeClick(e) : action === "type" ? judgeType(e, args.text as string, {}) : action === "press" ? judgeKey(args.key as string, state.focus) : { ok: true };
+        if (!verdict.ok) throw err(verdict.code ?? "", verdict.message ?? "", verdict.label);
         if (!guard()) throw err("stopped", "Demande arrêtée");
         if (action === "type" && e) { e.value = String(args.text); state.focus = e; }
         played.push(`${action} ${e?.name ?? args.key ?? args.url ?? args.dy ?? args.ms}`);
@@ -166,9 +166,15 @@ describe("Boucle rapide — « fait » se vérifie", () => {
   it("clic sans réaction, ou chiffre jamais lu : pas de « fait »", async () => {
     const t = fakeTab([button("Suivant")]); t.state.moved = false;
     expect((await run(t, fakeModel(['click #1\ndone "Page suivante."', 'done "Page suivante."']))).outcome).toBe("unverified");
+    // The page answered after the wait: the relevé that checks « done » shows it.
+    const slow = fakeTab([button("Suivant")]); slow.state.moved = false; slow.state.after = () => { setTimeout(() => { slow.state.text = "Étape 2"; }, 0); }; slow.state.delay = 1;
+    const m = fakeModel(['click #1\ndone "Étape suivante ouverte."'], { gap: 10 }); expect((await run(slow, m)).outcome).toBe("done");
     expect((await run(fakeTab([button("Suivant")], { text: "Dépense 120 €" }), fakeModel(['done "Tu as dépensé 999 €."']))).outcome).toBe("unverified");
     expect((await run(fakeTab([button("Suivant")], { text: "Dépense 1 120,50 €" }), fakeModel(['done "Tu as dépensé 1 120,50 €."']))).outcome).toBe("answer");
     expect((await run(fakeTab([button("Suivant")], { text: "3 campagnes actives" }), fakeModel(['done "Il y a 3 campagnes actives."']))).outcome).toBe("answer");
+  });
+  it("« publié » ou « enregistré » ne se dit jamais comme fait ; « je n'ai pas publié » se dit", async () => {
+    for (const [text, outcome] of [["Le budget est enregistré.", "unverified"], ["C'est bon, la campagne est publiée.", "unverified"], ["Suivant ouvert, je n'ai pas publié la campagne.", "done"], ["Rien n'est publié.", "unverified"]]) expect((await run(fakeTab([button("Suivant")]), fakeModel([`click #1\ndone "${text}"`, `done "${text}"`]))).outcome, text).toBe(outcome);
   });
   it("deux tours sans avancer : modèle plus fort, puis il s'arrête honnêtement", async () => {
     const m = fakeModel(["je réfléchis"]); const r = await run(fakeTab([button("Suivant")]), m);

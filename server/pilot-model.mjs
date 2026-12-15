@@ -31,8 +31,11 @@ export const argsFor = (model) => [
 
 /**
  * @param {object} d
+ * @param {string} d.userId
  * @param {{ acquire: Function, warm: Function, warmAccount: Function }} d.pool
  * @param {{ pick: () => string, ok: (id: string) => boolean, spawn: (id: string) => object, refused: (id: string, text: string) => boolean }} d.accounts  `refused` marks an account that ran dry and says whether it did
+ * @param {{ quick: string, strong: string }} [d.models]
+ * @param {(m: string) => void} [d.log]
  */
 export function createPilotModel({ userId, pool, accounts, models = pilotModels(), log = () => undefined }) {
   /** The two sessions of this person. `run` = the request each has followed from its start. */

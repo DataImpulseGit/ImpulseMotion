@@ -22,12 +22,14 @@ export class PageText {
       if (!n) { n = this.next++; this.numbers.set(e.key, n); }
       this.byNumber.set(n, e);
     }
-    this.seen = `${this.seen} ${look.text} ${look.elements.map((e) => `${e.name} ${e.value ?? ""} ${e.row ?? ""}`).join(" ")}`.slice(-40_000);
+    this.seen = `${this.seen} ${look.text} ${look.scrollY ?? ""} ${look.height ?? ""} ${look.elements.map((e) => `${e.name} ${e.value ?? ""} ${e.row ?? ""}`).join(" ")}`.slice(-40_000);
   }
   get(n) { return this.byNumber.get(n) ?? null; }
   byKey(key) { return this.look?.elements.find((e) => e.key === key) ?? null; }
   /** A new request: what was seen before no longer proves anything, and the relevé goes whole. */
   restart() { this.whole(); this.seen = ""; }
+  /** What is on screen, to tell whether it moved between two relevés. */
+  mark() { return this.look ? JSON.stringify([this.look.url, this.look.text, this.look.scrollY, this.look.elements.map((e) => [e.key, e.name, e.value])]) : ""; }
   /** Somebody reads who saw nothing yet (new session, stronger model): the relevé goes whole, what was seen still counts. */
   whole() { this.sent = new Map(); this.sentText = ""; this.sentUrl = ""; }
 

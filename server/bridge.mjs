@@ -176,6 +176,7 @@ const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefin
  * Fast loop: `look` gives the elements themselves, each with its lasting `key`; `key` aims an action at one of them;
  * `light: true` gives the page's reaction instead of a relevé; `guard()` is asked at the last moment, after the
  * checks: false = the request was stopped meanwhile, nothing leaves.
+ * @param {string} userId @param {string} action @param {Record<string, any>} [args] @param {{ guard?: () => boolean }} [o]
  */
 export function bridgeAct(userId, action, args = {}, { guard = () => true } = {}) {
   const b = bridges.get(userId);
