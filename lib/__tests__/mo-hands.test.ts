@@ -135,6 +135,14 @@ describe("pincer : sélectionner, déplacer, déplacer la vue", () => {
     p.show([edge], 500); p.glide(pinch(edge), off, 100); p.show([pinch(off)], 100);
     expect(p.last.held).toBe("a"); void b;
   });
+  it("la main qui recule en ouvrant les doigts n'emmène plus la carte", () => {
+    const { b, p } = ready();
+    const at = on(p, 600, 450), to = { x: at.x - 0.08, y: at.y };
+    p.show([at], 300); p.show([pinch(at)], 100); p.glide(pinch(at), to, 300); p.show([pinch(to)], 400);
+    const x = b.drawn.get("a")!.x;
+    p.show([{ ...at, gap: 0.6 }], 200);
+    expect(b.log.places).toBe(1); expect(b.card("a").x).toBe(x);
+  });
   it("une carte fermée pendant qu'on la tient n'est pas remise", () => {
     const { b, p } = ready();
     const at = on(p, 600, 450);
@@ -363,7 +371,7 @@ describe("F3.9 — le tutoriel", () => {
   });
   it("hors du cadre, la carte déplacée ne valide pas", () => {
     const { t, p } = play(); t.skip(10_000); p.palm();
-    const from = place(t, p, 200, 160), to = place(t, p, 260, 160);
+    const from = place(t, p, 200, 160), to = place(t, p, 330, 160);
     p.show([from], 300); p.show([pinch(from)], 150); p.glide(pinch(from), to, 300); p.show([to], 300);
     expect(t.current).toBe("move"); expect(t.passed).toBe(false); expect(t.card.x).toBeGreaterThan(60);
   });

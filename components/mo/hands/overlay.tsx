@@ -22,7 +22,7 @@ export function HandsOverlay({ watch, place, boxOf }: { watch: UseHands["watch"]
   useEffect(() => {
     const el = root.current; if (!el) return;
     const part = <T extends Element>(name: string) => el.querySelector<T>(`[data-part="${name}"]`)!;
-    const hands = [0, 1].map((i) => { const g = part<SVGGElement>(`hand${i}`); return { g, ring: g.querySelector("circle")!, fingers: g.querySelector("g")!, line: g.querySelector("line")!, dots: g.querySelectorAll<SVGCircleElement>("g circle") }; });
+    const hands = [0, 1].map((i) => { const g = part<SVGGElement>(`hand${i}`), fingers = g.querySelector("g")!; return { g, ring: g.querySelector("circle")!, fingers, line: g.querySelector("line")!, dots: fingers.querySelectorAll("circle") }; });
     const palm = part<SVGGElement>("palm"), arc = palm.querySelectorAll("circle")[1], link = part<SVGLineElement>("link"), halo = part<HTMLDivElement>("halo"), label = part<HTMLDivElement>("label");
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let pinched = LEARN; try { pinched = Number(localStorage.getItem(LEARN_KEY) ?? 0); } catch { /* shown no more */ }

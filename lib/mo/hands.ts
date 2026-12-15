@@ -9,7 +9,7 @@
  * click. And nothing moves without a pinch, nor before an open palm has asked
  * for the hand; the mouse and the keyboard take it back at once (`input`).
  *
- * No threshold here was measured on real hands yet: they are all in
+ * No threshold here was tried in front of a real webcam yet: they are all in
  * HAND_DEFAULTS, to be tuned in one place.
  */
 
@@ -23,8 +23,11 @@ export const HAND_DEFAULTS = {
   fistAt: 1.2,
   /** The card aimed at is the one under the cursor this long before the fingers met. */
   aimBackMs: 80,
-  /** Palm: the four fingers straight, the thumb apart, still for a moment. */
-  straightAt: 1.6, palmOpenAt: 0.7, palmMs: 800, palmDrift: 0.15, palmLeaveMs: 150,
+  /**
+   * Palm: the four fingers straight, the thumb apart, still for a moment. Looser than the 1.6 / 0.7 first drawn: on
+   * photos, the model reads 1.63–1.94 for flat hands and 1.43–1.67 for an open hand held naturally.
+   */
+  straightAt: 1.45, palmOpenAt: 0.6, palmMs: 800, palmDrift: 0.15, palmLeaveMs: 150,
   /** Two pinches closer than this in time = zoom; later, the second one stretches the card held by the first. */
   togetherMs: 300,
   /** A pinch shorter and stiller than this only selects. */
@@ -168,6 +171,8 @@ export class Pinch {
     this.metAt = this.since; this.closed = true; this.armed = false; this.since = null;
     return "close";
   }
+  /** The fingers are parting: what the hand does meanwhile is the end of the gesture, not the gesture. */
+  get opening() { return this.closed && this.since !== null; }
   /** What it held is gone: the fingers must part before the next pinch. */
   disarm() { this.closed = false; this.armed = false; this.since = null; }
 }
@@ -503,7 +508,8 @@ export class HandsEngine {
     const g = this.g;
     if (!g) return null;
     const k = this.board.view().k || 1;
-    const dx = g.a.seenAt === t ? g.a.cur.x - g.a.prevCur.x : 0, dy = g.a.seenAt === t ? g.a.cur.y - g.a.prevCur.y : 0;
+    const leads = (tr: Track) => tr.seenAt === t && !tr.pinch.opening;
+    const dx = leads(g.a) ? g.a.cur.x - g.a.prevCur.x : 0, dy = leads(g.a) ? g.a.cur.y - g.a.prevCur.y : 0;
     switch (g.kind) {
       case "press": {
         if (d2(g.a.cur, g.from) < D.slopPx) return null;
@@ -521,7 +527,7 @@ export class HandsEngine {
         this.choose(g.hold);
         if (g.folded) return "Déplie la carte pour l'étirer";
         const b = g.b;
-        if (b.seenAt !== t) return g.axis ? sizeLabel(g.axis, g.value) : null;
+        if (!leads(b)) return g.axis ? sizeLabel(g.axis, g.value) : null;
         if (!g.axis) {
           const ox = b.free.x - g.from.x, oy = b.free.y - g.from.y;
           if (Math.hypot(ox, oy) < D.axisPx) return null;
@@ -535,7 +541,7 @@ export class HandsEngine {
         return sizeLabel(g.axis, g.value);
       }
       case "zoom": {
-        if (g.a.seenAt === t && g.b.seenAt === t) {
+        if (leads(g.a) && leads(g.b)) {
           // The real gap between the hands, in hand sizes: coming closer to the camera does not zoom. In screen px for the filter.
           const gap = g.filter.next(t, (d2(g.a.read.at, g.b.read.at) / ((g.a.read.size + g.b.read.size) / 2)) * (size.w / D.zone));
           if (!g.gap) g.gap = Math.max(1, gap);

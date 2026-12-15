@@ -17,22 +17,23 @@ const DOT: Record<HandsTone, string> = { muted: "bg-ui-muted", pos: "bg-ui-pos",
 /** A screen reader hears one change every two seconds at most. */
 const SAY_MS = 2000;
 
-export function HandsVignette({ hands, className }: { hands: UseHands; className?: string }) {
+export function HandsVignette({ hands, covered = 0, className }: { hands: UseHands; covered?: number; className?: string }) {
   const [small, setSmall] = useState(false);
   const { camera, status, trouble } = hands;
   const state = camera.phase === "starting" ? { text: "Préparation des mains…", tone: "muted" as const } : HANDS_STATUS[status];
+  const style = covered ? { right: covered } : undefined;
   const spoken = useSpoken(camera.phase === "on" ? state.text : "");
   const button = "rounded-full p-1 text-ui-fg2 hover:text-ui-fg hover:bg-ui-raised focus-visible:outline-2 focus-visible:outline-ui-accent-ink";
 
-  if (camera.phase === "error" || camera.phase === "cut") return <div data-mo-hands-vignette={camera.phase} className={`w-64 rounded-xl border border-ui-line bg-ui-bg/95 p-3 shadow-xl ${className ?? ""}`}><HandsTrouble hands={hands} onClose={hands.stop} /></div>;
+  if (camera.phase === "error" || camera.phase === "cut") return <div data-mo-hands-vignette={camera.phase} style={style} className={`w-64 rounded-xl border border-ui-line bg-ui-bg/95 p-3 shadow-xl ${className ?? ""}`}><HandsTrouble hands={hands} onClose={hands.stop} /></div>;
   if (small) return (
-    <button type="button" data-mo-hands-vignette="small" onClick={() => setSmall(false)} className={`inline-flex h-8 max-w-64 items-center gap-2 rounded-full border border-ui-line bg-ui-bg/95 px-3 text-[12px] text-ui-fg shadow-xl hover:bg-ui-raised ${className ?? ""}`} title="Revoir l'image de la caméra" aria-label={`Caméra allumée, ${state.text}. Revoir l'image`}>
+    <button type="button" data-mo-hands-vignette="small" style={style} onClick={() => setSmall(false)} className={`inline-flex h-8 max-w-64 items-center gap-2 rounded-full border border-ui-line bg-ui-bg/95 px-3 text-[12px] text-ui-fg shadow-xl hover:bg-ui-raised ${className ?? ""}`} title="Revoir l'image de la caméra" aria-label={`Caméra allumée, ${state.text}. Revoir l'image`}>
       <span className={`h-2 w-2 shrink-0 rounded-full ${DOT[state.tone]}`} /><Hand className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{state.text}</span>
     </button>
   );
   const note = trouble ? LIGHT_TEXT[trouble] : camera.slow ? SLOW_TEXT : null;
   return (
-    <section data-mo-hands-vignette="open" aria-label="Caméra des mains" className={`w-36 overflow-hidden rounded-xl border border-ui-line bg-ui-bg/95 shadow-xl lg:w-52 ${className ?? ""}`}>
+    <section data-mo-hands-vignette="open" style={style} aria-label="Caméra des mains" className={`w-48 overflow-hidden rounded-xl border border-ui-line bg-ui-bg/95 shadow-xl lg:w-52 ${className ?? ""}`}>
       <div className="flex items-center gap-1.5 py-1 pl-2.5 pr-1 text-[11px] text-ui-fg">
         {camera.phase === "starting" ? <Loader2 className="h-3 w-3 shrink-0 animate-spin" /> : <span className={`h-2 w-2 shrink-0 rounded-full ${DOT[state.tone]}`} />}
         <span className="min-w-0 flex-1 leading-tight">{state.text}</span>

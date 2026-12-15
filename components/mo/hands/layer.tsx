@@ -7,7 +7,7 @@ import { HandsOverlay } from "@/components/mo/hands/overlay";
 import { HandsVignette } from "@/components/mo/hands/vignette";
 import type { UseHands } from "@/components/mo/hands/use-hands";
 
-export function HandsLayer({ hands, stageRef }: { hands: UseHands; stageRef: RefObject<HTMLDivElement | null> }) {
+export function HandsLayer({ hands, stageRef, covered }: { hands: UseHands; stageRef: RefObject<HTMLDivElement | null>; /** Px of the right edge hidden under an open menu: the dot of the camera is never hidden. */ covered: number }) {
   // Read from the page itself: the card is where it is drawn, gesture, glide and fold included.
   const boxOf = useCallback((id: string) => {
     const stage = stageRef.current, key = CSS.escape(id);
@@ -21,7 +21,7 @@ export function HandsLayer({ hands, stageRef }: { hands: UseHands; stageRef: Ref
     <>
       {hands.camera.phase === "on" && <HandsOverlay watch={hands.watch} place="board" boxOf={boxOf} />}
       {/* Above the zoom buttons (components/mo/board.tsx), which step up on a narrow window. */}
-      <HandsVignette hands={hands} className="absolute right-5 bottom-36 min-[1640px]:bottom-16" />
+      <HandsVignette hands={hands} covered={covered} className="absolute z-20 right-5 bottom-36 min-[1640px]:bottom-16" />
     </>
   );
 }

@@ -37,7 +37,7 @@ export function HandsPanel({ hands }: { hands: UseHands }) {
   }, []);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-4">
-      <div ref={box} role="dialog" aria-modal="true" aria-labelledby="mo-hands-title" data-mo-hands-panel={hands.panel} className="w-full max-w-[760px] rounded-2xl border border-ui-line bg-ui-card text-ui-fg shadow-2xl">
+      <div ref={box} role="dialog" aria-modal="true" aria-labelledby="mo-hands-title" data-mo-hands-panel={hands.panel} className={`w-full ${hands.panel === "tutorial" ? "max-w-[760px]" : "max-w-[520px]"} rounded-2xl border border-ui-line bg-ui-card text-ui-fg shadow-2xl`}>
         {hands.panel === "tutorial" && hands.tutorial ? <Tutorial key="tutorial" hands={hands} tutorial={hands.tutorial} /> : <Welcome hands={hands} />}
       </div>
     </div>
@@ -99,7 +99,7 @@ function Tutorial({ hands, tutorial }: { hands: UseHands; tutorial: HandsTutoria
         {stopped ? <div className="flex aspect-[4/3] items-center rounded-xl border border-ui-line bg-ui-raised p-4"><HandsTrouble hands={hands} onClose={hands.closePanel} /></div> : (
           <div className="relative">
             <HandsPicture stream={hands.camera.stream} watch={hands.watch} className="aspect-[4/3] w-full rounded-xl border border-ui-line" />
-            <span className="absolute inset-x-2 top-2 truncate text-center text-[12px] text-ui-fg"><span className="rounded-full bg-ui-bg/85 px-2.5 py-1">{HANDS_STATUS[hands.status].text}</span></span>
+            <span className="absolute inset-x-2 top-2 flex justify-center text-[12px] text-ui-fg"><span className="rounded-full bg-ui-bg/85 px-2.5 py-1">{HANDS_STATUS[hands.status].text}</span></span>
             <span className="absolute inset-x-2 bottom-2 flex justify-center text-[11px] text-ui-fg2"><span className="inline-flex items-center gap-1.5 rounded-full bg-ui-bg/85 px-2.5 py-1"><Lock className="h-3 w-3" />Image traitée ici, jamais envoyée</span></span>
           </div>
         )}

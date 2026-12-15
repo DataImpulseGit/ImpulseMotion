@@ -1168,7 +1168,7 @@ export function MoPage() {
         {ghost && <MoGhostCard ghost={ghost} onRetry={() => { setGhost(null); void send(ghost.text, { via: lastVia.current }); }} onClose={() => setGhost(null)} />}
         {uploads.map((up) => <MoUploadCard key={up.id} up={up} onClose={() => { if (up.preview) URL.revokeObjectURL(up.preview); setUploads((u) => u.filter((x) => x.id !== up.id)); }} />)}
       </Board>
-      <HandsLayer hands={hands} stageRef={stageRef} />
+      <HandsLayer hands={hands} stageRef={stageRef} covered={space.overlay && space.rails.right ? 340 : 0} />
       </div>
 
       {/* Board toolbar: ranger · fit · shortcuts — and the undo toast after a removal */}
