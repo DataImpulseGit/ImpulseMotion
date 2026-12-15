@@ -114,7 +114,10 @@ export function MoDock() {
 
   const send = useCallback(async (text: string, via: MoVia) => {
     const t = text.trim();
-    if (!t || run) return;
+    if (!t) return;
+    // A turn started on /mo may still be working in the shared tab: « crée la campagne » is no longer their last sentence, whatever becomes of this one.
+    if (myChrome.sharing()) void fetch(`/api/mo/${boardId ?? "dock"}/early`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ newer: true, said: Date.now() }) }).catch(() => undefined);
+    if (run) return;
     const retry = { text: t, via };
     const asked = asksAloud(t);
     // The sharing goes on from page to page: « je prends la main » or « Mo, continue » mean the same here as on /mo.
@@ -194,7 +197,7 @@ export function MoDock() {
       showBubble({ you: t, mo: null, cards: 0, open: null, error: msg, retry });
       tell(msg, { failed: true });
     }
-  }, [run, ensureBoard, finish, showBubble, router, speech, tell]);
+  }, [run, boardId, ensureBoard, finish, showBubble, router, speech, tell]);
 
   const heard = useCallback((text: string) => { if (!isMumble(text)) void send(text, "voice"); }, [send]);
   const voice = useVoice(heard);

@@ -27,6 +27,7 @@ import { requireStaff } from "@/lib/auth-helpers";
 import { getAccountScope } from "@/lib/scope";
 import { listClientRegistry } from "@/lib/clients/registry";
 import { runningJobOf } from "@/lib/ai-jobs";
+import { relayNewerSentence } from "@/lib/relay-chat";
 import { parseFactoryIntent, parseFollowUpQuick, parseQuickIntent, targetIndexes, withClientAliases, type FactoryIntent, type IntentClient, type QuickFollowUp, type QuickResult } from "@/lib/mo/intents";
 import { parseVia, saidAt } from "@/lib/mo/consent";
 import { ActError, cardClientOf, cardPeriodOf } from "@/lib/mo/act";
@@ -76,7 +77,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     getAccountScope(guard.session),
   ]);
   if (!board) return NextResponse.json({ error: "not found" }, { status: 404 });
-  if (running) return NextResponse.json({ error: "Mo répond déjà." }, { status: 409 });
+  if (running) {
+    await relayNewerSentence(guard.session.userId, board.id);
+    return NextResponse.json({ error: "Mo répond déjà." }, { status: 409 });
+  }
   const registry = await listClientRegistry(scope);
   const clients = withClientAliases(registry.map((c) => ({ id: c.id, name: c.name, dashboardId: c.dashboardId, aliasIds: c.aliasIds })));
 

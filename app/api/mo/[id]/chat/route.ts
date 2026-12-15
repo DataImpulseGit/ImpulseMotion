@@ -16,7 +16,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireStaff } from "@/lib/auth-helpers";
-import type { RelayChatBody, RelayEffort, RelayMessage, RelayModel } from "@/lib/relay-chat";
+import { relayNewerSentence, type RelayChatBody, type RelayEffort, type RelayMessage, type RelayModel } from "@/lib/relay-chat";
 import { runningJobCount, runningJobOf, startAiJob } from "@/lib/ai-jobs";
 import { parseVia, saidAt } from "@/lib/mo/consent";
 import { missedTurns, previousTurn } from "@/lib/mo/belt-choice";
@@ -51,9 +51,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     moTurnContext(guard.session),
   ]);
   if (!board) return NextResponse.json({ error: "not found" }, { status: 404 });
-  if (running) return NextResponse.json({ error: "Mo répond déjà. Attends la fin de sa réponse.", jobId: running.id }, { status: 409 });
+  // Refused, the sentence is still the person's last one (the orb, another tab of the app): the right to « Créer la campagne » goes with it.
+  if (running) {
+    await relayNewerSentence(guard.session.userId, board.id, body.said);
+    return NextResponse.json({ error: "Mo répond déjà. Attends la fin de sa réponse.", jobId: running.id }, { status: 409 });
+  }
   // Counted while a stale job of this board may have been closing: counted again before refusing.
   if (runningCount >= MAX_RUNNING_JOBS_PER_USER && await runningJobCount(guard.session.userId) >= MAX_RUNNING_JOBS_PER_USER) {
+    await relayNewerSentence(guard.session.userId, board.id, body.said);
     return NextResponse.json({ error: `${MAX_RUNNING_JOBS_PER_USER} réponses sont déjà en cours sur ton compte. Attends qu'une se termine.` }, { status: 429 });
   }
 

@@ -13,7 +13,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireStaff } from "@/lib/auth-helpers";
-import { relayEarly } from "@/lib/relay-chat";
+import { relayEarly, relayNewerSentence } from "@/lib/relay-chat";
 import { previousTurn } from "@/lib/mo/belt-choice";
 import { pilotRecent } from "@/lib/mo/pilot";
 import { loadBoard, parseMoMessages } from "@/lib/mo/thread";
@@ -28,7 +28,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!moBrowserOpen()) return reply({ started: false });
   const { id } = await params;
   const body = (await req.json().catch(() => null)) as { message?: unknown; newer?: unknown; said?: unknown } | null;
-  if (body?.newer === true) { await relayEarly({ userId: guard.session.userId, boardId: id, text: "", recent: [], cancel: true, ...(typeof body.said === "number" ? { said: body.said } : {}) }); return reply({ started: false }); }
+  if (body?.newer === true) { await relayNewerSentence(guard.session.userId, id, body.said); return reply({ started: false }); }
   const message = typeof body?.message === "string" ? body.message.trim().slice(0, 1000) : "";
   if (!message) return reply({ error: "message requis" }, 400);
   const board = await loadBoard(id, guard.session.userId);

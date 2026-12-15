@@ -346,6 +346,16 @@ export async function relayEarly(body: { userId: string; boardId: string; text: 
   return r.ok && r.json.started === true;
 }
 
+/**
+ * The person said something else: « crée la campagne » said before no longer opens that click (server/pilot.mjs
+ * newerSentence). Called for every sentence that does not start a turn of its own (refused because Mo is busy, for
+ * instance): whatever becomes of it, it is their last one. Waited for, never an error for the caller.
+ */
+export async function relayNewerSentence(userId: string, boardId: string, said?: unknown): Promise<void> {
+  if (process.env.MO_BROWSER !== "1") return;
+  await relayEarly({ userId, boardId, text: "", recent: [], cancel: true, ...(typeof said === "number" ? { said } : {}) }).catch(() => undefined);
+}
+
 export async function relayDetach(body: RelayChatBody, jobMeta?: Record<string, unknown>): Promise<{ jobId: string } | { error: string }> {
   const r = await relayJson<{ jobId?: string }>("/api/chat", {
     method: "POST",
