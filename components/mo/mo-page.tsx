@@ -52,6 +52,10 @@ import { boardKey, isTypingIn } from "@/lib/mo/shortcuts";
 import { CARD_SIZES, COL_GAP, type MoBoardData, type MoCard, type MoCardPatch, type MoCardSpec } from "@/lib/mo/model";
 import { applySheetEdit, type SheetEdit } from "@/lib/mo/sheet";
 import { useMonthly } from "@/components/mo/use-monthly";
+import { useCreatives } from "@/components/mo/use-creatives";
+import { MoClients } from "@/components/mo/variations-body";
+import { shownItems } from "@/lib/mo/library";
+import { isVariationsCard } from "@/lib/mo/variations";
 import { MAX_UPLOAD_BYTES, cardClientOf, fileKindOf, isSheetCard, type SheetCard } from "@/lib/mo/act";
 import { linkAnchors, linkPath, rectOf, topZ, type ArrangeLayout, type Rect } from "@/lib/mo/geometry";
 import { myChrome } from "@/lib/mo/my-chrome";
@@ -380,9 +384,11 @@ export function MoPage() {
   // ── Sending ───────────────────────────────────────────────────────────
   // Clients of the viewer (names → ids) for the instant navigation path (lib/mo/intents.ts).
   const clientsRef = useRef<IntentClient[]>([]);
+  const [clientNames, setClientNames] = useState<IntentClient[]>([]);
   useEffect(() => {
     fetch("/api/clients").then((r) => (r.ok ? r.json() : { clients: [] })).then((j: { clients: Array<{ id: string; name: string; dashboardId: string | null; aliasIds?: string[] }> }) => {
       clientsRef.current = withClientAliases((j.clients ?? []).map((c) => ({ id: c.id, name: c.name, dashboardId: c.dashboardId, aliasIds: c.aliasIds ?? [] })));
+      setClientNames(clientsRef.current);
     }).catch(() => undefined);
   }, []);
 
@@ -418,6 +424,8 @@ export function MoPage() {
   const boardOrderRef = useRef<(text: string) => boolean>(() => false);
   /** « Active les mains », « éteins la caméra », « refais le tuto »: what Mo answers, null when it is something else. */
   const handsOrderRef = useRef<(text: string) => string | null>(() => null);
+  /** « Que les vidéos », over a card of Meta's library (components/mo/use-creatives.ts): what Mo answers, null when it is something else. */
+  const libraryOrderRef = useRef<(text: string) => string | null>(() => null);
   const clearNotice = useRef<() => void>(() => undefined);
   /** The chips on screen: « Naturalia » or « la deuxième » said out loud picks one. */
   const chipsRef = useRef<ComposerAsk | null>(null);
@@ -486,6 +494,8 @@ export function MoPage() {
       window.setTimeout(() => router.push(nav.path), 600);
       return;
     }
+    const filtered = libraryOrderRef.current(t);
+    if (filtered) { startTurn("act"); setLastSaid({ you: t, mo: filtered }); tell(filtered, { shown: true, asked }); return; }
     // « Valide 1 à 5 », « génère 8 visuels », « repropose » over the copies table of a fabrique: the server runs it, no model.
     // A verdict word (« valide la 3 ») goes to the copies table only when it is fresher than the creatives card at hand.
     const fx = parseFactoryIntent(t);
@@ -508,20 +518,24 @@ export function MoPage() {
       if (target) {
         setLastSaid({ you: t, mo: followUp.say });
         const turn = startTurn("act");
-        const hot = hotItem.current?.cardId === target.id ? hotItem.current.index : null;
+        // « La deuxième » is the second one on screen: a library card hides what its filters leave out.
+        const shown = shownItems(target);
+        const at = shown.indexOf(hotItem.current?.cardId === target.id ? hotItem.current.index : -1);
+        const pointed = (aim: Parameters<typeof targetIndexes>[0]) => targetIndexes(aim, shown.length, at < 0 ? null : at).map((k) => shown[k]);
+        const visuals = shown.slice(0, 8).map((i, k) => { const name = target.items[i].name; return { i, label: `${k + 1}. ${name.length > 28 ? `${name.slice(0, 27)}…` : name}` }; });
         if (followUp.kind === "creative_metrics") { void act({ action: "creative_metrics", cardId: target.id, ...(followUp.period ? { period: followUp.period } : {}), said: t }, { cardId: target.id, key: null }).then(withTurn(turn)); return; }
         if (followUp.kind === "publish") {
-          const idx = targetIndexes(followUp.target, target.items.length, hot)[0];
+          const idx = pointed(followUp.target)[0];
           if (idx !== undefined) { void act({ action: "publish_prepare", cardId: target.id, item: idx, said: t }, { cardId: target.id, key: `item:${idx}:publish` }).then(withTurn(turn)); return; }
-          setChoice({ question: "Laquelle je publie ?", chips: target.items.slice(0, 8).map((it, i) => ({ label: `${i + 1}. ${it.name.length > 28 ? it.name.slice(0, 27) + "…" : it.name}`, onPick: () => { setChoice(null); void act({ action: "publish_prepare", cardId: target.id, item: i, said: t }, { cardId: target.id, key: `item:${i}:publish` }).then(withTurn(turn)); } })) });
+          setChoice({ question: "Laquelle je publie ?", chips: visuals.map(({ i, label }) => ({ label, onPick: () => { setChoice(null); void act({ action: "publish_prepare", cardId: target.id, item: i, said: t }, { cardId: target.id, key: `item:${i}:publish` }).then(withTurn(turn)); } })) });
           tell("Laquelle je publie ?", { question: true });
           return;
         }
         const verdict = followUp.verdict;
         const runVerdict = (i: number) => act({ action: "verdict", cardId: target.id, item: i, verdict, said: t }, { cardId: target.id, key: `item:${i}:${verdict === "keep" ? "keep" : "cut"}` }).then(withTurn(turn));
-        const idxs = targetIndexes(followUp.target, target.items.length, hot);
+        const idxs = pointed(followUp.target);
         if (idxs.length) { (async () => { for (const i of idxs) await runVerdict(i); })(); return; }
-        setChoice({ question: verdict === "keep" ? "Laquelle je garde ?" : "Laquelle je coupe ?", chips: target.items.slice(0, 8).map((it, i) => ({ label: `${i + 1}. ${it.name.length > 28 ? it.name.slice(0, 27) + "…" : it.name}`, onPick: () => { setChoice(null); void runVerdict(i); } })) });
+        setChoice({ question: verdict === "keep" ? "Laquelle je garde ?" : "Laquelle je coupe ?", chips: visuals.map(({ i, label }) => ({ label, onPick: () => { setChoice(null); void runVerdict(i); } })) });
         tell(verdict === "keep" ? "Laquelle je garde ?" : "Laquelle je coupe ?", { question: true });
         return;
       }
@@ -545,7 +559,8 @@ export function MoPage() {
     const hintClient = hint ? cardClientOf(hint, clientsRef.current) : null;
     setBoard((b) => (b ? { ...b, messages: [...b.messages, { role: "user", content: t, at: new Date().toISOString() }] } : b));
     // The copies table is rewritten in place: no ghost for a fabrique step.
-    if (!factory && !hqCard) placeGhost(t, plan, hintClient);
+    // The Variations card lands beside its visual, within a second or two: no ghost either.
+    if (!factory && !hqCard && plan?.kind !== "more_like_this") placeGhost(t, plan, hintClient);
     // « Les créas de Cours Legendre cette semaine », « le CPA de Naturalia ce mois-ci » : the app runs the tool itself, no model, 3 seconds.
     if (plan || factory) {
       const turn = startTurn("quick");
@@ -554,7 +569,7 @@ export function MoPage() {
       if (announce) setLastSaid({ you: t, mo: announce });
       setRun({ jobId: `quick:${(factory?.fx ?? plan)!.kind}`, startedAt: now, activity: INITIAL_ACTIVITY });
       try {
-        const res = await fetch(`/api/mo/${board.id}/quick`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, ...said, ...(hint ? { cardId: hint.id } : {}), retried }) });
+        const res = await fetch(`/api/mo/${board.id}/quick`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, ...said, ...(hint ? { cardId: hint.id, ...(hotItem.current?.cardId === hint.id ? { item: hotItem.current.index } : {}) } : {}), retried }) });
         if (res.status === 200) {
           const j = (await res.json()) as QuickResponse;
           setRun(null);
@@ -823,7 +838,9 @@ export function MoPage() {
     const sel = creatives.filter((c) => selectedRef.current.has(c.id));
     if (sel.length === 1) return sel[0];
     const latest = (list: typeof creatives) => [...list].sort((a, c) => (c.at > a.at ? 1 : c.at < a.at ? -1 : 0))[0] ?? null;
-    return latest(creatives.filter((c) => freshRef.current.has(c.id))) ?? latest(creatives);
+    // A Variations form with nothing made yet has no visual to point at.
+    const filled = creatives.filter((c) => c.items.length > 0 || !isVariationsCard(c));
+    return latest(filled.filter((c) => freshRef.current.has(c.id))) ?? latest(filled);
   }, []);
 
   /** The card an export to Google Sheets is about (table, KPI, creatives): the one selected, else the freshest, else the latest on the board. */
@@ -882,7 +899,8 @@ export function MoPage() {
   }, [loadBoard, router, setActing, tell]);
 
   const onItemAction = useCallback((cardId: string, index: number, action: CreativeAction) => {
-    const body: Record<string, unknown> = action === "keep" || action === "cut" ? { action: "verdict", verdict: action } : action === "metrics" ? { action: "creative_metrics" } : action === "figcraft" || action === "photocraft" ? { action: "open_editor", editor: action } : action === "drive" ? { action: "drive" } : { action: "publish_prepare" };
+    const item = boardStateRef.current?.cards.find((c): c is Extract<MoCard, { type: "creatives" }> => c.id === cardId && c.type === "creatives")?.items[index];
+    const body: Record<string, unknown> = action === "variations" ? { action: "variations_open", ...(item?.adId ? { adId: item.adId } : {}), ...(item?.assetId ? { assetId: item.assetId } : {}) } : action === "keep" || action === "cut" ? { action: "verdict", verdict: action } : action === "metrics" ? { action: "creative_metrics" } : action === "figcraft" || action === "photocraft" ? { action: "open_editor", editor: action } : action === "drive" ? { action: "drive" } : { action: "publish_prepare" };
     void act({ ...body, cardId, item: index }, { cardId, key: `item:${index}:${action}` });
   }, [act]);
   /** A table worked like a spreadsheet: shown at once (same pure function as the server), then saved — edits of one board go up in order. */
@@ -897,6 +915,11 @@ export function MoPage() {
 
   /** The monthly workshop: its texts, its writing, its deck and its sharing (components/mo/use-monthly.ts). */
   const onMonthly = useMonthly({ boardRef: boardStateRef, setBoard, setError, act });
+
+  /** Meta's library and the Variations card: filters, readings, the form and its button (components/mo/use-creatives.ts). */
+  const sayCreatives = useCallback((text: string, failed?: boolean) => { if (!failed) setLastSaid((s) => ({ you: s?.you ?? "", mo: text })); tell(text, failed ? { failed: true } : { shown: true }); }, [tell]);
+  const creatives = useCreatives({ board, boardRef: boardStateRef, selectedRef, setBoard, setError, say: sayCreatives });
+  libraryOrderRef.current = creatives.order;
 
   /** A write prepared for HQ: the click is the agreement to what the card shows. */
   const onHqDraft = useCallback((cardId: string, digest: string | null) => { void act(digest ? { action: "hq_confirm", cardId, digest } : { action: "hq_cancel", cardId }, { cardId, key: "hq" }); }, [act]);
@@ -1150,12 +1173,14 @@ export function MoPage() {
             onSelect={onSelect} onToggle={onToggle} onMenu={onFrameMenu} onOpenPage={onFrameOpenPage} />
         ))}
         {ghostFrame && <MoGhostFrame rect={ghostFrame.rect} name={ghostFrame.name} color={ghostFrame.color} />}
+        <MoClients value={clientNames}>
         {sortedCards.map((c) => (
           <MoCardView key={c.id} card={c} fresh={fresh.has(c.id)} delayMs={(freshOrder.get(c.id) ?? 0) * 60} selected={selected.has(c.id)} refTitle={c.ref ? titles.get(c.ref) ?? null : null} getK={getK}
             onMove={onMove} onMoveEnd={onMoveEnd} onResizeStart={onResizeStart} onResize={onResize} onResizeEnd={onResizeEnd}
             onFront={onFront} onSelect={onSelect} onToggle={onToggle} onClose={onClose} onFocusRef={onFocusRef} onHoverRef={onHoverRef} onAnswer={onAnswer}
-            onItemAction={onItemAction} onItemHover={onItemHover} onConfirmPublish={onConfirmPublish} onTableEdit={onTableEdit} onMonthly={onMonthly} onHqDraft={onHqDraft} onCardAction={onCardAction} busy={acting?.cardId === c.id ? acting.key : null} />
+            onItemAction={onItemAction} onItemHover={onItemHover} onConfirmPublish={onConfirmPublish} onTableEdit={onTableEdit} onMonthly={onMonthly} onCreative={creatives.onOp} onHqDraft={onHqDraft} onCardAction={onCardAction} busy={acting?.cardId === c.id ? acting.key : creatives.busyOf(c.id)} />
         ))}
+        </MoClients>
         {ghost && <MoGhostCard ghost={ghost} onRetry={() => { setGhost(null); void send(ghost.text, { via: lastVia.current }); }} onClose={() => setGhost(null)} />}
         {uploads.map((up) => <MoUploadCard key={up.id} up={up} onClose={() => { if (up.preview) URL.revokeObjectURL(up.preview); setUploads((u) => u.filter((x) => x.id !== up.id)); }} />)}
       </Board>

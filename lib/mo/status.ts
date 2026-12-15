@@ -33,6 +33,7 @@ export const MO_STATUS = {
   slides: "je crée le Google Slides",
   share: "je prépare le partage",
   access: "je donne l'accès",
+  variations: "je prépare les variations",
 } as const;
 
 export type MoStatusKey = keyof typeof MO_STATUS;
@@ -45,6 +46,7 @@ export function toolStatusKey(name: string | null | undefined): MoStatusKey {
     const tool = n.slice("mcp__mo__".length);
     if (/^(creatives|metrics|creative_metrics)/.test(tool)) return "warehouse";
     if (/^(competitor_ads|keep_template)/.test(tool)) return "library";
+    if (/^variations_open/.test(tool)) return "variations";
     if (/^(generate_creatives|factory_generate)/.test(tool)) return "generate";
     if (/^(factory_propose|factory_approve|factory_variations)/.test(tool)) return "copy";
     if (/^factory_publish/.test(tool)) return "publish";
@@ -70,6 +72,9 @@ export function actStatusLabel(action: string): string {
     case "open_editor": return MO_STATUS.editor;
     case "drive": return MO_STATUS.drive;
     case "competitor_ads": return MO_STATUS.library;
+    case "library_read": return MO_STATUS.library;
+    case "variations_open": return MO_STATUS.variations;
+    case "variations_generate": return MO_STATUS.generate;
     case "publish_prepare": return MO_STATUS.publish;
     case "publish_confirm": return MO_STATUS.send;
     case "upload": return MO_STATUS.upload;
@@ -85,7 +90,8 @@ export function actStatusLabel(action: string): string {
 
 /** The action behind a quick intent (lib/mo/intents.ts kinds). */
 export function quickStatusKey(kind: string): MoStatusKey {
-  if (kind === "more_like_this" || kind === "generate_creatives" || kind === "factory_generate") return "generate";
+  if (kind === "more_like_this") return "variations";
+  if (kind === "generate_creatives" || kind === "factory_generate") return "generate";
   if (kind === "factory_approve" || kind === "factory_repropose") return "copy";
   if (kind === "competitor_ads") return "library";
   if (kind === "hq_skills") return "hq";
@@ -112,3 +118,6 @@ export function moStatusLabel(activity: ActivityState | null | undefined, path: 
       return MO_STATUS.think;
   }
 }
+
+/** The seconds after the status line; Meta's library, slow on its first reading, says so instead of looking stuck. */
+export const waitedLabel = (label: string, seconds: number): string => (seconds < 3 ? "" : ` · ${seconds} s${label === MO_STATUS.library && seconds >= 25 ? " · c'est plus long que d'habitude, je continue" : ""}`);

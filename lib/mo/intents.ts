@@ -7,6 +7,8 @@
  */
 
 import { monthLabel } from "@/lib/mo/monthly";
+import { LIBRARY_BRANDS_MAX, brandList } from "@/lib/mo/library";
+import { readLibraryAsk, saysLibrary, type LibraryFilters } from "@/lib/mo/library-intents";
 import { readMonthlyShare, readMonthlyStart, type MonthlyShare, type MonthlyStart } from "@/lib/mo/monthly-intents";
 
 export interface IntentClient { id: string; name: string; dashboardId?: string | null; aliases?: string[]; /** Other registry ids of the same client (lib/clients/registry.ts aliasIds). */ aliasIds?: string[] }
@@ -170,7 +172,7 @@ export function parseNavIntent(text: string, clients: IntentClient[]): NavIntent
   if (!t || t.length > 140) return null;
   const verb = t.match(NAV_VERBS)?.[1];
   if (!verb) return null;
-  if (DATA_WORDS.test(t) || parseMonthlyStart(text, clients)) return null;
+  if (DATA_WORDS.test(t) || saysLibrary(t) || asksVariations(t) || parseMonthlyStart(text, clients)) return null;
   const client = matchClientName(t, clients);
   // Remove the client's name to judge the rest of the sentence.
   const rest = client ? stripClientName(t, client) : t;
@@ -259,7 +261,8 @@ export function parseQuickIntent(text: string, clients: IntentClient[]): QuickRe
   const t = fold(text);
   if (!t || t.length > 160 || NOT_QUICK.test(t)) return null;
   // « les pubs du concurrent X pour <client> »: the competitor's ads, not the client's (parseFollowUpQuick).
-  if (/\bconcurren/.test(t)) return null;
+  // « … dans la bibliothèque » is Meta's library, whoever is named; « les pubs de Greenweez et Naturalia » too.
+  if (/\bconcurren/.test(t) || saysLibrary(t) || asksVariations(t) || namesOtherBrand(text, t, clients)) return null;
   const client = matchClientName(t, clients);
   const rest = client ? t.replace(fold(client.name), " ").replace(/\s+/g, " ") : t;
   const period = PERIOD_WORDS.find(([re]) => re.test(rest));
@@ -302,6 +305,14 @@ export function parseQuickIntent(text: string, clients: IntentClient[]): QuickRe
     return { kind: "metrics", client, args, say: `Voilà les chiffres de ${client.name} ${label}${by ? `, par ${by === "campaign" ? "campagne" : by === "adset" ? "ensemble" : "format"}` : ""}.`, periodLabel: label };
   }
   return null;
+}
+
+/** « Les pubs de Greenweez et Naturalia » : a client beside a brand that is not one (written as a name) — the warehouse has only the client's. */
+function namesOtherBrand(text: string, t: string, clients: IntentClient[]): boolean {
+  const tail = t.match(/\b(?:pubs?|publicites?|annonces?)\s+(?:de|du|des|d)\s+(.+)$/)?.[1];
+  if (!tail || METRIC_WORDS.test(t) || PERIOD_WORDS.some(([re]) => re.test(t))) return false;
+  const brands = splitBrands(text, tail);
+  return brands.length > 1 && brands.some((b) => /^[A-Z0-9À-Ý]/.test(b) && !matchClientName(b, clients));
 }
 
 const sortedClients = (clients: IntentClient[]) => [...clients].sort((a, b) => a.name.localeCompare(b.name, "fr"));
@@ -400,12 +411,12 @@ export function targetIndexes(target: FollowUpTarget, count: number, hot: number
 // ── Follow-ups that need the server (card at hand + warehouse / generation / Ad Library), still without the model ──
 
 export type QuickFollowUp =
-  /** « Deux autres comme ça (en jaune) » : new visuals inspired by the fresh / selected creatives card. */
-  | { kind: "more_like_this"; n: number; style: string; say: string }
+  /** « Deux autres comme ça (en jaune) », « décline la deuxième pour Naturalia » : the Variations card, filled in. Generates nothing (lib/mo/variations.ts). */
+  | { kind: "more_like_this"; n: number; style: string; target?: FollowUpTarget; client?: IntentClient; say: string }
   /** « Compare avec la semaine d'avant » : the figures of the named period beside the KPI card at hand. */
   | { kind: "compare"; period: QuickPeriod | "previous"; periodLabel: string; client: IntentClient | null; say: string }
-  /** « Montre les pubs de La Fourche », « les concurrents de Naturalia » : the Meta Ad Library (brands named, or the client's known competitors). */
-  | { kind: "competitor_ads"; brands: string[]; client: IntentClient | null; say: string }
+  /** « Montre les pubs de La Fourche », « les concurrents de Naturalia » : the Meta Ad Library (lib/mo/library-intents.ts). */
+  | ({ kind: "competitor_ads"; brands: string[]; client: IntentClient | null; /** The client's own ads, in Meta's library. */ own?: true; say: string } & LibraryFilters)
   /** « Quels skills a l'agence ? », « liste les skills monthly » : the list the relay already holds. `query` = what is left of the sentence. */
   | { kind: "hq_skills"; query: string; say: string }
   /** « Partage-le à claire@… » : the sharing panel of the monthly, filled in (lib/mo/monthly-intents.ts). Shares nothing. */
@@ -417,15 +428,17 @@ export type QuickFollowUp =
 const SKILLS_ASK = /^(?:(?:mo|dis moi|stp) )*(?:(?:montre|affiche|liste|donne|sors|fais voir)(?: moi)?|quels? (?:sont|est)|quels?|on a quoi comme|c est quoi|tu as quoi comme|il y a quoi comme)(?: (?:la liste|les?|des?|tous|toutes|nos|mes|tes))* skills?\b(.*)$/;
 const SKILLS_FILLER = /\b(?:de l agence|de l equipe|de hq|dans hq|sur hq|hq|disponibles?|tu as|as tu|on a|a t on|a l agence|avons nous|existent|il y a|y a t il|pour|sur|les?|la|des?|du|stp|s il te plait|merci|qui|parlent?|en ce moment)\b/g;
 
-const MAKE_VERBS = /\b(cree|crees|creer|creons|fais|fait|faire|faisons|genere|generes|generer|generons|propose|proposes|refais|refaire|sors|produis|ponds|imagine|decline|declines|decliner|encore|il m en faut|j en veux|je veux|donne)\b/;
+const MAKE_VERBS = /\b(cree|crees|creer|creons|fais|fait|faire|faisons|genere|generes|generer|generons|propose|proposes|refais|refaire|sors|produis|ponds|imagine|decline|declines|decliner|encore|il m en faut|j en veux|je veux|donne|veux|decline)\b/;
+/** « Décline », « des variations » : more visuals from one that exists — unless it is a figure that varies. */
+const DECLINE = /\b(declines?|decliner|declinez|declinons|variations?|variantes?|declinaisons?)\b/;
+export function asksVariations(t: string): boolean {
+  if (!DECLINE.test(t) || METRIC_WORDS.test(t) || /\b(pourquoi|explique|rapport|courbe|graphique|textes?|copys?|mails?)\b/.test(t)) return false;
+  return /\b(declines?|decliner|declinez|declinons)\b/.test(t) || MAKE_VERBS.test(t) || CREA_WORDS.test(t) || COUNT_WORDS.test(t) || /\b(lance|prepare|ouvre|montre|veux)\b/.test(t) || t.split(" ").length <= 4;
+}
 const LIKE_THIS = /\b(comme ca|comme celle (la|ci)|comme celles (la|ci)|dans le meme esprit|du meme genre|dans le meme style|du meme style|similaires?|pareils?|pareilles?|variantes?|declinaisons?|la meme|les memes|dans cette veine|sur ce modele|sur cette base|a partir de (ca|celle (la|ci)|celles (la|ci))|qui font ca|comme (la|les) (premiere|deuxieme|derniere|precedente)s?)\b/;
 const COUNT_WORDS = /\b(un|une|deux|trois|quatre|1|2|3|4|d autres|des autres|autres?|plusieurs)\b/;
 const COMPARE_WORDS = /\b(compare|compares|comparer|comparons|comparaison|versus|vs|par rapport a|par rapport au|et (la |le )?(semaine|mois) d avant|c etait comment|face a)\b/;
 const PREVIOUS_WORDS = /\b(periode d avant|periode precedente|d avant|precedente?|avant)\b/;
-const BRAND_ADS = /\b(pubs?|publicites?|annonces?|ads|campagnes?)\s+(?:de|du|des|d)\s+(.+)$/;
-// « pubs du concurrent Greenweez pour Naturalia » (the chips Mo offers, lib/competitors-core.ts competitorChips): the brand and the client.
-const COMPETITOR_FOR = /\bconcurrents?\s+(.+)\s+(?:pour|de|du|d|chez)\s+(.+)$/;
-const COMPETITORS_OF = /\b(?:concurrents?|concurrence|competiteurs?|competition)\s+(?:de|du|des|d|chez|pour)\s+(.+)$/;
 const EXTRA_PERIODS: Array<[RegExp, QuickPeriod, string]> = [[/\b(mois d avant|mois precedent)\b/, "last_month", "le mois dernier"], [/\b(semaine d avant|semaine precedente)\b/, "last_week", "la semaine dernière"]];
 
 /**
@@ -456,42 +469,43 @@ export function parseFollowUpQuick(text: string, clients: IntentClient[]): Quick
     return null;
   }
 
-  // More visuals like the ones on the card.
+  // More visuals like the ones on the card, or variations of one of them.
   const makes = MAKE_VERBS.test(t);
   const like = LIKE_THIS.test(t);
   const count = t.match(COUNT_WORDS);
-  if ((like && (makes || count)) || (makes && count && /\bautres?\b/.test(t))) {
+  const declines = asksVariations(t);
+  if (declines || (like && (makes || count)) || (makes && count && /\bautres?\b/.test(t))) {
     if (/\b(chiffres?|metrics?|rapport|tableau)\b/.test(t)) return null;
-    const num = count ? SMALL_NUMBERS[count[1]] : undefined;
-    const n = Math.min(4, Math.max(1, num ?? (/\b(une|un|variante|la meme)\b/.test(t) ? 1 : 2)));
-    // What is left once the verb, the count and « comme ça » are removed is the style asked (« en jaune », « plus sobre »).
-    const style = t.replace(new RegExp(MAKE_VERBS.source, "g"), " ").replace(new RegExp(LIKE_THIS.source, "g"), " ").replace(new RegExp(COUNT_WORDS.source, "g"), " ").replace(/\b(m en|moi|nous en|s il te plait|stp|mo|hello|salut|ok|ca|celle (la|ci)|celles (la|ci)|qui font)\b/g, " ").replace(/\s+/g, " ").trim();
-    return { kind: "more_like_this", n, style: style.length >= 3 ? style : "", say: n === 1 ? "Je prépare une variante, trente secondes." : `Je prépare ${n === 2 ? "deux" : n === 3 ? "trois" : "quatre"} visuels, trente secondes.` };
+    // Who for, then which one, then how many: « décline la deuxième en trois versions pour Naturalia ».
+    const pour = t.match(/\s(?:pour|chez)\s+(.+)$/);
+    const client = pour ? matchClientName(pour[1], clients) : null;
+    const said = client ? t.slice(0, pour!.index).trim() : t;
+    const target = variationTarget(said);
+    const bare = said.replace(ORDINAL_PHRASE, " ");
+    const many = bare.match(COUNT_WORDS);
+    const num = many ? SMALL_NUMBERS[many[1]] : undefined;
+    const n = Math.min(4, Math.max(1, num ?? (/\b(une|un|variante|la meme)\b/.test(bare) ? 1 : 2)));
+    // What is left once the verb, the count, the visual and « comme ça » are removed is the style asked (« en jaune », « plus sobre »).
+    const style = bare.replace(new RegExp(MAKE_VERBS.source, "g"), " ").replace(new RegExp(LIKE_THIS.source, "g"), " ").replace(new RegExp(DECLINE.source, "g"), " ").replace(new RegExp(COUNT_WORDS.source, "g"), " ")
+      .replace(/\b(m en|moi|nous en|s il te plait|stp|mo|hello|salut|ok|ca|celle (la|ci)|celles (la|ci)|qui font|fais|en (des|de)|(cette|ce|la|le|les|des|de la|du|de|d) (creas?|pubs?|visuels?|images?|annonces?)|versions?|prepare|lance|tu peux|peux tu|je)\b/g, " ").replace(/\s+/g, " ").trim()
+      .replace(/^(?:(?:des|de|du|d|en|la|le|les|a partir) )*(?:des|de|du|d|en|la|le|les)$/, "");
+    return { kind: "more_like_this", n, style: style.length >= 3 ? style : "", ...(target ? { target } : {}), ...(client ? { client } : {}), say: "Je prépare la carte des variations." };
   }
 
-  // The ads of a brand (Ad Library) or the competitors of a client.
-  const named = t.match(COMPETITOR_FOR);
-  if (named && !/^(de|du|d|des|pour|chez)\b/.test(named[1])) {
-    const client = matchClientName(named[2], clients);
-    const brands = client ? splitBrands(text, named[1], { whole: true }) : [];
-    // Another client of the agency can be the competitor named (« concurrent La Fourche pour Naturalia »), the client itself cannot.
-    if (client && brands.length && !brands.some((b) => fold(b) === fold(client.name))) return { kind: "competitor_ads", brands, client, say: `Je cherche les pubs de ${brands.join(" et ")} dans la bibliothèque Meta, quinze secondes.` };
-  }
-  const comp = t.match(COMPETITORS_OF);
-  if (comp) {
-    const client = matchClientName(comp[1], clients);
-    if (client) return { kind: "competitor_ads", brands: [], client, say: `Je cherche les concurrents de ${client.name} dans la bibliothèque Meta.` };
-    const brands = splitBrands(text, comp[1]);
-    return brands.length ? { kind: "competitor_ads", brands, client: null, say: `Je cherche les pubs de ${brands.join(" et ")}.` } : null;
-  }
-  const ads = t.match(BRAND_ADS);
-  if (ads && /\b(montre|affiche|cherche|regarde|sors|voir|vois|trouve|donne|liste|fais voir|je veux|il me faut|ouvre|quelles?)\b/.test(t)) {
-    const brands = splitBrands(text, ads[2]);
-    if (!brands.length) return null;
-    if (matchClientName(brands.join(" "), clients)) return null; // a client's own ads: the warehouse (parseQuickIntent)
-    return { kind: "competitor_ads", brands, client: matchClientName(t.replace(ads[2], " "), clients), say: `Je cherche les pubs de ${brands.join(" et ")} dans la bibliothèque Meta, quinze secondes.` };
-  }
-  return null;
+  const library = readLibraryAsk(text, t, { one: (x) => matchClientName(x, clients), nameOf: (c) => c.name, split: splitBrands, fold });
+  return library ? { kind: "competitor_ads", ...library } : null;
+}
+
+const ORDINAL_PHRASE = /\b(?:la|le|numero|n) \d{1,2}\b|\b(?:(?:de|a partir de|d apres|sur) )?(?:la|le|l|les|cette|ce)? ?(?:premiere?s?|deuxiemes?|secondes?|troisiemes?|quatriemes?|cinquiemes?|sixiemes?|septiemes?|huitiemes?|neuviemes?|dixiemes?|onziemes?|douziemes?|dernieres?)(?: (?:creas?|pubs?|visuels?|images?))?\b/g;
+/** The visual a variation starts from, when the sentence names it; nothing for « comme ça ». */
+function variationTarget(t: string): FollowUpTarget | null {
+  if (/\bdernieres?\b/.test(t)) return { which: "last", count: 1 };
+  const ord = ORDINALS.find(([re]) => re.test(t.replace(/\b\d{1,2}\b(?! ?(?:e|eme|ere)\b)/g, " ")));
+  if (ord) return { which: "index", index: ord[1] };
+  // « la 3 » names a visual, « 3 autres » counts.
+  const digit = t.match(/\b(?:la|le|numero|n) (\d{1,2})\b/);
+  if (digit && Number(digit[1]) >= 1) return { which: "index", index: Number(digit[1]) - 1 };
+  return THIS_ONE.test(t) ? { which: "this" } : null;
 }
 
 /** The brand names in the tail of a sentence, with the case the person typed (« La Fourche et Aroma-Zone » → two brands). */
@@ -511,7 +525,7 @@ export function splitBrands(original: string, foldedTail: string, opts: { whole?
   }
   kept = kept ?? tailWords.map((w) => w.charAt(0).toUpperCase() + w.slice(1));
   // `whole`: one brand, « Nature et Découvertes » stays one name.
-  return kept.join(" ").replace(/[?.!…]+$/g, "").split(opts.whole ? /\s*,\s*/ : /\s*(?:,|\bet\b|&|\/)\s*/i).map((b) => b.trim()).filter((b) => b.length >= 2 && b.length <= 40).slice(0, 3);
+  return kept.join(" ").replace(/[?.!…]+$/g, "").split(opts.whole ? /\s*,\s*/ : /\s*(?:,|\bet\b|&|\/)\s*/i).map((b) => b.trim()).filter((b) => b.length >= 2 && b.length <= 40).slice(0, LIBRARY_BRANDS_MAX);
 }
 
 /** The sentence completed with the chip picked, ready for the quick path again. */
@@ -542,9 +556,9 @@ export function orderClientCandidates(candidates: IntentClient[], cards: Array<{
 export function ghostTitle(text: string, quick: QuickResult | QuickFollowUp | null): string {
   if (quick && quick.kind === "creatives") return `Créas ${quick.client.name} · ${quick.periodLabel}`;
   if (quick && quick.kind === "metrics") return `Chiffres ${quick.client.name} · ${quick.periodLabel}`;
-  if (quick && quick.kind === "more_like_this") return `${quick.n} visuel${quick.n > 1 ? "s" : ""} en préparation`;
+  if (quick && quick.kind === "more_like_this") return "Variations";
   if (quick && quick.kind === "compare") return `Chiffres · ${quick.periodLabel}`;
-  if (quick && quick.kind === "competitor_ads") return quick.brands.length ? `Pubs ${quick.brands.join(" et ")}` : `Concurrents de ${quick.client?.name ?? "…"}`;
+  if (quick && quick.kind === "competitor_ads") return quick.brands.length ? `Pubs ${brandList(quick.brands)}` : `Concurrents de ${quick.client?.name ?? "…"}`;
   if (quick && quick.kind === "hq_confirm") return "HQ";
   if (quick && quick.kind === "monthly_start") return `Monthly ${quick.client.name}${quick.month ? ` · ${monthLabel(quick.month)}` : ""}`;
   if (quick && quick.kind === "hq_skills") return "Skills de l'agence";

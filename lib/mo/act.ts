@@ -539,7 +539,7 @@ export async function runMoAct(req: ActRequest, deps: ActDeps, who: string): Pro
       const count = typeof r.count === "number" ? r.count : 0;
       if (posted && client) await deps.rewriteCard(posted, (c) => ({ ...c, clientId: client.id, clientName: client.name }) as MoCard);
       await deps.journal({ kind: "competitor_ads", ...(client ? { clientId: client.id } : {}), cardIds: posted ? [posted] : [], label: `${count} pub${count > 1 ? "s" : ""} de ${req.query} (bibliothèque Meta)` }, req.said);
-      return { say: count ? `Voilà ${count} pub${count > 1 ? "s" : ""} de ${req.query} en ce moment.` : `Je ne trouve aucune pub active pour ${req.query}.`, cardIds: posted ? [posted] : [] };
+      return { say: typeof r.say === "string" && r.say ? r.say : count ? `Voilà ${count} pub${count > 1 ? "s" : ""} de ${req.query} en ce moment.` : `Je ne trouve aucune pub active pour ${req.query}.`, cardIds: posted ? [posted] : [] };
     }
 
     case "publish_prepare": {

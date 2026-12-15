@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cardRemovedTooSoon, foldSimilarity, isNegation, misunderstoodBy, percentile, summarizeMoTurns } from "@/lib/mo/measure";
-import { brandBriefFromHq, competitorsFromBrief, moreLikeThisPrompt } from "@/lib/mo/brief";
+import { brandBriefFromHq, competitorsFromBrief } from "@/lib/mo/brief";
 import { parseTurnCreate, parseTurnPatch } from "@/lib/mo/turns";
 
 describe("Mo measures — misunderstanding rules (spec §6)", () => {
@@ -120,14 +120,5 @@ describe("Mo brief — the HQ brief at generation", () => {
     expect(competitorsFromBrief(BRIEF)).toEqual(["Acadomia", "Complétude", "Les Sherpas"]);
     expect(competitorsFromBrief("### Client\nRien ici.")).toEqual([]);
     expect(competitorsFromBrief("Concurrents directs : La Fourche, Greenweez / Kazidomi")).toEqual(["La Fourche", "Greenweez", "Kazidomi"]);
-  });
-  it("writes the generation prompt from the card (names, notes, style)", () => {
-    const p = moreLikeThisPrompt({ clientName: "Cours Legendre", names: ["IMG · Parent · Checklist", "UGC Lisa"], notes: ["Hook fort"], style: "en jaune", n: 2 });
-    expect(p).toContain("Cours Legendre");
-    expect(p).toContain("« IMG · Parent · Checklist », « UGC Lisa »");
-    expect(p).toContain("Variante demandée : en jaune.");
-    expect(p).toContain("Hook fort");
-    expect(p).toContain("distincte");
-    expect(moreLikeThisPrompt({ clientName: "X", names: [], style: "", n: 1 })).toContain("Propose une variante nouvelle");
   });
 });

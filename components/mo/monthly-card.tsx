@@ -19,7 +19,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, ImagePlus, Loader2, PenLine, Presentation, RefreshCw, Trash2, UserPlus, X } from "lucide-react";
 import type { MoCard } from "@/lib/mo/model";
-import { CreativeImage } from "@/components/mo/card";
+import { CREATIVE_DRAG_TYPE, CreativeImage } from "@/components/mo/creatives-grid";
 import { MonthlySharePanel } from "@/components/mo/monthly-share";
 import { WRITING_STALE_MS } from "@/lib/mo/act";
 import { ROLE_LABELS, type ShareAsk } from "@/lib/mo/monthly-share";
@@ -31,8 +31,6 @@ import {
 type MonthlyCard = Extract<MoCard, { type: "monthly" }>;
 /** What the card asks of the page (components/mo/use-monthly.ts): an edit, a creative dropped in, the deck, the writing, the silent platforms again, the access given, the document read again. */
 export type MonthlyOp = { edit: MonthlyEdit } | { from: { cardId: string; item: number; section: string } } | { publish: true } | { draft: true } | { refresh: true } | { share: ShareAsk } | { reread: true };
-/** What a dragged creative carries (set by the creatives card, components/mo/card.tsx). */
-export const CREATIVE_DRAG_TYPE = "application/x-mo-creative";
 
 const field = "w-full rounded-md border border-ui-line bg-ui-bg px-2 py-1.5 text-[12px] text-ui-fg outline-none placeholder:text-ui-muted focus:border-ui-accent";
 const LIST_LIMIT: Partial<Record<MonthlyListKey, number>> = { learnings: MONTHLY_RULES.learnings, nextSteps: MONTHLY_RULES.nextSteps };

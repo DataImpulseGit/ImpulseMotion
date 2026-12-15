@@ -1,6 +1,7 @@
 /**
  * POST /api/mo/[id]/act → one deterministic action on the board (no model):
  *   verdict | creative_metrics | open_editor | drive | competitor_ads | publish_prepare | publish_confirm | upload | sheet | monthly* | hq_confirm | hq_cancel
+ *   library | library_read | variations_open | variations_edit | variations_read | variations_generate (lib/mo/creative-acts.ts)
  * (lib/mo/act.ts). Staff only, board owned by the caller. Each action is
  * journaled as a « action » line of the board. Answers { say, cardIds, card?,
  * open?, needs?, hq? } or { error } with the status the action chose
@@ -20,6 +21,9 @@ import { fetchImageBytes, mediaFileDataUri } from "@/lib/creas/media";
 import { openInEditor } from "@/lib/creas/open-editor";
 import { createBrandAsset, setAssetFeedback } from "@/lib/studio-assets";
 import { ActError, MO_TABLES_ROOT_FOLDER, parseActRequest, runMoAct, type ActDeps } from "@/lib/mo/act";
+import { isCreativeAct, parseCreativeAct, runCreativeAct } from "@/lib/mo/creative-acts";
+import { readBrand } from "@/lib/mo/library-read";
+import { variationDeps } from "@/lib/mo/variations-deps";
 import { appendMoAction, loadBoard, parseMoCards, placeMoCard, rewriteMoCard, updateMoCard } from "@/lib/mo/thread";
 import { competitorAds, creativeMetrics, keepTemplate, metaPublishAd, metaTargets, monthlyRefresh, MoToolError, type MoToolContext } from "@/lib/mo/tools";
 import { HqWriteError, cancelHqWrite, confirmHqWrite, hqWriteDeps, moHqRelay } from "@/lib/mo/hq-write";
@@ -31,7 +35,8 @@ import { relayComplete } from "@/lib/relay-chat";
 import { recordAiUsage } from "@/lib/ai-usage";
 import { isAgencyEmail } from "@/lib/routines/client-selection";
 
-export const maxDuration = 120;
+// Two to four visuals made at once (variations_generate): one to three minutes.
+export const maxDuration = 300;
 
 const NO_STORE = { headers: { "Cache-Control": "no-store" } };
 
@@ -46,7 +51,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const { id } = await params;
   const board = await loadBoard(id, guard.session.userId);
   if (!board) return NextResponse.json({ error: "not found" }, { status: 404 });
-  const parsed = parseActRequest(await req.json().catch(() => null));
+  const raw: unknown = await req.json().catch(() => null);
+  const parsed = parseCreativeAct(raw) ?? parseActRequest(raw);
   if ("error" in parsed) return NextResponse.json({ error: parsed.error }, { status: 400, ...NO_STORE });
 
   const user = await prisma.user.findUnique({ where: { id: guard.session.userId }, select: { role: true, email: true, name: true } });
@@ -132,13 +138,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     hqCancel: (cardId) => cancelHqWrite(hqWriteDeps(ctx), cardId),
   };
 
+  const creativeDeps = async () => {
+    const scope = await getAccountScope(session);
+    return { ...variationDeps({ userId: session.userId, boardId: board.id, email: ctx.email, name: ctx.name, role: ctx.role, scope, clients: await listClientRegistry(scope), clicked: true }), readBrand: (brand: string, opts: { country: string; past?: boolean; force?: boolean }) => readBrand(brand, opts) };
+  };
+
   const t0 = Date.now();
   try {
-    const result = await runMoAct(parsed, deps, who);
+    const result = isCreativeAct(parsed) ? await runCreativeAct(parsed, await creativeDeps(), who) : await runMoAct(parsed, deps, who);
     const totalMs = Date.now() - t0;
     console.log(`[mo/act] ${parsed.action} ${totalMs} ms`);
     // Measured (spec §6): an action is a turn without the model; a pending choice (which ad set) is not a finished one.
-    const turnId = result.needs ? null : await recordMoTurn({ userId: guard.session.userId, boardId: board.id, path: "act", kind: parsed.action, totalMs, firstCardMs: result.cardIds.length ? totalMs : null });
+    const turnId = result.needs || (isCreativeAct(parsed) && !/_(open|generate)$/.test(parsed.action)) ? null : await recordMoTurn({ userId: guard.session.userId, boardId: board.id, path: "act", kind: parsed.action, totalMs, firstCardMs: result.cardIds.length ? totalMs : null });
     return NextResponse.json({ ...result, ...(turnId ? { turnId } : {}) }, NO_STORE);
   } catch (e) {
     const known = e instanceof ActError || e instanceof MoToolError || e instanceof HqWriteError;

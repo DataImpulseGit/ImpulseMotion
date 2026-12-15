@@ -146,7 +146,7 @@ server.registerTool("creative_metrics", {
 
 server.registerTool("generate_creatives", {
   title: "Générer des créas (fal.ai)",
-  description: "Crée 1 à 4 nouveaux visuels publicitaires avec fal.ai (Agnes en secours), les enregistre dans les Créas du client (origine Mo) et les dépose dans son dossier Drive « Créas ». Prend 15 à 90 s. Donne un prompt précis en anglais ou en français (sujet, style, cadrage, ambiance, texte à éviter) ; `references` = adId d'annonces du client ou assetId de visuels déjà générés pour s'en inspirer (3 max). Respecte les quotas du jour (refus 429 sinon). `card_hint` est la carte prête à poser (garde les assetId pour publier ensuite).",
+  description: "Crée 1 à 4 nouveaux visuels publicitaires à partir d'une DESCRIPTION, avec fal.ai (Agnes en secours), les enregistre dans les Créas du client (origine Mo) et les dépose dans son dossier Drive « Créas ». Prend 15 à 90 s. Donne un prompt précis en anglais ou en français (sujet, style, cadrage, ambiance, texte à éviter) ; `references` = assetId d'éléments de marque du client (logo, produit), 3 max. Partir d'une pub ou d'un visuel existant (« variations », « deux autres comme ça », « décline ») = variations_open, jamais cet outil (refusé). Respecte les quotas du jour (refus 429 sinon). `card_hint` est la carte prête à poser (garde les assetId pour publier ensuite).",
   inputSchema: {
     client,
     prompt: z.string().min(3).max(4000),
@@ -189,14 +189,25 @@ server.registerTool("meta_publish_ad", {
 }, async (args) => call("meta_publish_ad", args, 180_000));
 
 server.registerTool("competitor_ads", {
-  title: "Pubs d'une marque (bibliothèque Meta)",
-  description: "Les publicités qu'une marque (un concurrent) diffuse EN CE MOMENT, lues dans la bibliothèque publicitaire Meta (page publique, 15 à 20 s) : visuel, texte, date de début, plateformes. POSE LUI-MÊME la carte (posted_card). La réponse à « montre-moi les pubs de La Fourche », « qu'est-ce que font les concurrents de Naturalia » (cherche alors chaque marque). Les libraryId servent ensuite à keep_template.",
-  inputSchema: { query: z.string().min(2).max(100).describe("Marque ou mot-clé."), country: z.string().length(2).optional().describe("Pays (défaut FR)."), limit: z.number().int().min(1).max(24).optional().describe("Défaut 12."), all: z.boolean().optional().describe("true = aussi les pubs inactives."), title: z.string().max(90).optional(), post: z.boolean().optional() },
-}, async (args) => call("competitor_ads", args, 120_000));
+  title: "Pubs d'une à quatre marques (bibliothèque Meta)",
+  description: "Les publicités que des marques diffusent EN CE MOMENT, lues dans la bibliothèque publicitaire Meta (15 à 20 s par marque la première fois, immédiat ensuite) : visuel, texte, date de début. UN SEUL appel pour plusieurs marques (brands, 4 max) : une carte, une section par marque, les plus anciennes d'abord ; une marque qui échoue est nommée, les autres restent. client seul = ses concurrents enregistrés ; client + own=true = les pubs du client lui-même dans la bibliothèque (sinon, « les créas de <client> » c'est l'outil creatives, avec ses chiffres). POSE LUI-MÊME la carte (posted_card). Meta ne donne aucun résultat chiffré. Ensuite variations_open pour s'en inspirer, keep_template pour garder.",
+  inputSchema: { query: z.string().min(2).max(100).optional().describe("Une marque ou un mot-clé."), brands: z.array(z.string().min(2).max(100)).max(4).optional().describe("Plusieurs marques d'un coup."), client: z.string().max(120).optional().describe("Le client pour qui on regarde ; seul, sans marque = ses concurrents enregistrés."), own: z.boolean().optional().describe("true = les pubs du client lui-même, dans la bibliothèque."), media: z.enum(["all", "image", "video"]).optional(), min_days: z.number().int().min(0).max(3650).optional().describe("En ligne depuis au moins N jours."), country: z.string().length(2).optional().describe("Pays (défaut FR)."), all: z.boolean().optional().describe("true = aussi les pubs inactives."), title: z.string().max(90).optional(), post: z.boolean().optional() },
+}, async (args) => call("competitor_ads", args, 200_000));
+
+server.registerTool("variations_open", {
+  title: "Ouvrir la carte Variations d'un visuel",
+  description: "« Fais-en des variations », « décline la 2 pour Naturalia », « deux autres comme ça », « inspire-toi de cette pub » : ouvre, à côté du visuel, une carte préremplie (marque du client, 2 à 4 axes modifiables, format, prix). NE GÉNÈRE RIEN et ne coûte rien : seul le clic de la personne sur « Générer » lance les visuels, aucun « oui » ne le remplace. Vaut pour une pub de la bibliothèque, une créa du client ou un visuel généré, déjà sur le tableau. D'une autre marque on reprend la structure, jamais le nom, le logo, les personnes ni les phrases : n'en mets pas dans axes.",
+  inputSchema: {
+    card: z.string().max(24).optional().describe("La carte qui montre le visuel (défaut : la dernière carte créas)."), n: z.number().int().min(1).max(64).optional().describe("Le numéro du visuel tel qu'affiché (1 = le premier)."),
+    adId: z.string().max(60).optional(), assetId: z.string().max(40).optional(), client: z.string().max(120).optional().describe("Le client pour qui on décline, s'il est connu."),
+    count: z.number().int().min(2).max(4).optional().describe("Nombre de variations (défaut 2)."), style: z.string().max(160).optional().describe("Ce que veut la personne : « en bleu nuit », « plus sobre »."),
+    axes: z.object({ hook: z.string().max(160).optional().describe("Accroche, écrite pour le client."), mood: z.string().max(160).optional().describe("Ambiance."), setting: z.string().max(160).optional().describe("Décor."), framing: z.string().max(160).optional().describe("Cadrage.") }).optional().describe("Une variation par axe rempli ; la personne peut tout changer."),
+  },
+}, async (args) => call("variations_open", args, 60_000));
 
 server.registerTool("keep_template", {
   title: "Garder une pub comme template",
-  description: "Garde une pub de la bibliothèque (donne son imageUrl reçu de competitor_ads — le plus rapide — ou libraryId + la query de la recherche) ou n'importe quelle image https comme TEMPLATE du client (Créas › Templates & concurrents) : l'image est copiée, l'IA l'analyse (accroche, structure, zones de texte, style, brief). Ensuite generate_creatives avec references=[templateId] en fait une version à la marque du client.",
+  description: "Garde une pub de la bibliothèque (donne son imageUrl reçu de competitor_ads — le plus rapide — ou libraryId + la query de la recherche) ou n'importe quelle image https comme TEMPLATE du client (Créas › Templates & concurrents) : l'image est copiée, l'IA l'analyse (accroche, structure, zones de texte, style, brief). Pour en faire une version à la marque du client : variations_open sur le visuel.",
   inputSchema: { libraryId: z.string().max(40).optional(), query: z.string().max(100).optional().describe("La marque cherchée dans competitor_ads (pour retrouver la pub)."), imageUrl: z.string().max(2000).optional(), client: z.string().max(120).optional().describe("Le client pour qui on garde ce template (sinon template d'agence)."), brand: z.string().max(120).optional(), name: z.string().max(120).optional(), title: z.string().max(500).optional(), body: z.string().max(4000).optional(), tags: z.string().max(300).optional(), country: z.string().length(2).optional() },
 }, async (args) => call("keep_template", args, 120_000));
 

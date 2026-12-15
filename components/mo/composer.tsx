@@ -17,6 +17,7 @@
  * input comes back with `/` and leaves once empty.
  */
 
+import { waitedLabel } from "@/lib/mo/status";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { AudioLines, Ear, Hand, Loader2, Mic, MicOff, Pause, PenLine, Play, SendHorizontal, Square, ThumbsDown, Volume2, VolumeX, X, type LucideIcon } from "lucide-react";
 import type { Voice } from "@/components/mo/use-voice";
@@ -136,10 +137,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ vo
   const micLeave = useCallback(() => { if (open) { if (pressedAt.current !== null) { pressedAt.current = null; conversation.letGo(); } return; } if (pressedAt.current !== null && voice.listening && Date.now() - pressedAt.current >= HOLD_MS) { pressedAt.current = null; voice.end(); } }, [voice, conversation, open]);
   useEffect(() => { if (!voice.listening) toggled.current = false; }, [voice.listening]);
 
-  const working = running ? `${running.label}${elapsed >= 3 ? ` · ${elapsed} s` : ""}…` : null;
+  const working = running ? `${running.label}${waitedLabel(running.label, elapsed)}…` : null;
   const sign = conversationSign(conversation.state, { working, speaking: voice.speaking });
   const SignIcon = sign ? SIGN_ICON[sign.sign] : null;
-  const status = running ? `${running.label}${elapsed >= 3 ? ` · ${elapsed} s` : ""}`
+  const status = running ? `${running.label}${waitedLabel(running.label, elapsed)}`
     : voice.listening ? (voice.interim || "Je t'écoute…")
     : voice.transcribing ? "je note ce que tu as dit"
     : null;

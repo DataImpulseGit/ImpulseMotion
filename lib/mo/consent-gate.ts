@@ -12,7 +12,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { consentRefusal, consentSince, readConsent, type ConsentAct, type MoVia } from "@/lib/mo/consent";
-import { asksToGenerate, fold, parseFactoryIntent } from "@/lib/mo/intents";
+import { asksToGenerate, asksVariations, fold, parseFactoryIntent } from "@/lib/mo/intents";
 import { parseMoEntries, type MoMessage } from "@/lib/mo/model";
 import { parseMoCards, postMoCards } from "@/lib/mo/thread";
 
@@ -103,4 +103,10 @@ export async function spokenYesRefusal(ctx: ConsentContext): Promise<string | nu
   if (!isWeakVoice(lastUser(await journal(ctx)), "factory_generate")) return null;
   await offerClick(ctx, "Je crée ces visuels ?", "Confirme la génération");
   return consentRefusal("too_vague");
+}
+
+/** The last sentence asks to vary an existing visual: that is the Variations card and its button (lib/mo/variations-run.ts), whoever calls the engine. */
+export async function askedVariations(ctx: ConsentContext): Promise<boolean> {
+  const said = lastUser(await journal(ctx));
+  return !!said && asksVariations(fold(said.content));
 }

@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-// @ts-expect-error — plain module of the relay
 import { createLibraryCache, createReadQueue, libraryKey, shapeLibraryAnswer, FRESH_MS, STALE_MS, RETRY_MS } from "../../server/adlib-cache.mjs";
 
 const ads = (...names: string[]) => ({ ads: names.map((n, i) => ({ id: `${n}${i}`, pageName: n })), total: names.length, ms: 1 });

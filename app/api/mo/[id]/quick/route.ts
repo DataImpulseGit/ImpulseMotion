@@ -3,9 +3,9 @@
  * what the browser recognised (lib/mo/intents.ts) runs here at once, without
  * the model — the créas or the figures of a named client (parseQuickIntent),
  * and the follow-ups on the card at hand (parseFollowUpQuick): « deux autres
- * comme ça » (generation with the card's visuals as references), « compare
+ * comme ça » (the Variations card, filled in: its button generates, never the sentence), « compare
  * avec la semaine d'avant » (two KPI cards linked by `ref`), « montre les
- * pubs de La Fourche » / « les concurrents de X » (Ad Library). Mo's sentence
+ * pubs de Greenweez et La Fourche » / « les concurrents de X » (Ad Library, one card, four brands at most). Mo's sentence
  * is templated. The turn is laid on the board as it is when the tool ends
  * (lib/mo/thread.ts storeMoQuickTurn), not as it was when the sentence came:
  * the person goes on writing meanwhile. The answer carries the whole board: the browser shows
@@ -27,10 +27,13 @@ import { requireStaff } from "@/lib/auth-helpers";
 import { getAccountScope } from "@/lib/scope";
 import { listClientRegistry } from "@/lib/clients/registry";
 import { runningJobOf } from "@/lib/ai-jobs";
-import { parseFactoryIntent, parseFollowUpQuick, parseQuickIntent, withClientAliases, type FactoryIntent, type IntentClient, type QuickFollowUp, type QuickResult } from "@/lib/mo/intents";
+import { parseFactoryIntent, parseFollowUpQuick, parseQuickIntent, targetIndexes, withClientAliases, type FactoryIntent, type IntentClient, type QuickFollowUp, type QuickResult } from "@/lib/mo/intents";
 import { parseVia, saidAt } from "@/lib/mo/consent";
-import { cardClientOf, cardPeriodOf, warehouseAdOf } from "@/lib/mo/act";
-import { moreLikeThisPrompt } from "@/lib/mo/brief";
+import { ActError, cardClientOf, cardPeriodOf } from "@/lib/mo/act";
+import { shownItems } from "@/lib/mo/library";
+import { isVariationsCard } from "@/lib/mo/variations";
+import { openVariations, pickSource } from "@/lib/mo/variations-run";
+import { variationDeps } from "@/lib/mo/variations-deps";
 import { addClientCompetitor, getClientCompetitors } from "@/lib/competitors";
 import { competitorChips } from "@/lib/competitors-core";
 import { newCardId, type MoCard, type MoCardSpec } from "@/lib/mo/model";
@@ -57,7 +60,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const guard = await requireStaff();
   if ("error" in guard) return guard.error;
   const { id } = await params;
-  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; waitedMs?: unknown; cardId?: unknown; retried?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; waitedMs?: unknown; cardId?: unknown; item?: unknown; retried?: unknown };
   const message = typeof body.message === "string" ? body.message.trim().slice(0, 400) : "";
   if (!message) return NextResponse.json({ error: "message requis" }, { status: 400 });
   const hintCardId = typeof body.cardId === "string" && /^[a-z0-9]{3,24}$/i.test(body.cardId) ? body.cardId : null;
@@ -213,23 +216,20 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }
 
       case "more_like_this": {
+        // Opens the Variations card, filled in. Nothing is generated from a sentence: its button does (lib/mo/variations-run.ts).
         const creatives = cards.filter((c): c is Extract<MoCard, { type: "creatives" }> => c.type === "creatives" && c.items.length > 0);
+        if (isVariationsCard(hinted) && !hinted.items.length) { shown = hinted.id; say = "La carte est déjà là : rien n'est lancé."; break; }
         const card = hinted?.type === "creatives" && hinted.items.length ? hinted : freshest(creatives);
-        if (!card) return NextResponse.json({ needs: "card", question: "Montre-moi d'abord des créas : je m'en inspirerai." }, { status: 428, ...NO_STORE });
-        const client = cardClientOf(card, clients);
-        if (!client) return NextResponse.json({ needs: "client", question: "Pour quel client ?", options: clients.map((c) => c.name).slice(0, 40) }, { status: 428, ...NO_STORE });
-        // References: the visuals kept first, else the first ones of the card (3 at most, assets or warehouse ads, else their https picture).
-        const kept = card.items.filter((it) => it.verdict === "keep");
-        const pool = (kept.length ? kept : card.items.filter((it) => it.verdict !== "cut")).slice(0, 3);
-        const references = pool.map((it) => it.assetId ?? (warehouseAdOf(it) ? `${warehouseAdOf(it)!.platform}:${warehouseAdOf(it)!.adId}` : it.templateId ?? (it.image && /^https:\/\//.test(it.image) ? it.image : null))).filter((v): v is string => !!v);
-        const names = pool.map((it) => it.name);
-        const prompt = moreLikeThisPrompt({ clientName: client.name, names, notes: pool.map((it) => it.note ?? "").filter(Boolean), style: plan.style, n: plan.n });
-        const r = await runMoTool(ctx, "generate_creatives", { client: client.id, prompt, n: plan.n, references, names: Array.from({ length: plan.n }, (_, k) => `${plan.style ? `${plan.style.charAt(0).toUpperCase()}${plan.style.slice(1)}` : "Variante"} ${k + 1}`), inspired_by: names, title: `${plan.n} ${plan.n > 1 ? "nouvelles créas" : "nouvelle créa"} ${client.name}${plan.style ? ` · ${plan.style}` : ""}`, post: false });
-        specs = specsOf(r);
-        const res = r as { generated?: number; engine?: string; brief_hq?: boolean; note?: string; drive_error?: string };
-        say = `Voilà ${res.generated ?? plan.n} ${res.generated === 1 ? "visuel inspiré" : "visuels inspirés"} de ${names.slice(0, 2).map((n) => `« ${n} »`).join(" et ")} pour ${client.name}${res.brief_hq ? ", brief HQ respecté" : ""}.`;
-        detail = [res.engine ? `moteur ${res.engine}` : "", res.note ?? "", res.drive_error ? `Drive : ${res.drive_error}` : ""].filter(Boolean).join(" · ");
-        kind = "more_like_this";
+        if (!card) return NextResponse.json({ needs: "card", question: "Montre-moi d'abord le visuel à décliner." }, { status: 428, ...NO_STORE });
+        const onScreen = shownItems(card);
+        const hot = typeof body.item === "number" && onScreen.includes(body.item) ? body.item : null;
+        const target = plan.target ?? { which: "this" as const };
+        // « La deuxième » counts what is on screen, filters included.
+        const place = target.which === "this" ? hot : onScreen[targetIndexes(target, onScreen.length, null)[0] ?? -1] ?? null;
+        if (target.which !== "this" && place === null) { say = `Cette carte montre ${onScreen.length} visuel${onScreen.length > 1 ? "s" : ""}.`; shown = card.id; break; }
+        const deps = variationDeps({ userId: ctx.userId, boardId: board.id, email: ctx.email, name: ctx.name, role: ctx.role, scope, clients: registry });
+        const r = await openVariations({ cardId: card.id, item: pickSource(card, place), ...(plan.client ? { clientId: plan.client.id } : {}), ...(plan.n > 1 ? { n: plan.n } : {}), ...(plan.style ? { style: plan.style } : {}) }, deps);
+        shown = r.card.id; say = r.say;
         break;
       }
 
@@ -257,19 +257,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           await Promise.all(brands.map((b) => addClientCompetitor(client.clientId, b, guard.session.userId).catch(() => undefined)));
         }
         if (!brands.length) return NextResponse.json({ needs: "brands", question: "Quelle marque ?" }, { status: 428, ...NO_STORE });
-        const results = await Promise.allSettled(brands.slice(0, 3).map((brand) => runMoTool(ctx, "competitor_ads", { query: brand, post: false })));
-        const counts: string[] = [];
-        results.forEach((r, i) => {
-          if (r.status === "fulfilled") { specs.push(...specsOf(r.value).map((s) => (client ? { ...s, clientId: client.id, clientName: client.name } : s))); const n = typeof r.value.count === "number" ? r.value.count : 0; counts.push(`${n} pub${n > 1 ? "s" : ""} de ${brands[i]}`); }
-          else counts.push(`${brands[i]} : ${r.reason instanceof Error ? r.reason.message.slice(0, 80) : "échec"}`);
-        });
-        say = specs.length ? `Voilà ${counts.join(", ")} en ce moment dans la bibliothèque Meta.` : `Je ne trouve aucune pub active pour ${brands.join(" ni ")}.`;
+        const view = { ...(plan.media ? { media: plan.media } : {}), ...(plan.minDays ? { min_days: plan.minDays } : {}), ...(plan.past ? { all: true } : {}) };
+        const title = !client ? "" : plan.own ? `Pubs ${client.name} dans la bibliothèque` : plan.brands.length ? "" : `Pubs des concurrents de ${client.name}`;
+        const r = await runMoTool(ctx, "competitor_ads", { brands, ...(client ? { client: client.id } : {}), ...view, ...(title ? { title } : {}), post: false });
+        specs = specsOf(r);
+        say = typeof r.say === "string" && r.say ? r.say : say;
         break;
       }
     }
   } catch (e) {
-    const msg = e instanceof MoToolError || e instanceof HqWriteError ? e.message : "l'entrepôt n'a pas répondu";
-    if (!(e instanceof MoToolError || e instanceof HqWriteError)) console.error(`[mo/quick] ${plan.kind} failed`, e);
+    const known = e instanceof MoToolError || e instanceof HqWriteError || e instanceof ActError;
+    const msg = known ? e.message : "l'entrepôt n'a pas répondu";
+    if (!known) console.error(`[mo/quick] ${plan.kind} failed`, e);
     say = `Je n'ai pas pu : ${msg}`;
     failed = true;
     specs = [];
