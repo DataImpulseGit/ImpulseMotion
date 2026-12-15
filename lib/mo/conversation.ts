@@ -51,9 +51,12 @@ export function parseVoiceOrder(text: string): VoiceOrder | null {
 }
 
 const MUMBLE = new Set("euh heu hum hm hmm mm mmm mh mmh mhm ah oh eh hein ben bah beh pff pfff uh um uhh umm huh".split(" "));
+/** What the transcription writes for a breath or a far voice: a few English words, alone. */
+const NOISE = /^(?:the|yeah|yep|like|so|and|you|but|it|i|a|of|to|no no|thank you|thanks|bye|okay bye|you know|i m|oh yeah|all right|alright|right)$/;
 /** Nothing was said: empty, one character, « euh », « hum ». */
 export function isMumble(text: string): boolean {
   const t = fold(text);
+  if (NOISE.test(t)) return true;
   return t.replace(/ /g, "").length <= 1 || t.split(" ").every((w) => MUMBLE.has(w));
 }
 

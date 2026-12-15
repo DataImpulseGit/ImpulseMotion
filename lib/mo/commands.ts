@@ -63,6 +63,8 @@ const HEARD: Array<[RegExp, string]> = [
   [/\bet tire(?:s|r|z)?\b/g, "etire"],
   [/\b(?:a|ah) longe(?:s|r|z)?\b/g, "allonge"],
   [/\brang(?:ez|eons|er|es)\b/g, "range"],
+  [/\b(?:re ?)?(?:organis|ordonn|arrang|agenc)(?:ez|er|es?)\b|\b(?:re ?)?group(?:ez|er|es?)\b|\brassembl(?:ez|er|es?)\b/g, "range"],
+  [/\b(?:les|des|la|ces|cette) cre(?:ants?|ats?|hats?|ars?)\b/g, "les creas"],
   [/\b(?:de|des) ?selection(?:ne|nes|ner|nez)?\b/g, "deselectionne"],
   [/\bselection(?:ne|nes|ner|nez|nee|ner)?\b/g, "selectionne"],
   [/\b(?:mettez|mettre|met)\b/g, "mets"],
@@ -264,8 +266,9 @@ function sizing(t: string, ctx: CommandContext): BoardCommand | null {
     if (about.what === "view") return size.up ? { verb: "zoom", factor: by(FACTOR.zoom) } : { verb: "fit", axis: "both" };
     const card = named || over || (about.what === "hand" && about.pronoun);
     if (!card) return { verb: "zoom", factor: by(FACTOR.zoom) };
-    // « Dézoome les créas » says nothing clear; « éloigne » neither.
-    return size.up && cards ? lookAt(about) : null;
+    if (!cards) return null;
+    // « Dézoome les créas » : the card made smaller, the board stays.
+    return size.up ? lookAt(about) : { verb: "resize", axis: "both", factor: by(FACTOR.both), target: refOf(about) };
   }
   const axis: Axis = said ?? (size.on === "stretch" ? "x" : size.on);
   const board = named && about.types.length === 1 && about.types[0] === "table" && /\b(?:le|mon) tableau$/.test(t);
@@ -320,12 +323,13 @@ function arranging(t: string): BoardCommand | null {
   const tidy = !!w.take(/\brange\b|\baligne\b|\borganise\b|\b(?:mets|remets) de l ordre\b/);
   const stack = !!w.take(/\bempile\b/);
   const row = !!w.take(HORIZ), column = !!w.take(VERT) || stack;
-  w.take(/\ben grille\b/);
+  const together = !!w.take(/\b(?:tous? |toutes )?ensembles?\b|\bles (?:unes? )?(?:avec|contre) les autres\b/);
+  w.take(/\ben grille\b|\bpar clients?\b/); w.take(/\b(?:mieux|proprement|correctement|autrement|comme il faut|a la suite)\b/);
   if (row && column) return null;
   const all = !!w.take(/\btoutes les cartes\b|\bles cartes\b|\btout\b|\b(?:le|mon) tableau\b/);
   // « Mets en ligne » is a publication: « mets » needs « les cartes », or « côte à côte ».
   const lay = !!w.take(/\b(?:mets|place|dispose|pose)\b/);
-  if (lay && !(all && (column || (row && (/\bcote a cote\b/.test(t) || /\bles cartes\b/.test(t)))))) return null;
+  if (lay && !(all && (column || (row && (/\bcote a cote\b/.test(t) || /\b(?:les cartes|horizontal)\b/.test(t))) || (together && !row)))) return null;
   if (!tidy && !stack && !lay && !/^(?:tout )?(?:en ligne|en colonnes?|cote a cote|en grille)$/.test(t)) return null;
   return w.done ? { verb: "arrange", layout: row ? "row" : column ? "column" : "grid" } : null;
 }

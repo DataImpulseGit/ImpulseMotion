@@ -88,7 +88,7 @@ function Tutorial({ hands, tutorial }: { hands: UseHands; tutorial: HandsTutoria
     </div>
   );
   const stopped = hands.camera.phase === "error" || hands.camera.phase === "cut";
-  const two = step.id === "zoom" || step.id === "stretch";
+  const two = step.id === "stretch";
   return (
     <div className="flex flex-col gap-4 p-5">
       <div className="flex items-start gap-3">

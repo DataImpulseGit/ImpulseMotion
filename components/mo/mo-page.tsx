@@ -31,6 +31,7 @@ import { PagesRail } from "@/components/mo/pages-rail";
 import { JournalRail } from "@/components/mo/journal-rail";
 import { MoPalette, type PaletteMode } from "@/components/mo/mo-palette";
 import type { ClientRow } from "@/components/client-palette";
+import type { MoLayout } from "@/lib/mo/layout-spec";
 import { frameChildren, frames as framesOf, isFrame, layoutWithFrames, type MoFrame } from "@/lib/mo/frames";
 import { pageTitle, type MoPages } from "@/lib/mo/pages";
 import { patched } from "@/lib/mo/board-api";
@@ -236,6 +237,7 @@ export function MoPage() {
     }, 60);
     return j.board;
   }, [loadBoard, router, speech, setQueued]);
+  const layOutRef = useRef<(layout: MoLayout) => void>(() => undefined);
   const followRef = useRef<((jobId: string, boardId: string) => void) | null>(null);
   /** What was moved or closed on the page left is saved there, and can no longer be undone here (set below). */
   const leavePage = useRef<() => void>(() => undefined);
@@ -283,10 +285,12 @@ export function MoPage() {
     if (last) setLastSaid((s) => ({ you: s?.you ?? "", mo: last.say ?? null }));
     if (last?.say && outcome !== "failed") {
       const change = boardChange(cardsAtStart.current, j.board.cards);
-      speech.end(last.say, { shown: change.shown || !!last.open, question: change.question });
+      speech.end(last.say, { shown: change.shown || !!last.open || !!last.layout, question: change.question });
     }
     const rects = j.board.cards.filter((c) => ids.has(c.id)).map(rectOfCard);
-    if (rects.length) window.setTimeout(() => boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }), 60);
+    // Moved as asked once the cards of this turn are on the board: like any order, « Annuler » takes it back.
+    if (last?.layout && outcome !== "failed") window.setTimeout(() => { if (!elsewhere()) layOutRef.current(last.layout!); }, 120);
+    else if (rects.length) window.setTimeout(() => boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }), 60);
     setJournalTick((t) => t + 1);
     // Mo was asked to open a page: the board stays (reopened from the rail), the page comes up once the sentence is said.
     if (last?.open && !last.cardIds?.length) window.setTimeout(() => router.push(last.open!), 900);
@@ -983,6 +987,7 @@ export function MoPage() {
 
   /** « Ranger » : frame by frame (each sized to its cards), then the free cards by turn — masonry, one line (`row`) or one column (`column`). */
   const arrange = useCallback((layout: ArrangeLayout = "grid") => api.arrange(layout), [api]);
+  useEffect(() => { layOutRef.current = (layout) => { api.layOut(layout); }; }, [api]);
   const fitAll = api.fitAll;
   const fitFresh = useCallback(() => { const b = boardStateRef.current; const rects = (b?.cards ?? []).filter((c) => fresh.has(c.id)).map(rectOf); if (rects.length) boardRef.current?.fit(rects, 90, { kMin: 0.5, kMax: 1 }); else fitAll(); }, [fresh, fitAll]);
 

@@ -13,6 +13,7 @@ import { describeMonthly, type MonthlyDoc } from "@/lib/mo/monthly";
 import { shownItems, type MoLibrary } from "@/lib/mo/library";
 import { describeVariations, isVariationsCard, type VariationsDoc } from "@/lib/mo/variations";
 import { parseVia, type MoVia } from "@/lib/mo/consent";
+import { sanitizeLayout, type MoLayout } from "@/lib/mo/layout-spec";
 import { isEmptyMail, type MoMailDraft } from "@/lib/mo/mail";
 
 export type MoCardType = "kpis" | "table" | "chart" | "creatives" | "note" | "ask" | "file" | "action" | "frame" | "browser" | "monthly";
@@ -157,6 +158,8 @@ export interface MoMessage {
   cardIds?: string[];
   /** Assistant: the page of the app Mo opened for the person ("/analyse?client=…"). */
   open?: string;
+  /** Assistant: how the cards were asked to be laid, carried out once by the page. */
+  layout?: MoLayout;
   /** Action: what was done. */
   action?: MoActionMeta;
 }
@@ -164,6 +167,8 @@ export interface MoMessage {
 /** A message the model may see (what was said, what Mo answered): the journal's action lines are left out. */
 export type MoChatMessage = MoMessage & { role: "user" | "assistant" };
 export const modelHistory = (messages: MoMessage[]): MoChatMessage[] => messages.filter((m): m is MoChatMessage => m.role === "user" || m.role === "assistant");
+
+const layoutOf = (r: Record<string, unknown>) => (r.role === "assistant" && r.layout ? sanitizeLayout(r.layout) : null);
 
 /** Every entry of a board's journal, read from its JSON with caps (unknown shapes dropped). */
 export function parseMoEntries(json: string | null | undefined): MoMessage[] {
@@ -189,6 +194,7 @@ export function parseMoEntries(json: string | null | undefined): MoMessage[] {
       ...(typeof r.say === "string" ? { say: r.say } : {}),
       ...(Array.isArray(r.cardIds) ? { cardIds: r.cardIds.filter((x): x is string => typeof x === "string") } : {}),
       ...(typeof r.open === "string" ? { open: r.open } : {}),
+      ...(layoutOf(r) ? { layout: layoutOf(r)! } : {}),
       ...(action ? { action } : {}),
     });
   }
@@ -279,7 +285,7 @@ export const ROW_WRAP_WIDTH = 1400;
 export interface MoAsk { question: string; options: string[] }
 
 /** What the model is asked to produce (parsed by `parseMoAnswer`). */
-export interface MoAnswer { say: string; cards: MoCardSpec[]; open?: string; updates: MoCardUpdate[]; remove: string[]; ask?: MoAsk }
+export interface MoAnswer { say: string; cards: MoCardSpec[]; open?: string; updates: MoCardUpdate[]; remove: string[]; ask?: MoAsk; /** The cards moved or resized as asked, carried out by the page (lib/mo/board-layout.ts). */ layout?: MoLayout }
 
 const CARD_ID_RE = /^[a-z0-9]{3,24}$/i;
 
@@ -446,11 +452,12 @@ export function parseMoAnswer(text: string): MoAnswer {
     const remove = (Array.isArray(o.remove) ? o.remove : []).map((v) => String(v ?? "")).filter((v) => CARD_ID_RE.test(v)).slice(0, 24);
     const open = sanitizeOpen(o.open);
     const ask = sanitizeAsk(o.ask);
+    const layout = sanitizeLayout(o.layout);
     const rawSay = str(o.say, MAX_SAY);
     // A question: what is said is the question (after the model's own words when they do not already carry it).
     const say = ask ? (rawSay && !rawSay.includes(ask.question) ? `${rawSay} ${ask.question}`.slice(0, MAX_SAY) : ask.question)
-      : rawSay || (cards.length ? `Voilà, ${cards.length === 1 ? "la carte est" : "les cartes sont"} à l'écran.` : updates.length ? "C'est mis à jour à l'écran." : open ? "J'ouvre la page." : "Je n'ai rien trouvé à afficher.");
-    return { say, cards, updates, remove, ...(open ? { open } : {}), ...(ask ? { ask } : {}) };
+      : rawSay || (cards.length ? `Voilà, ${cards.length === 1 ? "la carte est" : "les cartes sont"} à l'écran.` : updates.length ? "C'est mis à jour à l'écran." : open ? "J'ouvre la page." : layout ? "C'est rangé." : "Je n'ai rien trouvé à afficher.");
+    return { say, cards, updates, remove, ...(open ? { open } : {}), ...(ask ? { ask } : {}), ...(layout ? { layout } : {}) };
   }
   // Prose fallback.
   const outside = trimmed.replace(/```[\s\S]*?```/g, "").trim();

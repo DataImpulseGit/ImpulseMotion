@@ -25,6 +25,7 @@ function scene(cards = [card("a", 400, 300), card("b", 900, 600, { w: 280, h: 16
 }
 const ready = (cards?: MoCard[]) => { const s = scene(cards); s.p.palm(); return s; };
 const pinch = (at: { x: number; y: number }, o: Partial<Pose> = {}): Pose => ({ ...at, gap: 0.15, ...o });
+const fist = (at: { x: number; y: number }, o: Partial<Pose> = {}): Pose => ({ ...at, pose: "fist", gap: 0.1, ...o });
 /** A place of the board → where the hand must be. The palm sits a little off the fingers: the zone is read from the engine. */
 const on = (p: Player, x: number, y: number) => { const z = p.last.zone!; return { x: z.x + (x / 1200) * z.w, y: z.y + (y / 900) * z.h }; };
 
@@ -149,6 +150,34 @@ describe("pincer : sélectionner, déplacer, déplacer la vue", () => {
     p.show([at], 300); p.show([pinch(at)], 100); p.glide(pinch(at), { x: at.x + 0.05, y: at.y }, 300);
     b.api.close(["a"]); p.show([at], 300);
     expect(b.cards().map((c) => c.id)).toEqual(["b"]); expect(b.log.places).toBe(0);
+  });
+});
+
+describe("zoom d'une seule main : le poing", () => {
+  it("levé, il zoome ; baissé, il dézoome ; l'endroit visé reste sous la main, aucune carte ne bouge", () => {
+    const { b, p, done } = ready(); const at = on(p, 600, 450), before = b.host.view();
+    p.show([at], 300); p.show([fist(at)], 300); expect(p.last.status).toBe("zoom");
+    p.glide(fist(at), { x: at.x, y: at.y - 0.2 }, 600); p.show([fist({ x: at.x, y: at.y - 0.2 })], 400);
+    const up = b.host.view(); expect(up.k / before.k).toBeGreaterThan(1.5); expect(up.k / before.k).toBeLessThan(2.1);
+    expect(p.last.label).toMatch(/^Zoom \d+ %$/);
+    p.show([{ x: at.x, y: at.y - 0.2 }], 300); expect(done).toEqual(["zoom"]); expect(b.log.places).toBe(0);
+    const low = { x: at.x, y: at.y - 0.2 }; p.show([fist(low)], 300); p.glide(fist(low), { x: at.x, y: at.y + 0.2 }, 800); p.show([fist({ x: at.x, y: at.y + 0.2 })], 400);
+    expect(b.host.view().k).toBeLessThan(before.k);
+  });
+  it("un poing qui tremble, ou une main qui arrive fermée, ne zoome pas", () => {
+    const { b, p } = ready(); const at = on(p, 600, 450), k = b.host.view().k;
+    p.show([at], 200); p.show([fist(at)], 300); p.glide(fist(at), { x: at.x, y: at.y - 0.02 }, 200); p.show([at], 300); expect(b.host.view().k).toBe(k);
+    p.show([], 600); p.show([fist(at)], 300); p.glide(fist(at), { x: at.x, y: at.y - 0.2 }, 400); expect(b.host.view().k).toBe(k);
+  });
+  it("la main qui se rouvre, paume face à la caméra, ne met pas en pause", () => {
+    const { e, p } = ready(); const at = on(p, 600, 450);
+    p.show([at], 200); p.show([fist(at)], 500); p.show([{ ...at, pose: "palm" }], 3000); expect(e.phase).toBe("active");
+    p.show([at], 300); p.show([{ ...at, pose: "palm" }], 1000); expect(e.phase).toBe("paused");
+  });
+  it("une carte tenue n'est pas lâchée pour un zoom", () => {
+    const { b, p } = ready(); const at = on(p, 600, 450), k = b.host.view().k;
+    p.show([at], 300); p.show([pinch(at)], 150); p.glide(pinch(at), { x: at.x + 0.1, y: at.y }, 400); p.glide(fist({ x: at.x + 0.1, y: at.y }), { x: at.x + 0.1, y: at.y - 0.1 }, 500);
+    expect(b.host.view().k).toBe(k);
   });
 });
 
@@ -350,7 +379,7 @@ describe("F3.9 — le tutoriel", () => {
     p.show([from], 400); p.show([pinch(from)], 150); p.glide(pinch(from), to, 500); p.show([pinch(to)], 500); expect(t.passed).toBe(false);
     p.show([to], 200); expect(t.passed).toBe(true); p.show([to], 800); expect(t.current).toBe("zoom");
     const l = { x: 0.5, y: 0.5 }, r = { x: 0.9, y: 0.5 };
-    p.show([l, r], 300); p.show([pinch(l), pinch(r)], 200); p.glide(pinch(l), { x: 0.3, y: 0.5 }, 500, (k) => [pinch({ x: 0.9 + 0.2 * k, y: 0.5 })]); 
+    p.show([l], 300); p.show([fist(l)], 300); p.glide(fist(l), { x: 0.5, y: 0.35 }, 500); p.show([fist({ x: 0.5, y: 0.35 })], 300);
     expect(t.passed).toBe(true); p.show([l, r], 900); expect(t.current).toBe("stretch"); expect(t.card).toMatchObject({ x: 60, y: 80, w: 280, h: 160 });
     const h = place(t, p, 200, 160), q = { x: h.x + 0.3, y: h.y };
     p.show([h, q], 400); p.show([pinch(h), q], 500); p.show([pinch(h), pinch(q)], 150); p.glide(pinch(q), { x: q.x + 0.1, y: q.y }, 500, () => [pinch(h)]); expect(t.wide).toBe(true); expect(t.passed).toBe(false);

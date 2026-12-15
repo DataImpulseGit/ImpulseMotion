@@ -13,6 +13,8 @@
 
 import { CARD_SIZES, COL_GAP, ROW_GAP, type MoCard, type MoCardPatch } from "@/lib/mo/model";
 import { FRAME_FOLDED_H, FRAME_HEADER, frameChildren, frameForMovedCard, grownFrame, isFrame, moveFrameChildren, type ArrangeLayout, type MoFrame } from "@/lib/mo/frames";
+import { layoutChanges } from "@/lib/mo/board-layout";
+import type { MoLayout } from "@/lib/mo/layout-spec";
 import { GRID, SNAP_SCREEN_PX, arrangeCards, fitView, rectOf, resizeRect, snapMove, type Guide, type HandleDir, type Rect } from "@/lib/mo/geometry";
 
 export interface View { x: number; y: number; k: number }
@@ -296,6 +298,8 @@ export interface BoardApi {
   fitAcross(axis: "x" | "y"): void;
   // Space
   arrange(layout?: ArrangeLayout): void;
+  /** The cards laid as Mo was asked; false when nothing moves. */
+  layOut(layout: MoLayout): boolean;
   rails(): Rails;
   setRail(side: Side, open: boolean): void;
   isFullscreen(): boolean;
@@ -485,6 +489,7 @@ export function createBoardApi(host: BoardHost): BoardApi {
       }
       api.together(() => { commit(changes); api.fitAll(); });
     },
+    layOut(layout) { const changes = layoutChanges(host.cards(), layout); if (!changes.size) return false; api.together(() => { commit(changes); api.fitAll(); }); return true; },
     rails: () => host.rails(),
     setRail(side, open) {
       const was = host.rails();

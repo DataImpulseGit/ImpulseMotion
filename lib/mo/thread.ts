@@ -68,7 +68,7 @@ export async function appendMoAnswer(boardId: string, text: string, at: string):
   const postedByTools = cards.filter((c) => c.turn === turn && c.at > lastAnswerAt && !isFrame(c) && !messages.some((m) => m.cardIds?.includes(c.id))).map((c) => c.id);
   const cardIds = [...new Set([...postedByTools, ...updated.touched.filter((id) => cards.some((c) => c.id === id)), ...placed.map((c) => c.id)])];
   const all = capCards(laid.cards);
-  const msgs: MoMessage[] = [...messages, { role: "assistant" as const, content: text, at, say: answer.say, cardIds, ...(answer.open ? { open: answer.open } : {}) }].slice(-MO_MAX_MESSAGES);
+  const msgs: MoMessage[] = [...messages, { role: "assistant" as const, content: text, at, say: answer.say, cardIds, ...(answer.open ? { open: answer.open } : {}), ...(answer.layout ? { layout: answer.layout } : {}) }].slice(-MO_MAX_MESSAGES);
   await prisma.moBoard.update({ where: { id: boardId }, data: { cardsJson: JSON.stringify(all), messagesJson: JSON.stringify(msgs) } });
   return { say: answer.say, cardIds, ...(answer.open ? { open: answer.open } : {}) };
 }
