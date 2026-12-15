@@ -392,6 +392,7 @@ export class TabDriver {
   }
 
   // ── Actions ─────────────────────────────────────────────────────────────────────────────────────────
+  /** @param {string} action @param {Record<string, any>} [args] @param {number | null} [id]  the relay's number for it, to cancel() it */
   run(action, args = {}, id = null) {
     const job = { id, stopped: false }; this.jobs.add(job);
     const next = this.chain.then(async () => {

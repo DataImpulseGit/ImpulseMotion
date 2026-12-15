@@ -14,7 +14,7 @@ import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { bridgeAct, handleBridgeUpgrade, mintBridgeToken, EXTENSION_IDS } from "../server/bridge.mjs";
+import { allowCreation, bridgeAct, handleBridgeUpgrade, mintBridgeToken, EXTENSION_IDS } from "../server/bridge.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const req = createRequire((process.env.ADLIB_NODE_DIR || "/opt/impulsemotion/tools") + "/package.json");
@@ -192,6 +192,17 @@ try {
   await refused("refus de Continuer dans une fenêtre qui supprime", act("click", { index: idx(/Continuer avec cette fenêtre/) }), /réservé/);
   check("la fenêtre n'a rien fait", await log() === "rien", await log());
   snap = await act("click", { index: idx(/« Annuler »/) }); check("Annuler en sort", await log() === "sorti", await log());
+  // « Crée la campagne »: one click, only with the right given for this board; and a stop reaches an order that waits for the page.
+  await ads.evaluate(() => { say("rien"); const b = document.createElement("button"); b.id = "cree"; b.textContent = "Créer la campagne"; b.style.cssText = "position:fixed;right:20px;top:70px;width:180px;height:40px"; b.onclick = () => say("CREEE " + (window.n_ = (window.n_ || 0) + 1)); document.body.append(b); });
+  const create = async (board) => { snap = await act("snapshot"); return bridgeAct(USER, "click", { index: idx(/« Créer la campagne »/) }, { board }); };
+  await refused("créer la campagne sans demande : refusé", create("tableau-1"), /réservé/);
+  allowCreation(USER, "tableau-1"); await refused("créer la campagne depuis un autre tableau : refusé", create("tableau-2"), /réservé/); check("aucune campagne créée", await log() === "rien", await log());
+  await create("tableau-1"); check("créer la campagne à la demande", await log() === "CREEE 1", await log());
+  await refused("une seule fois", create("tableau-1"), /réservé/); check("une seule campagne créée", await log() === "CREEE 1", await log());
+  await ads.evaluate(() => { document.getElementById("cree").remove(); say("rien"); }); snap = await act("snapshot");
+  { const stop = new AbortController(); const at0 = idx(/« Suivant »/); await ads.evaluate(() => { setTimeout(() => { for (const end = Date.now() + 1500; Date.now() < end;); }, 0); });
+    const order = bridgeAct(USER, "click", { index: at0 }, { signal: stop.signal }); setTimeout(() => stop.abort(), 300);
+    await refused("arrêt pendant que la page est muette : l'ordre est annulé", order, /arrêtée/); await sleep(1800); check("arrêt : aucun clic n'est parti après", await log() === "rien", await log()); }
   // The page redraws itself when the mouse arrives: the button judged good is no longer the one under it.
   for (const [what, swap] of [["un autre bouton prend sa place", "var n=document.createElement('button');n.textContent='Publier';n.onclick=function(){say('PUBLIE')};n.style.cssText=b.style.cssText;b.replaceWith(n)"], ["le même bouton change de nom", "b.textContent='Publier la suite'"]]) {
     await ads.evaluate((code) => { const b = document.createElement("button"); b.textContent = "Modifier vite"; b.style.cssText = "position:fixed;right:20px;top:20px;width:180px;height:40px"; b.onclick = () => say("PUBLIE"); b.addEventListener("mouseover", new Function("b", code).bind(null, b), { once: true }); document.body.append(b); say("rien"); }, swap);
