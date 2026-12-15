@@ -8,6 +8,10 @@
  *   act(userId, action, args)      → the AI's hands: open, snapshot, click, type, press, scroll, wait, screenshot
  *   close(userId), status()
  *
+ * Since « Mon Chrome » (server/bridge.mjs), this Chromium is the SPARE one: act() goes to the tab the person
+ * shares from their own Chrome when it is linked, and never falls back here by itself — only the person opens
+ * this browser (« Navigateur de secours » on the card → ensure).
+ *
  * It is a REGULAR Chrome, not a headless one: started plainly on a virtual display (Xvfb) and joined through
  * its debugging port, so it shows sites the same face as the consultant's own Chrome (same user agent, French,
  * nothing spoofed). The consultant signs in there as themselves — or brings the cookies of their own Chrome
@@ -31,6 +35,12 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
+import { BrowserError, bridgeAct, bridgeOf, bridgeStatus, closeBridges, forgetLost, handleBridgeUpgrade, lostBridge } from "./bridge.mjs";
+import { elementLine, judgeClick, judgeKey, judgeType, SECRET_SOURCE, KEYS } from "../extension/rules.mjs";
+import { installPage } from "../extension/page.mjs";
+
+export { BrowserError };
+export { mintBridgeToken } from "./bridge.mjs";
 
 const TOOLS_DIR = process.env.ADLIB_NODE_DIR || "/opt/impulsemotion/tools";
 const CHROMIUM = process.env.BROWSER_CHROMIUM || process.env.ADLIB_CHROMIUM || "/usr/bin/chromium-browser";
@@ -54,6 +64,18 @@ export const PUBLISH_RE = /^(publier|publish|publier les modifications|publish c
 export function browserEnabled() { return process.env.MO_BROWSER === "1"; }
 
 let puppeteer = null; let WebSocketServer = null;
+/** « Mon Chrome » needs the switch and the WebSocket library, not the Chromium of this host. */
+export function bridgeConfigured() {
+  if (!browserEnabled()) return false;
+  if (!WebSocketServer) { try { WebSocketServer = createRequire(path.join(TOOLS_DIR, "package.json"))("ws").WebSocketServer; } catch { return false; } }
+  return true;
+}
+/** The outil « browser » has something to act on: the person's tab, or the spare browser. */
+export const pilotConfigured = () => bridgeConfigured() || browserConfigured();
+export function handleBridge(req, socket, head, secrets) {
+  if (!bridgeConfigured()) { socket.destroy(); return; }
+  handleBridgeUpgrade(req, socket, head, secrets, WebSocketServer);
+}
 export function browserConfigured() {
   if (!browserEnabled()) return false;
   if (!fs.existsSync(CHROMIUM) || !fs.existsSync(XVFB) || !fs.existsSync(path.join(TOOLS_DIR, "node_modules", "puppeteer-core"))) return false;
@@ -64,7 +86,6 @@ export function browserConfigured() {
 }
 
 function log(msg) { console.log(`[browser] ${msg}`); }
-export class BrowserError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
 
 // ── View tokens: what the consultant's page presents to watch and to act (never the relay's secret) ──────────
 const idOk = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{6,60}$/.test(v);
@@ -156,8 +177,8 @@ let starting = null;
 let xvfb = null;
 
 export function status() {
-  if (!session) return { configured: browserConfigured(), open: false };
-  return { configured: true, open: true, user: session.userId.slice(-6), name: session.name, viewers: session.viewers.size, human: session.human, idleS: Math.round((Date.now() - session.lastActivity) / 1000), ageS: Math.round((Date.now() - session.startedAt) / 1000), url: safeUrl(session.page) };
+  if (!session) return { configured: browserConfigured(), open: false, myChrome: bridgeStatus() };
+  return { configured: true, open: true, myChrome: bridgeStatus(), user: session.userId.slice(-6), name: session.name, viewers: session.viewers.size, human: session.human, idleS: Math.round((Date.now() - session.lastActivity) / 1000), ageS: Math.round((Date.now() - session.startedAt) / 1000), url: safeUrl(session.page) };
 }
 const safeUrl = (page) => { try { const u = new URL(page.url()); return u.protocol === "https:" ? `${u.origin}${u.pathname}`.slice(0, 200) : ""; } catch { return ""; } };
 
@@ -252,6 +273,7 @@ async function ensureDisplay() {
 export async function ensure(userId, { name = "" } = {}) {
   if (!idOk(userId)) throw new BrowserError("consultant inconnu", 400);
   if (!browserConfigured()) throw new BrowserError("navigateur piloté non activé sur le relay", 503);
+  forgetLost(userId); // only the person's click on « Navigateur de secours » comes here
   if (starting) await starting.catch(() => undefined);
   if (session && session.userId === userId) { touch(session); return { created: false }; }
   if (session) {
@@ -444,6 +466,7 @@ export async function close(userId) {
 }
 /** The relay is stopping: the browser is closed properly so the profile is written. */
 export async function closeAll() {
+  closeBridges();
   if (session) await shutdown(session, "relay arrêté");
   try { xvfb?.kill("SIGTERM"); } catch { /* gone */ }
 }
@@ -478,6 +501,10 @@ function listElementsInPage(max) {
   return { elements: out, text, scrollY: Math.round(window.scrollY), height: Math.round(document.documentElement.scrollHeight) };
 }
 
+/** The element under a point, or the focused one, described like in the person's own Chrome (extension/page.mjs), for the same rules. */
+const LOOK = JSON.stringify({ secret: SECRET_SOURCE, keys: KEYS, binding: "moPartageSignal" });
+const look = (page, fn, ...args) => page.evaluate(`(${installPage.toString()})(${LOOK}), __mo.${fn}(${args.map((a) => JSON.stringify(a)).join(",")})`).catch(() => null);
+
 const AGENT_ACTIONS = new Set(["open", "snapshot", "click", "type", "press", "scroll", "wait", "screenshot"]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cursor = (s, x, y, label) => emit(s, "cursor", { x, y, label: String(label || "").slice(0, 60) });
@@ -485,14 +512,16 @@ const cursor = (s, x, y, label) => emit(s, "cursor", { x, y, label: String(label
 async function snapshot(s) {
   const r = await s.page.evaluate(listElementsInPage, 140).catch(() => ({ elements: [], text: "(page illisible pour l'instant — attends puis reprends un relevé)", scrollY: 0, height: 0 }));
   s.elements = r.elements;
-  const lines = r.elements.map((e, i) => `[${i}] ${e.role} « ${e.name} »${e.value ? ` = ${e.value}` : ""}${e.disabled ? " (inactif)" : ""}`);
+  const lines = r.elements.map(elementLine);
   return { url: safeUrl(s.page), page: r.text, scroll: `${r.scrollY} / ${r.height}`, elements: lines, ...(s.note ? { note: s.note } : {}) };
 }
 
 /** One action of the AI on the consultant's browser → a compact result (a fresh snapshot after anything that changes the page). */
 export async function act(userId, action, args = {}) {
   if (!AGENT_ACTIONS.has(action)) throw new BrowserError("action inconnue", 400);
-  if (action === "open") await ensure(userId, { name: typeof args.name === "string" ? args.name : "" });
+  // The person's own tab first. Gone in the middle of the work: said so, never carried on in another browser.
+  if (bridgeOf(userId) || lostBridge(userId)) return bridgeAct(userId, action, args);
+  if (!session || session.userId !== userId) throw new BrowserError("Aucun onglet n'est partagé. La carte « Mon Chrome » est sur le tableau et guide la personne : installer l'extension la première fois, aller sur la plateforme, cliquer l'icône Mo puis « Partager cet onglet ». Dis-le-lui en une phrase et arrête-toi, ne réessaie pas.", 410);
   const s = mine(userId);
   if (s.human) throw new BrowserError("Le consultant a repris la main sur le navigateur : dis-le-lui et attends qu'il te la rende, ne réessaie pas.", 423);
   touch(s);
@@ -513,7 +542,10 @@ export async function act(userId, action, args = {}) {
       const x = el ? el.x : num(args.x, 0, s.view.width); const y = el ? el.y : num(args.y, 0, s.view.height);
       if (x === null || y === null) throw new BrowserError("Donne l'index d'un élément du dernier relevé (ou x et y).", 400);
       // A click by coordinates is checked against what is really under the point.
-      const label = el ? el.name : await page.evaluate((px, py) => { const t = document.elementFromPoint(px, py); const b = t?.closest("button,[role=button],a"); return String((b || t)?.getAttribute?.("aria-label") || (b || t)?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 90); }, x, y).catch(() => "");
+      const there = await look(page, "hit", x, y);
+      const label = el ? el.name : there?.name || "";
+      const verdict = judgeClick(there);
+      if (!verdict.ok) throw new BrowserError(verdict.message, 403);
       if (PUBLISH_RE.test(label)) throw new BrowserError(`« ${label} » met quelque chose en ligne : ce clic est réservé au consultant. Dis-lui que tout est prêt et qu'il peut cliquer lui-même dans le navigateur.`, 403);
       cursor(s, x, y, label);
       await page.mouse.move(x, y, { steps: 6 });
@@ -527,11 +559,15 @@ export async function act(userId, action, args = {}) {
       if (Number.isInteger(args.index)) {
         const el = s.elements[args.index];
         if (!el) throw new BrowserError("Index inconnu : reprends un relevé.", 400);
+        const aimed = judgeType(await look(page, "hit", el.x, el.y), text, { enter: args.enter === true });
+        if (!aimed.ok) throw new BrowserError(aimed.message, 403);
         if (/^input:password/.test(el.role)) throw new BrowserError("Un mot de passe se tape par le consultant, jamais par toi.", 403);
         cursor(s, el.x, el.y, el.name);
         await page.mouse.click(el.x, el.y);
         if (args.replace === true) { await page.keyboard.down("Control"); await page.keyboard.press("a"); await page.keyboard.up("Control"); await page.keyboard.press("Backspace"); }
       }
+      const focus = judgeType(await look(page, "focusInfo"), text, { enter: args.enter === true });
+      if (!focus.ok) throw new BrowserError(focus.message, 403);
       await page.keyboard.type(text, { delay: 12 }).catch(() => page.keyboard.sendCharacter(text));
       if (args.enter === true) await page.keyboard.press("Enter");
       await sleep(700);
@@ -539,7 +575,8 @@ export async function act(userId, action, args = {}) {
     }
     case "press": {
       const key = typeof args.key === "string" ? args.key : "";
-      if (!NAMED_KEYS.has(key)) throw new BrowserError(`Touche inconnue. Possibles : ${[...NAMED_KEYS].filter((k) => k.trim()).join(", ")}.`, 400);
+      const verdict = judgeKey(key, await look(page, "focusInfo"));
+      if (!verdict.ok) throw new BrowserError(verdict.message, 403);
       await page.keyboard.press(key);
       await sleep(700);
       return snapshot(mine(userId));

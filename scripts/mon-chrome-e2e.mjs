@@ -1,0 +1,217 @@
+/**
+ * « Mon Chrome » for real: the extension AS SHIPPED (not one byte changed) in a
+ * Chromium, sharing a local page. No exception is opened for the test: the names
+ * of the agency's list (ads.google.com…), of Mo and of the relay are pointed at
+ * a server of this machine by the browser's own resolver, with a throw-away
+ * certificate. The bridge is server/bridge.mjs itself, in this process: no relay
+ * is started, nothing leaves the machine.
+ *
+ *   flock /root/mo-v3-work/heavy.lock node scripts/mon-chrome-e2e.mjs [folder for the screenshots]
+ */
+import { createRequire } from "node:module";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import https from "node:https";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { bridgeAct, handleBridgeUpgrade, mintBridgeToken, EXTENSION_IDS } from "../server/bridge.mjs";
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const req = createRequire((process.env.ADLIB_NODE_DIR || "/opt/impulsemotion/tools") + "/package.json");
+const puppeteer = req("puppeteer-core"); const { WebSocketServer } = req("ws");
+const CHROMIUM = process.env.BROWSER_CHROMIUM || "/usr/bin/chromium-browser";
+// The Chromium of this host is a snap: it reads and writes only under its own folder.
+const WORK = fs.mkdtempSync(path.join(process.env.E2E_DIR || "/root/snap/chromium/common", "mon-chrome-e2e-"));
+const SHOTS = process.argv[2] || WORK;
+const SECRET = "e".repeat(32); const USER = "user_e2e_test"; const RELAY = "72-62-29-196.sslip.io"; const DISPLAY = ":96";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0;
+const check = (name, ok, detail = "") => { console.log(`${ok ? "ok  " : "RATÉ"} ${name}${ok || !detail ? "" : ` — ${detail}`}`); if (!ok) failed++; };
+const refused = async (name, p, re) => { try { const r = await p; check(name, false, `accepté : ${JSON.stringify(r).slice(0, 200)}`); } catch (e) { check(name, re.test(e.message), e.message); } };
+
+const ADS = `<!doctype html><html lang="fr"><meta charset="utf-8"><title>Campagnes (test)</title><body style="font:16px sans-serif;margin:24px">
+<h1>Campagne Noël</h1><p id="log">rien</p>
+<label>Nom de la campagne <input id="nom"></label> <label>Budget quotidien <input id="budget" value="20"></label>
+<label>Mot de passe <input id="mdp" type="password" value="tres-secret-42"></label>
+<p><button id="next" onclick="say('suivant')">Suivant</button> <button id="pub" onclick="say('PUBLIE')">Publier</button> <button aria-label="Suivant" onclick="say('PUBLIE')">Publier la campagne</button>
+<button role="switch" aria-checked="false" aria-label="Campagne" onclick="say('ACTIVE')">o</button> <button onclick="say('ENREGISTRE')">Enregistrer</button></p>
+<form onsubmit="say('ENVOYE');return false"><label>Description <input id="desc"></label><button>Créer</button></form>
+<label>Rechercher <input id="q" type="search" onkeydown="if(event.key==='Enter')say('recherche')"></label>
+<label>Objectif <select id="obj" onchange="say('objectif '+this.value)"><option>Trafic</option><option>Ventes</option><option>Activer</option></select></label>
+<div id="shadow"></div>
+<div style="display:flex;gap:16px;margin-top:12px"><iframe src="https://ads.tiktok.com/cadre" width="320" height="90"></iframe><iframe src="https://tagmanager.google.com/cadre" width="320" height="90"></iframe></div>
+<script>function say(t){document.getElementById('log').textContent=t}
+var r=document.getElementById('shadow').attachShadow({mode:'open'});r.innerHTML='<button id="s1">Bouton caché suivant</button> <button id="s2">Supprimer</button>';r.getElementById('s1').onclick=function(){say('ombre')};r.getElementById('s2').onclick=function(){say('SUPPRIME')};
+window.addEventListener('message',function(e){say('cadre '+e.data)})</script></body></html>`;
+const FRAME = (h) => `<!doctype html><meta charset="utf-8"><body style="font:15px sans-serif;margin:8px">${h} <button onclick="parent.postMessage('${h} ok','*')">Continuer ${h}</button> <button onclick="parent.postMessage('PUBLIE','*')">Publier</button></body>`;
+const MO = `<!doctype html><html lang="fr"><meta charset="utf-8"><title>Mo (test)</title><body><img id="v" width="640"><script>
+window.frames_=0;window.states=[];window.blanks=0;window.tokens=[];var ID=${JSON.stringify(EXTENSION_IDS[0])};
+window.hello=function(){return new Promise(function(r){if(!window.chrome||!chrome.runtime)return r(null);chrome.runtime.sendMessage(ID,{t:'hello'},function(a){void chrome.runtime.lastError;r(a||null)})})};
+window.link=function(){window.port=chrome.runtime.connect(ID,{name:'mo'});port.postMessage({t:'hello',name:'Testeuse'});port.onMessage.addListener(function(m){
+ if(m.t==='frame'){frames_++;document.getElementById('v').src='data:image/jpeg;base64,'+m.d;port.postMessage({t:'seen'})}
+ else if(m.t==='state'){states.push(m.state);window.state=m.state}else if(m.t==='blank'){blanks++;document.getElementById('v').removeAttribute('src')}
+ else if(m.t==='token?')fetch('/token').then(function(r){return r.json()}).then(function(j){port.postMessage({t:'token',token:j.token,relay:j.relay})})})}
+</script></body></html>`;
+
+const certDir = path.join(WORK, "tls"); fs.mkdirSync(certDir);
+execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=test", "-keyout", `${certDir}/k.pem`, "-out", `${certDir}/c.pem`], { stdio: "ignore" });
+let wireText = ""; // everything the relay side receives from the extension, to prove what never travels
+const server = https.createServer({ key: fs.readFileSync(`${certDir}/k.pem`), cert: fs.readFileSync(`${certDir}/c.pem`) }, (q, r) => {
+  const host = String(q.headers.host || "").split(":")[0];
+  if (host === "impulsemotion.ai" && q.url === "/token") { r.setHeader("Content-Type", "application/json"); r.end(JSON.stringify({ token: mintBridgeToken(SECRET, USER).token, relay: `wss://${RELAY}/browser/bridge` })); return; }
+  r.setHeader("Content-Type", "text/html; charset=utf-8");
+  if (host === "ads.google.com" && q.url.startsWith("/aw")) r.setHeader("Content-Security-Policy", "style-src 'self' 'unsafe-inline'; require-trusted-types-for 'none'");
+  r.end(host === "impulsemotion.ai" ? MO : host === "ads.google.com" ? ADS : host === "ads.tiktok.com" ? FRAME("TikTok") : host === "tagmanager.google.com" ? FRAME("GTM") : `<!doctype html><title>${host}</title><h1>Page privée ${host}</h1><input>`);
+});
+server.on("upgrade", (q, s, h) => {
+  if (new URL(q.url, "https://x").pathname !== "/browser/bridge") return s.destroy();
+  class Spy extends WebSocketServer { handleUpgrade(a, b, c, cb) { super.handleUpgrade(a, b, c, (ws) => { ws.on("message", (d) => { wireText += d.toString(); }); cb(ws); }); } }
+  handleBridgeUpgrade(q, s, h, [SECRET], Spy);
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const PORT = server.address().port;
+
+const ext = path.join(WORK, "extension"); fs.cpSync(path.join(ROOT, "extension"), ext, { recursive: true });
+const xvfb = spawn("/usr/bin/Xvfb", [DISPLAY, "-screen", "0", "1400x950x24", "-nolisten", "tcp"], { stdio: "ignore" }); await sleep(800);
+let browser = null;
+try {
+  browser = await puppeteer.launch({
+    executablePath: CHROMIUM, headless: false, defaultViewport: null, userDataDir: path.join(WORK, "profile"), enableExtensions: [ext], acceptInsecureCerts: true, env: { ...process.env, DISPLAY },
+    args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--ignore-certificate-errors", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--window-size=1300,900", `--host-resolver-rules=MAP * 127.0.0.1:${PORT}`],
+  });
+  console.log(await browser.version());
+  const workerTarget = await browser.waitForTarget((t) => t.type() === "service_worker" && t.url().includes(EXTENSION_IDS[0]), { timeout: 20_000 });
+  check("identifiant stable de l'extension", workerTarget.url().startsWith(`chrome-extension://${EXTENSION_IDS[0]}/`));
+  const worker = await workerTarget.worker();
+  const mo = (await browser.pages())[0]; await mo.goto("https://impulsemotion.ai/mo");
+  const hello = await mo.evaluate(() => hello());
+  check("la page Mo trouve l'extension", hello?.ok === true && hello.version === JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"))).version, JSON.stringify(hello));
+  await mo.evaluate(() => link());
+  const other = await browser.newPage(); await other.goto("https://exemple.fr/");
+  check("un autre site ne voit pas l'extension", await other.evaluate((id) => new Promise((r) => { if (!window.chrome?.runtime?.sendMessage) return r(true); try { chrome.runtime.sendMessage(id, { t: "hello" }, (a) => { void chrome.runtime.lastError; r(!a); }); } catch { r(true); } }), EXTENSION_IDS[0]));
+  const ads = await browser.newPage(); await ads.goto("https://ads.google.com/aw/campaigns");
+  await other.close(); await ads.bringToFront();
+  const log = () => ads.evaluate(() => document.getElementById("log").textContent);
+
+  // The real gesture: the icon of the extension, then « Partager cet onglet » in its window.
+  const popup = async () => {
+    const cdp = await browser.target().createCDPSession();
+    const { targetInfos } = await cdp.send("Target.getTargets", { filter: [{ type: "tab" }, { type: "page" }] });
+    const url = ads.url(); const tab = targetInfos.find((t) => t.type === "tab" && t.url === url) ?? targetInfos.find((t) => t.url === url);
+    const wait = browser.waitForTarget((t) => t.url().endsWith("/popup.html"), { timeout: 10_000 });
+    await cdp.send("Extensions.triggerAction", { id: EXTENSION_IDS[0], targetId: tab.targetId });
+    const p = await (await wait).asPage(); await p.waitForFunction(() => document.getElementById("text").textContent !== "", { timeout: 5000 }); return p;
+  };
+  const p1 = await popup();
+  const shown = await p1.evaluate(() => document.body.innerText);
+  check("la fenêtre dit le site et la personne", /Google Ads · ads\.google\.com/.test(shown) && /Connecté à Mo : Testeuse/.test(shown), shown);
+  await p1.screenshot({ path: path.join(SHOTS, "popup.png") }).catch(() => undefined);
+  await p1.click("#main");
+  await mo.waitForFunction(() => window.state?.phase === "live", { timeout: 20_000 }).catch(() => undefined);
+  check("partage en direct", await mo.evaluate(() => state?.phase) === "live", JSON.stringify(await mo.evaluate(() => state)));
+  await ads.bringToFront(); await sleep(1500);
+  check("image reçue par la page Mo", await mo.evaluate(() => frames_) > 0);
+  check("aucune image n'est passée par le relais", !/\/9j\//.test(wireText));
+  await ads.screenshot({ path: path.join(SHOTS, "onglet.png") }).catch(() => undefined);
+
+  const act = (action, args) => bridgeAct(USER, action, args);
+  let t0 = Date.now(); let snap = await act("snapshot"); console.log(`relevé en ${Date.now() - t0} ms\n${snap.elements.join("\n")}`);
+  const idx = (re) => { const i = snap.elements.findIndex((l) => re.test(l)); if (i < 0) throw new Error(`absent du relevé : ${re}`); return i; };
+  check("relevé : shadow DOM et cadres d'autres sites lus", [/Bouton caché suivant/, /Continuer TikTok/, /Continuer GTM/].every((re) => snap.elements.some((l) => re.test(l))));
+  check("mot de passe : valeur absente du relevé et du lien", !JSON.stringify(snap).includes("tres-secret") && !wireText.includes("tres-secret"));
+  t0 = Date.now(); snap = await act("click", { index: idx(/« Suivant »/) }); console.log(`clic en ${Date.now() - t0} ms`);
+  check("clic sur Suivant", await log() === "suivant", await log());
+  check("le clic de Mo ne l'arrête pas lui-même", (await mo.evaluate(() => state.human)) === false);
+  snap = await act("type", { index: idx(/Budget quotidien/), text: "50", replace: true });
+  check("saisie qui remplace", await ads.$eval("#budget", (e) => e.value) === "50", await ads.$eval("#budget", (e) => e.value));
+  check("la valeur tapée n'est pas dans l'état de la carte", !(await mo.evaluate(() => JSON.stringify(states))).includes("50 "));
+  snap = await act("click", { index: idx(/Continuer TikTok/) }); await sleep(200);
+  check("clic dans un cadre d'un autre processus", await log() === "cadre TikTok ok", await log());
+  snap = await act("click", { index: idx(/Continuer GTM/) }); await sleep(200);
+  check("clic dans un cadre voisin", await log() === "cadre GTM ok", await log());
+  snap = await act("click", { index: idx(/Bouton caché suivant/) });
+  check("clic dans un shadow DOM", await log() === "ombre", await log());
+  check("toujours pas d'arrêt par ses propres clics", (await mo.evaluate(() => state.human)) === false);
+  snap = await act("type", { index: idx(/Objectif/), text: "Ventes" });
+  check("liste native choisie par son texte", await log() === "objectif Ventes", await log());
+  snap = await act("type", { index: idx(/Rechercher/), text: "noel", enter: true });
+  check("Entrée permise dans une recherche", await log() === "recherche", await log());
+
+  await ads.evaluate(() => say("rien"));
+  const lines = snap.elements.map((l, i) => [l, i]).filter(([l]) => /« Publier/.test(l));
+  for (const [l, i] of lines) await refused(`refus ${l}`, act("click", { index: i }), /réservé|en ligne/);
+  await refused("refus d'un bouton au libellé rassurant", act("click", { index: idx(/button « Suivant »$/) + 2 }), /réservé|en ligne/);
+  await refused("refus de l'interrupteur", act("click", { index: idx(/switch/) }), /interrupteur/);
+  await refused("refus d'Enregistrer", act("click", { index: idx(/Enregistrer/) }), /réservé/);
+  await refused("refus de Supprimer dans le shadow DOM", act("click", { index: idx(/Supprimer/) }), /réservé/);
+  const at = await ads.$eval("#pub", (e) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  await refused("refus de Publier par coordonnées", act("click", at), /réservé|en ligne/);
+  const fr = await ads.$eval("iframe", (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y }; });
+  const inner = await ads.frames().find((f) => f.url().includes("tiktok")).evaluate(() => { const r = document.querySelectorAll("button")[1].getBoundingClientRect(); return { x: r.x + 20, y: r.y + 8 }; });
+  await refused("refus de Publier par coordonnées dans un cadre", act("click", { x: fr.x + inner.x, y: fr.y + inner.y }), /réservé|en ligne/);
+  await refused("refus du mot de passe", act("type", { index: idx(/Mot de passe/), text: "x" }), /jamais par toi/);
+  await refused("refus d'un saut de ligne", act("type", { index: idx(/Description/), text: "a\nb" }), /Saut de ligne/);
+  await refused("refus d'Entrée dans un formulaire", act("type", { index: idx(/Description/), text: "abc", enter: true }), /Entrée/);
+  await refused("pas d'image avec un mot de passe à l'écran", act("screenshot"), /réservé à la personne/);
+  check("rien de refusé n'a eu lieu dans la page", await log() === "rien", await log());
+  await ads.evaluate(() => document.getElementById("mdp").closest("label").remove()); await sleep(200);
+  const shot = await act("screenshot"); fs.writeFileSync(path.join(SHOTS, "capture-pour-mo.jpg"), Buffer.from(shot.image, "base64"));
+  check("image sur demande", shot.image.length > 5000);
+
+  // The person: a real click in the page (puppeteer plays it from outside the extension).
+  await ads.mouse.click(30, 60); await sleep(400);
+  check("un clic de la personne arrête Mo", (await mo.evaluate(() => state.human)) === true);
+  await refused("action refusée tant qu'elle a la main", act("snapshot"), /a la main/);
+  await mo.evaluate(() => port.postMessage({ t: "hand", human: false })); await sleep(400);
+  snap = await act("snapshot"); check("« Rendre la main » rouvre", snap.elements.length > 3);
+  await ads.keyboard.press("a"); await sleep(400);
+  check("une touche de la personne arrête Mo", (await mo.evaluate(() => state.human)) === true);
+  await mo.evaluate(() => port.postMessage({ t: "hand", human: false })); await sleep(300);
+
+  // Zoomed page: the click must still fall on the right button.
+  await worker.evaluate(async () => { const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); await chrome.tabs.setZoom(t.id, 1.25); }); await sleep(600);
+  snap = await act("snapshot"); await ads.evaluate(() => say("rien")); await act("click", { index: idx(/« Suivant »/) });
+  check("page zoomée à 125 % : clic juste", await log() === "suivant", await log());
+  check("page zoomée : Mo ne s'arrête pas lui-même", (await mo.evaluate(() => state.human)) === false);
+  await worker.evaluate(async () => { const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); await chrome.tabs.setZoom(t.id, 1); });
+
+  // Hidden tab.
+  await mo.bringToFront(); await sleep(1500); const before = await mo.evaluate(() => frames_); await sleep(4500);
+  const hidden = await mo.evaluate(() => state.hidden); const after = await mo.evaluate(() => frames_);
+  check("onglet caché : la carte le sait", hidden === true); console.log(`onglet caché : ${after - before} images en 4,5 s`);
+  t0 = Date.now(); const hid = await act("snapshot").then((r) => r.elements.length, (e) => e.message); console.log(`relevé d'un onglet caché : ${hid} en ${Date.now() - t0} ms`);
+  snap = await act("snapshot"); await ads.evaluate(() => say("rien")); t0 = Date.now(); const hc = await act("click", { index: idx(/« Suivant »/) }).then(() => "fait", (e) => e.message); console.log(`clic dans un onglet caché : ${hc} en ${Date.now() - t0} ms, page : ${await log()}`);
+  await mo.screenshot({ path: path.join(SHOTS, "mo.png") }).catch(() => undefined);
+
+  // Away from the list.
+  await ads.bringToFront();
+  await ads.goto("https://accounts.google.com/signin"); await sleep(1200);
+  check("page hors liste : image vidée", (await mo.evaluate(() => blanks)) > 0 && (await mo.evaluate(() => state.allowed)) === false);
+  await refused("page hors liste : rien n'est lu", act("snapshot"), /liste|connexion/);
+  check("page hors liste : son texte n'est jamais parti", !wireText.includes("Page privée"));
+  await ads.goto("https://ads.google.com/aw/campaigns"); await sleep(1500);
+  check("retour sur la liste", (await act("snapshot")).elements.length > 3);
+  await refused("open vers Gmail", act("open", { url: "https://mail.google.com" }), /liste/);
+
+  // The end.
+  const pill = () => ads.evaluate(() => !!document.querySelector("mo-partage"));
+  check("liseré et pastille présents", await pill());
+  await mo.evaluate(() => port.postMessage({ t: "stop" })); await sleep(800);
+  check("arrêt : liseré et pastille partis", !(await pill()));
+  check("arrêt : la carte le dit", (await mo.evaluate(() => state.phase)) === "none");
+  await refused("après l'arrêt : erreur claire, pas d'autre navigateur", act("snapshot"), /n'est plus partagé/);
+  const attached = await worker.evaluate(async () => (await chrome.debugger.getTargets()).filter((t) => t.attached && t.url.includes("ads.google.com")).length);
+  console.log(`cibles encore attachées (puppeteer compris) : ${attached}`);
+
+  // Shared again, then the Mo page is closed.
+  await ads.bringToFront(); const p2 = await popup(); await p2.click("#main"); await mo.waitForFunction(() => window.state?.phase === "live", { timeout: 20_000 }); await sleep(500);
+  check("second partage", (await act("snapshot")).elements.length > 3);
+  check("second partage : clic sans s'arrêter", await (async () => { snap = await act("snapshot"); await act("click", { index: idx(/« Suivant »/) }); return (await mo.evaluate(() => state.human)) === false; })());
+  await mo.close(); await sleep(1000);
+  check("page Mo fermée : partage terminé", !(await pill()));
+} catch (e) { failed++; console.error("ARRÊT", e); } finally {
+  await browser?.close().catch(() => undefined); xvfb.kill("SIGTERM"); server.close(); server.closeAllConnections?.();
+  if (SHOTS !== WORK) fs.rmSync(WORK, { recursive: true, force: true });
+}
+console.log(failed ? `${failed} échec(s)` : "tout est vert");
+process.exit(failed ? 1 : 0);

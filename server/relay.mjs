@@ -222,6 +222,7 @@ const MO_MCP_SCRIPT = "/root/ImpulseMotion/server/mcp-mo.mjs";
 // Mo's piloted browser (server/browser.mjs, server/mcp-browser.mjs): a Chromium on this host the consultant
 // watches in a card of their board; the AI drives it for the consultant the app pinned (same context as "mo").
 const BROWSER_SERVER = "browser";
+const BROWSER_TOOL_PREFIX = `mcp__${BROWSER_SERVER}__`;
 const BROWSER_MCP_SCRIPT = "/root/ImpulseMotion/server/mcp-browser.mjs";
 const PHOTOCRAFT_CLI = process.env.PHOTOCRAFT_CLI || "/usr/local/bin/photocraft-cli";
 function photocraftConfigured() { return fs.existsSync(PHOTOCRAFT_CLI); }
@@ -432,7 +433,7 @@ const CLIENT_KEY_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
 // fields, announced by /health. The application reads it before relying on a
 // field an older relay would silently ignore (lib/dashboard-copilot.ts), so
 // the relay and the application can be deployed in any order.
-const CAPABILITIES = ["turnContext", "hqGuidance", "sheetsDirect", "toolAllowlist", "jobs", "figcraft", "photocraft", "voice", "adlib", "chatWarm", "moHq", ...(pilotBrowser.browserConfigured() ? ["browser"] : [])];
+const CAPABILITIES = ["turnContext", "hqGuidance", "sheetsDirect", "toolAllowlist", "jobs", "figcraft", "photocraft", "voice", "adlib", "chatWarm", "moHq", ...(pilotBrowser.pilotConfigured() ? ["browser"] : []), ...(pilotBrowser.bridgeConfigured() ? ["myChrome"] : [])];
 // Detached turns (jobs) hold no HTTP response open: they may run longer than
 // a streamed one, up to this cap.
 const DETACHED_MAX_BUDGET_MS = Number(process.env.RELAY_DETACHED_MAX_BUDGET_MS || 15 * 60 * 1000);
@@ -881,11 +882,13 @@ function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountSc
     }
     if (name === BROWSER_SERVER) {
       // The piloted browser of the consultant the app named — needs the Mo context and the feature switched on.
-      if (!mo || !pilotBrowser.browserConfigured()) continue;
+      if (!mo || !pilotBrowser.pilotConfigured()) continue;
       mcpServers[name] = {
         command: "node",
         args: [BROWSER_MCP_SCRIPT],
         env: { BROWSER_ACT_URL: `http://127.0.0.1:${PORT}/api/browser/act`, BROWSER_TOKEN: RELAY_SHARED_SECRET, BROWSER_USER: mo.userId, BROWSER_NAME: mo.name || "" },
+        // In the prompt from the start, like Mo's own tools: no ToolSearch before the first step in the page.
+        alwaysLoad: true,
       };
       kept.push(name);
       continue;
@@ -1343,7 +1346,7 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
     } else moCtx = { userId: m.userId, boardId: m.boardId, appUrl, name: typeof m.name === "string" ? m.name.slice(0, 60) : "" };
   }
   // The piloted browser rides on the Mo context (staff, consultant pinned by the app): never without it.
-  if (servers.includes(BROWSER_SERVER) && (!moCtx || !pilotBrowser.browserConfigured())) {
+  if (servers.includes(BROWSER_SERVER) && (!moCtx || !pilotBrowser.pilotConfigured())) {
     servers = servers.filter((s) => s !== BROWSER_SERVER);
     console.error(`[chat] browser retiré — ${!moCtx ? "contexte mo absent" : "navigateur piloté non activé (MO_BROWSER=1)"}`);
   }
@@ -1568,6 +1571,7 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
   // be relaunched on another account without leaking the error to the client.
   let head = "";
   let sawDelta = false; // deltas streamed → the assistant message's text is a duplicate
+  const browserCalls = new Set(); // ids of the calls made in the person's browser: their content stays out of the events
   const HEAD_LIMIT = 160;
   const isAccountError = (t) => looksLikeUsageLimit(t) || /failed to authenticate|oauth access token/i.test(t);
   const flushHead = () => {
@@ -1702,7 +1706,9 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
           if (block.type === "tool_use") {
             if (head && !isAccountError(head)) flushHead();
             turnTimer?.toolCall(block.id, block.name);
-            send("tool_call", { id: block.id, name: block.name, input: block.input });
+            // What Mo types or reads in the person's tab is kept out of the job's events (and of what is stored from them).
+            if (block.name.startsWith(BROWSER_TOOL_PREFIX)) browserCalls.add(block.id);
+            send("tool_call", { id: block.id, name: block.name, input: browserCalls.has(block.id) ? {} : block.input });
           } else if (block.type === "text" && block.text && !sentContent && !sawDelta) {
             head += block.text;
             if (!isAccountError(head)) flushHead();
@@ -1720,7 +1726,7 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
           const parts = Array.isArray(block.content) ? block.content : [];
           const full = parts.map(c => c?.text || "").join("");
           turnTimer?.toolResult(block.tool_use_id || "", full, block.is_error === true);
-          const text = full.slice(0, 500);
+          const text = browserCalls.has(block.tool_use_id) ? "" : full.slice(0, 500);
           send("tool_result", {
             id: block.tool_use_id || "",
             content: text + (text.length >= 500 ? "..." : ""),
@@ -2677,6 +2683,11 @@ const server = http.createServer(async (req, res) => {
           const started = await pilotBrowser.ensure(body.userId, { name: body.name });
           return send(200, { ok: true, ...started, ...pilotBrowser.mintViewToken(RELAY_SHARED_SECRET, body.userId), view: "/browser/view" });
         }
+        // « Mon Chrome » : le jeton que la page Mo remet à l'extension (60 s, un seul usage, cette personne seulement).
+        if (url.pathname === "/api/browser/bridge") {
+          if (!pilotBrowser.bridgeConfigured()) return send(503, { error: "Mon Chrome n'est pas activé sur le relay." });
+          return send(200, { ok: true, ...pilotBrowser.mintBridgeToken(RELAY_SHARED_SECRET, body.userId), path: "/browser/bridge" });
+        }
         if (url.pathname === "/api/browser/act") return send(200, { ok: true, result: await pilotBrowser.act(body.userId, body.action, body.args && typeof body.args === "object" ? body.args : {}) });
         if (url.pathname === "/api/browser/close") return send(200, await pilotBrowser.close(body.userId));
         return send(404, { error: "Not found" });
@@ -2728,12 +2739,13 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// The piloted browser's live link (server/browser.mjs): the only WebSocket of the relay.
+// The two WebSockets of the relay: the view of the spare browser (server/browser.mjs) and the link with the
+// person's own Chrome (server/bridge.mjs). Each checks its origin and its own kind of token.
 server.on("upgrade", (req, socket, head) => {
   let pathname = "";
   try { pathname = new URL(req.url, `http://localhost:${PORT}`).pathname; } catch { /* malformed */ }
-  if (pathname !== "/browser/ws") { socket.destroy(); return; }
-  try { pilotBrowser.handleUpgrade(req, socket, head, ACCEPTED_SECRETS.map(String)); } catch (e) { console.error("[browser]", e instanceof Error ? e.message : e); socket.destroy(); }
+  if (pathname !== "/browser/ws" && pathname !== "/browser/bridge") { socket.destroy(); return; }
+  try { (pathname === "/browser/bridge" ? pilotBrowser.handleBridge : pilotBrowser.handleUpgrade)(req, socket, head, ACCEPTED_SECRETS.map(String)); } catch (e) { console.error("[browser]", e instanceof Error ? e.message : e); socket.destroy(); }
 });
 
 // A promise rejected without a handler, somewhere in a tool or a stream, must not take down every session:

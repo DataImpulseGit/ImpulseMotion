@@ -1,0 +1,231 @@
+/**
+ * « Mon Chrome », relay side: the link with the extension (extension/) that
+ * shares ONE tab of the person's own Chrome. Only actions and their results
+ * travel here; the live picture goes from the extension to the Mo page without
+ * leaving their computer, and no cookie ever comes.
+ *
+ *   mintBridgeToken / useBridgeToken   60 s, ONE use, for one person; never a view token (other key, other form)
+ *   handleBridgeUpgrade(req, …)        the extension's WebSocket: the token is in the first message, never in the address
+ *   bridgeOf(userId) / lostBridge      is their tab linked? was it, and is it gone?
+ *   bridgeAct(userId, action, args)    one action of Mo in the tab
+ *
+ * The rules of the extension (extension/rules.mjs) are applied here as well, on
+ * what the extension says is under the click: the element is asked for first
+ * (« probe »), judged, and only then is the action sent. The extension judges
+ * again by itself. Neither side can waive the other's refusal.
+ *
+ * Logs say who linked, for how long and how many actions. Never a text, a key,
+ * an address or a picture.
+ */
+
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { ELEMENTS_MAX, IDLE_MS, KEYS, PROTOCOL, SITE_REFUSAL, formatSnapshot, judgeClick, judgeKey, judgeType, openAddress, plainUrl, sameElement, siteVerdict } from "../extension/rules.mjs";
+
+export class BrowserError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
+
+/** The identifier of the extension, fixed by the public key of its manifest (one more through the environment: the Chrome Web Store gives its own). */
+export const EXTENSION_IDS = ["iimeeeocclhedlolkpanpppliinigohn", ...String(process.env.BROWSER_EXTENSION_IDS || "").split(",").map((s) => s.trim())].filter((s) => /^[a-p]{32}$/.test(s));
+export const BRIDGE_TOKEN_MS = 60_000;
+const ACT_TIMEOUT_MS = 45_000; const PROBE_TIMEOUT_MS = 20_000; const PING_MS = 20_000; const AUTH_MS = 8_000;
+const MAX_MESSAGE = 3 * 1024 * 1024;
+const log = (msg) => console.log(`[bridge] ${msg}`);
+
+// ── Tokens ──────────────────────────────────────────────────────────────────────────────────────────────
+const idOk = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{6,60}$/.test(v);
+const sign = (secret, payload) => createHmac("sha256", `browser-bridge:${secret}`).update(payload).digest("base64url");
+/** Tokens given and not used yet (nonce → end). A restart of the relay forgets them all: none survives. */
+const given = new Map();
+export function mintBridgeToken(secret, userId, now = Date.now()) {
+  if (!idOk(userId) || !secret || secret.length < 16) throw new BrowserError("jeton impossible", 500);
+  for (const [n, exp] of given) if (exp < now) given.delete(n);
+  const exp = now + BRIDGE_TOKEN_MS; const nonce = randomBytes(16).toString("base64url");
+  const payload = `b1.${userId}.${exp}.${nonce}`;
+  given.set(nonce, exp);
+  return { token: `${payload}.${sign(secret, payload)}`, expiresAt: exp };
+}
+/** → the user id of a valid token, which is spent by this very call; else null. */
+export function useBridgeToken(secrets, token, now = Date.now()) {
+  const m = /^(b1\.([A-Za-z0-9_-]{6,60})\.(\d{13})\.([A-Za-z0-9_-]{22}))\.([A-Za-z0-9_-]{43})$/.exec(String(token || ""));
+  if (!m || Number(m[3]) < now) return null;
+  const seen = Buffer.from(m[5]);
+  const good = secrets.some((s) => { const want = Buffer.from(sign(String(s), m[1])); return want.length === seen.length && timingSafeEqual(want, seen); });
+  if (!good || !given.has(m[4])) return null;
+  given.delete(m[4]);
+  return m[2];
+}
+
+// ── The linked tabs ─────────────────────────────────────────────────────────────────────────────────────
+/** @typedef {{ userId: string, ws: any, state: { url: string, allowed: boolean, why: string, human: boolean }, elements: any[], waiting: Map<number, any>, nextId: number, chain: Promise<any>, lastAt: number, startedAt: number, acts: number, timer: any, closed: boolean }} Bridge */
+/** @type {Map<string, Bridge>} */
+const bridges = new Map();
+/** People whose tab was linked and is gone: Mo says so, and never goes on in another browser by itself. */
+const lost = new Map();
+
+export const bridgeOf = (userId) => bridges.get(userId) ?? null;
+export const lostBridge = (userId) => lost.get(userId) ?? null;
+/** The person opened the server's browser themselves: it may be used. */
+export const forgetLost = (userId) => { lost.delete(userId); };
+export const bridgeStatus = () => ({ linked: bridges.size });
+
+const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
+const list = (v, max, each) => (Array.isArray(v) ? v.slice(0, max).map(each) : []);
+/** What the extension says of an element, taken field by field. */
+const cleanElement = (e) => (e && typeof e === "object" ? {
+  role: str(e.role, 60), name: str(e.name, 240), labels: list(e.labels, 24, (l) => str(l, 240)), kind: str(e.kind, 20), near: str(e.near, 600), submit: str(e.submit, 120), active: str(e.active, 120),
+  ...(e.secret === true ? { secret: true } : {}), ...(e.own === true ? { own: true } : {}), ...(e.disabled === true ? { disabled: true } : {}),
+} : null);
+
+function drop(b, why, { tell = null } = {}) {
+  if (b.closed) return;
+  b.closed = true;
+  clearInterval(b.timer);
+  if (bridges.get(b.userId) === b) { bridges.delete(b.userId); lost.set(b.userId, { at: Date.now(), why }); }
+  for (const w of b.waiting.values()) w.fail(new BrowserError(LOST_MESSAGE, 410));
+  b.waiting.clear(); b.elements = [];
+  if (tell) { try { b.ws.send(JSON.stringify({ t: "close", why: tell })); } catch { /* gone */ } }
+  try { b.ws.close(1000); } catch { /* gone */ }
+  log(`fin (${why}) — ${b.userId.slice(-6)}, ${Math.round((Date.now() - b.startedAt) / 1000)} s, ${b.acts} actions`);
+}
+const LOST_MESSAGE = "L'onglet de la personne n'est plus partagé. Rien n'a continué ailleurs. Dis-le-lui en une phrase : elle peut partager à nouveau un onglet depuis la carte « Mon Chrome ». N'essaie pas un autre navigateur.";
+
+/** An authenticated link. One per person: a new one takes the place of the former. (Exported for the tests, with a stand-in socket.) */
+export function attachBridge(ws, userId, { pingMs = PING_MS, idleMs = IDLE_MS } = {}) {
+  const before = bridges.get(userId);
+  if (before) drop(before, "remplacé", { tell: "replaced" });
+  /** @type {Bridge} */
+  const b = { userId, ws, state: { url: "", allowed: false, why: "site", human: false }, elements: [], waiting: new Map(), nextId: 1, chain: Promise.resolve(), lastAt: Date.now(), startedAt: Date.now(), acts: 0, timer: null, closed: false };
+  bridges.set(userId, b); lost.delete(userId);
+  b.timer = setInterval(() => {
+    if (Date.now() - b.lastAt > idleMs) { drop(b, "inactif", { tell: "idle" }); return; }
+    try { ws.send('{"t":"ping"}'); } catch { drop(b, "lien perdu"); }
+  }, pingMs);
+  b.timer.unref?.();
+  ws.on("message", (data, isBinary) => {
+    if (isBinary || b.closed) return;
+    let m; try { m = JSON.parse(data.toString()); } catch { return; }
+    if (!m || typeof m !== "object") return;
+    if (m.t === "state") {
+      const human = m.human === true;
+      if (human !== b.state.human) b.lastAt = Date.now();
+      b.state = { url: plainUrl(m.url), allowed: m.allowed === true, why: str(m.why, 10), human };
+    } else if (m.t === "bye") drop(b, str(m.why, 20).replace(/[^a-z]/g, "") || "arrêté");
+    else if (m.t === "res" && b.waiting.has(m.id)) { const w = b.waiting.get(m.id); b.waiting.delete(m.id); w.done(m); }
+  });
+  ws.on("close", () => drop(b, "lien perdu"));
+  ws.on("error", () => undefined);
+  ws.send(JSON.stringify({ t: "ok", protocol: PROTOCOL, idleMs }));
+  log(`relié — ${userId.slice(-6)}`);
+  return b;
+}
+
+/** The extension's connection: the right origin, then one valid token within a few seconds, or it is closed. */
+export function handleBridgeUpgrade(req, socket, head, secrets, WebSocketServer) {
+  const origin = String(req.headers.origin || "");
+  if (!EXTENSION_IDS.some((id) => origin === `chrome-extension://${id}`)) { try { socket.destroy(); } catch { /* gone */ } return; }
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE, perMessageDeflate: false });
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    const timer = setTimeout(() => ws.close(4001, "auth"), AUTH_MS);
+    ws.on("error", () => undefined);
+    ws.once("message", (data, isBinary) => {
+      clearTimeout(timer);
+      let m = null; try { m = isBinary ? null : JSON.parse(data.toString()); } catch { /* refused below */ }
+      const userId = m?.t === "auth" && m.protocol === PROTOCOL ? useBridgeToken(secrets, m.token) : null;
+      if (!userId) { ws.close(4001, "auth"); return; }
+      attachBridge(ws, userId);
+    });
+  });
+}
+
+/** One message to the extension, its answer awaited. */
+function ask(b, action, args, ms) {
+  return new Promise((resolve, reject) => {
+    const id = b.nextId++;
+    const timer = setTimeout(() => { b.waiting.delete(id); reject(new BrowserError("L'onglet de la personne n'a pas répondu à temps (il est peut-être caché). Reprends un relevé, ou demande-lui de l'afficher.", 504)); }, ms);
+    const settle = (fn) => (v) => { clearTimeout(timer); fn(v); };
+    b.waiting.set(id, { fail: settle(reject), done: settle((m) => (m.ok === true && m.result && typeof m.result === "object" ? resolve(m.result) : reject(new BrowserError(str(m.error, 600) || "L'onglet a refusé.", STATUS[m.code] ?? 400)))) });
+    try { b.ws.send(JSON.stringify({ t: "do", id, action, args })); } catch { drop(b, "lien perdu"); }
+  });
+}
+const STATUS = { human: 423, reserved: 403, secret: 403, unreadable: 403, site: 403, key: 400, changed: 409, dialog: 409, timeout: 504, closed: 410 };
+
+const ACTIONS = new Set(["open", "snapshot", "click", "type", "press", "scroll", "wait", "screenshot"]);
+const hold = (v) => { if (!v.ok) throw new BrowserError(v.message, STATUS[v.code] ?? 400); };
+/** Who holds the hand, and where the tab is: asked before each thing sent. */
+function ready(b) {
+  if (b.closed) throw new BrowserError(LOST_MESSAGE, 410);
+  if (b.state.human) throw new BrowserError("La personne a la main dans son onglet : dis-le-lui en une phrase et arrête-toi. Tu reprendras quand elle dira « Mo, continue » ou cliquera « Rendre la main à Mo ».", 423);
+  const site = b.state.allowed ? siteVerdict(b.state.url) : { ok: false, why: b.state.why };
+  if (!site.ok) throw new BrowserError(SITE_REFUSAL[site.why] ?? SITE_REFUSAL.site, 403);
+}
+const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+/** One action of Mo in the person's tab → the same compact result as the server's browser gives. */
+export function bridgeAct(userId, action, args = {}) {
+  const b = bridges.get(userId);
+  if (!b) return Promise.reject(new BrowserError(LOST_MESSAGE, 410));
+  if (!ACTIONS.has(action)) return Promise.reject(new BrowserError("action inconnue", 400));
+  const next = b.chain.then(() => perform(b, action, args));
+  b.chain = next.catch(() => undefined);
+  return next;
+}
+
+async function perform(b, action, args) {
+  ready(b);
+  b.lastAt = Date.now(); b.acts++;
+  const index = Number.isInteger(args.index) ? args.index : undefined;
+  const at = index !== undefined ? { index } : { x: finite(args.x), y: finite(args.y) };
+  let send = {};
+  /** The element as it is now, still the one of the relevé the model has read. */
+  const probe = async (what) => {
+    const r = await ask(b, "probe", what, PROBE_TIMEOUT_MS);
+    const el = cleanElement(r.el);
+    if (what.index !== undefined && !sameElement(b.elements[what.index], el)) throw new BrowserError("Cet élément a changé depuis le relevé : rien n'a été fait. Reprends un relevé.", 409);
+    ready(b);
+    return el;
+  };
+  switch (action) {
+    case "open": {
+      if (args.url) { const url = openAddress(args.url); if (!url) throw new BrowserError(SITE_REFUSAL.site, 403); send = { url }; }
+      break;
+    }
+    case "click": {
+      if (index === undefined && (at.x === undefined || at.y === undefined)) throw new BrowserError("Donne l'index d'un élément du dernier relevé (ou x et y).", 400);
+      // A refused click is never sent; `click: true` lets the extension show the person where to click.
+      hold(judgeClick(await probe({ ...at, click: true })));
+      send = at;
+      break;
+    }
+    case "type": {
+      const text = str(args.text, 5000); const enter = args.enter === true;
+      hold(judgeType(index !== undefined ? await probe({ index }) : await probe({ focus: true }), text, { enter }));
+      send = { text, ...(index !== undefined ? { index } : {}), ...(args.replace === true ? { replace: true } : {}), ...(enter ? { enter: true } : {}) };
+      break;
+    }
+    case "press": {
+      const key = str(args.key, 12);
+      if (!KEYS.includes(key)) hold(judgeKey(key, { kind: "none" }));
+      hold(judgeKey(key, await probe({ focus: true })));
+      send = { key };
+      break;
+    }
+    case "scroll": send = { dy: finite(args.dy), x: finite(args.x), y: finite(args.y) }; break;
+    case "wait": send = { ms: finite(args.ms) }; break;
+    default:
+  }
+  const r = await ask(b, action, send, ACT_TIMEOUT_MS);
+  b.lastAt = Date.now();
+  // The answer is believed only for a page of the list.
+  if (!siteVerdict(r.url).ok) throw new BrowserError(SITE_REFUSAL.site, 403);
+  if (action === "screenshot") {
+    if (typeof r.image !== "string" || r.image.length > MAX_MESSAGE || !/^[A-Za-z0-9+/]+=*$/.test(r.image)) throw new BrowserError("Image illisible.", 502);
+    return { image: r.image, mime: "image/jpeg", url: plainUrl(r.url) };
+  }
+  b.elements = list(r.elements, ELEMENTS_MAX, (e) => ({ role: str(e?.role, 60), name: str(e?.name, 90), value: /^input:password/.test(str(e?.role, 60)) ? "" : str(e?.value, 90), disabled: e?.disabled === true }));
+  return {
+    ...(action === "click" ? { clicked: str(r.clicked, 90) } : {}), ...(action === "type" ? { typed: send.text.length } : {}),
+    ...formatSnapshot({ text: str(r.text, 1500), scrollY: finite(r.scrollY) ?? 0, height: finite(r.height) ?? 0, elements: b.elements }, { url: plainUrl(r.url), note: str(r.note, 300) }),
+  };
+}
+
+/** The relay stops, or the person's access ends: every link is cut. */
+export function closeBridges(userId = null) { for (const b of [...bridges.values()]) if (!userId || b.userId === userId) drop(b, "relais arrêté", { tell: "link" }); }
