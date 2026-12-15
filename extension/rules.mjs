@@ -210,8 +210,8 @@ export function maskTokens(text) {
 // ── Verdicts ────────────────────────────────────────────────────────────────────────────────────────────
 /**
  * The element, as page.mjs describes it:
- * { role, name, labels: string[], kind, secret?, disabled?, near?, menu?, form?, popup?, submit?, active?, own? }
- *   near: the text of the window or menu around it; menu: that text is a menu or a list, not a window; form: it is in a form; popup: it only opens a list or a menu
+ * { role, name, labels: string[], kind, secret?, disabled?, near?, title?, menu?, form?, popup?, submit?, active?, own? }
+ *   near: the text of the window or menu around it; title: the first line of that text; menu: that text is a menu or a list, not a window; form: it is in a form; popup: it only opens a list or a menu
  *   kind: field (text), search, combo (field with a list), select, option, button, link, tab, checkbox, radio, switch, slider, file, frame, none
  */
 const no = (code, message, label = "") => ({ ok: false, code, message, label: String(label || "").slice(0, 90) });
@@ -231,10 +231,22 @@ const STATE = /^(in)?(actif|active)s?$/; const FILTERS = /\b(filtr\w*|filter\w*|
 
 const CREATES = /^[^a-z0-9]*(creer|create) ((la|cette|ma|votre|une|the|this|my|your|a) )?((nouvelle|new) )?(campagne|campaign)$/;
 const CREATES_BARE = /^[^a-z0-9]*(creer|create)$/;
-const NEW_CAMPAIGN = /\b(creer|create|nouvelle|new) ((la|une|cette|votre|the|this|your|a|new|nouvelle) )*(campagne|campaign)\b/;
+/** The heading of a window, read whole, that is about the campaign and nothing else. */
+const CAMPAIGN_WINDOW = /^(creer la campagne|nouvelle campagne|create (the |new )?campaign|new campaign)$/;
 /**
- * The final button that creates a campaign, on Google Ads and nowhere else. Every label of it says so; a bare
- * « Créer » only where a campaign is being created; and never in a window that speaks of publishing, paying, deleting…
+ * The window creates the campaign itself: its heading says exactly that, and nothing else in it is created, added or
+ * new (an audience inside the campaign's assistant). Cut in the middle, the window is not wholly known: no.
+ */
+function campaignWindow(el) {
+  const title = fold(el.title); const near = fold(el.near);
+  if (!CAMPAIGN_WINDOW.test(title) || !near.startsWith(title) || /\s…\s/.test(String(el.near))) return false;
+  const rest = near.slice(title.length);
+  return /^(?:(?!\b(?:creer|create|ajouter|add|nouve(?:au|aux|lle|lles)|new)\b).)*(?:\b(?:creer|create)(?: (?:annuler|fermer|retour|cancel|close|back))*)?$/.test(rest);
+}
+/**
+ * The final button that creates a campaign, on Google Ads and nowhere else. It names the campaign itself; a bare
+ * « Créer » counts only in a window headed « Créer la campagne » or « Nouvelle campagne » (the address of the page
+ * says nothing: an audience is created there too); and never in a window that speaks of publishing, paying, deleting…
  */
 export function createsCampaign(el, url) {
   let u; try { u = new URL(String(url)); } catch { return false; }
@@ -243,7 +255,7 @@ export function createsCampaign(el, url) {
   const labels = (Array.isArray(el.labels) ? el.labels : []).map(fold).filter(Boolean);
   if (!labels.length || !labels.every((l) => CREATES.test(l) || CREATES_BARE.test(l))) return false;
   if (fold(el.near) && (imitated(el.near) || readings(el.near).some((t) => APPLY.test(t) || RESERVED.some(([, re]) => re.test(t))))) return false;
-  return labels.some((l) => CREATES.test(l)) || NEW_CAMPAIGN.test(fold(el.near)) || (!fold(el.near) && /^\/aw\/campaigns\/(new|create)(\/|$)/.test(u.pathname));
+  return labels.some((l) => CREATES.test(l)) || campaignWindow(el);
 }
 
 /** `create` = the person asked for the campaign to be created, and that right is still there; `url` = the page of the tab. `creates: true` in the answer: this click uses it up. */

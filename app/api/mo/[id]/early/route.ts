@@ -7,7 +7,7 @@
  * it, and only if it asks for the same thing. Same owner and belt checks as
  * that route.
  *
- * { newer: true } → they said something else while Mo works: nothing is
+ * { newer: true, said } → they said something else while Mo works: nothing is
  * started, and « crée la campagne » said before no longer opens that click.
  */
 
@@ -27,8 +27,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const reply = (json: object, status = 200) => NextResponse.json(json, { status, headers: { "Cache-Control": "no-store" } });
   if (!moBrowserOpen()) return reply({ started: false });
   const { id } = await params;
-  const body = (await req.json().catch(() => null)) as { message?: unknown; newer?: unknown } | null;
-  if (body?.newer === true) { await relayEarly({ userId: guard.session.userId, boardId: id, text: "", recent: [], cancel: true }); return reply({ started: false }); }
+  const body = (await req.json().catch(() => null)) as { message?: unknown; newer?: unknown; said?: unknown } | null;
+  if (body?.newer === true) { await relayEarly({ userId: guard.session.userId, boardId: id, text: "", recent: [], cancel: true, ...(typeof body.said === "number" ? { said: body.said } : {}) }); return reply({ started: false }); }
   const message = typeof body?.message === "string" ? body.message.trim().slice(0, 1000) : "";
   if (!message) return reply({ error: "message requis" }, 400);
   const board = await loadBoard(id, guard.session.userId);

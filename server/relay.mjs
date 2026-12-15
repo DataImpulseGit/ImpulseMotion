@@ -28,7 +28,7 @@ import * as voice from "./voice.mjs";
 import * as adlib from "./adlib.mjs";
 import * as pilotBrowser from "./browser.mjs";
 import * as tabBridge from "./bridge.mjs";
-import { answerTurn, createPilot, creationTurn, readPilot } from "./pilot.mjs";
+import { answerTurn, createPilot, creationTurn, newerSentence, readPilot } from "./pilot.mjs";
 import { createPilotModel } from "./pilot-model.mjs";
 import * as gwsAuth from "./gws-auth.mjs";
 import { handleSheetsRequest } from "./sheets-direct.mjs";
@@ -2271,7 +2271,7 @@ const server = http.createServer(async (req, res) => {
       if (!authorized(req)) return reply(401, { error: "unauthorized" });
       const body = await readBody(req).catch(() => null);
       // They said something else while Mo works: « crée la campagne » is no longer their last sentence.
-      if (body?.cancel === true && typeof body.userId === "string") tabBridge.revokeCreation(body.userId);
+      if (body?.cancel === true && typeof body.userId === "string") { newerSentence(body.userId, body.said); tabBridge.revokeCreation(body.userId); }
       if (!pilot) return reply(200, { started: false, reason: "boucle rapide coupée" });
       if (body?.cancel !== true && activeTurns >= MAX_CONCURRENT_TURNS) return reply(200, { started: false, reason: "relais occupé" });
       return reply(200, pilot.early({ userId: body?.userId, boardId: String(body?.boardId ?? "").slice(0, 60), text: body?.text, recent: body?.recent, cancel: body?.cancel === true }));

@@ -85,8 +85,9 @@ export function installPage(cfg, mask = (t) => t) {
       const cls = typeof n.className === "string" ? n.className : "";
       if (n.tagName === "DIALOG" || /^(dialog|alertdialog|menu|listbox|tooltip)$/.test(role) || n.getAttribute("aria-modal") === "true" || /(^|[\s_-])(popup|popover|dropdown|modal|dialog)/i.test(cls)) {
         const t = mask(bare(n.innerText, 20_000));
+        const title = clean(String(n.innerText || "").split("\n").find((l) => bare(l)), 120);
         // Its question is at the top, its buttons at the bottom: both ends are kept.
-        return { near: t.length > 1200 ? `${t.slice(0, 600)} … ${t.slice(-590)}` : t, ...(/^(menu|listbox)$/.test(role) ? { menu: true } : {}) };
+        return { near: t.length > 1200 ? `${t.slice(0, 600)} … ${t.slice(-590)}` : t, ...(title ? { title } : {}), ...(/^(menu|listbox)$/.test(role) ? { menu: true } : {}) };
       }
     }
     return { near: "" };

@@ -92,9 +92,10 @@ export interface RelayChatBody {
 
 /**
  * What the fast loop reads besides the page: the sentence, the last exchanges. `real` = the person said or typed it
- * (not a suggestion they clicked): only such a sentence can open « Créer la campagne » (server/pilot.mjs creationTurn).
+ * (not a suggestion they clicked) and has said nothing since: only such a sentence can open « Créer la campagne »
+ * (server/pilot.mjs creationTurn). `said` = when, by their browser's clock; `ageMs` = how long ago.
  */
-export interface RelayPilot { message: string; recent: Array<{ role: "user" | "assistant"; content: string }>; real?: boolean }
+export interface RelayPilot { message: string; recent: Array<{ role: "user" | "assistant"; content: string }>; real?: boolean; said?: number; ageMs?: number }
 
 export type RelayModel = "sonnet" | "opus" | "fable";
 export type RelayEffort = "low" | "medium" | "high";
@@ -340,7 +341,7 @@ export async function relayWarm(body: Omit<RelayChatBody, "messages">): Promise<
 }
 
 /** The person is still speaking about their shared tab: the relay thinks ahead and holds everything (POST /api/pilot/early). Never throws; false on an older relay. */
-export async function relayEarly(body: { userId: string; boardId: string; text: string; recent: RelayPilot["recent"]; /** Nothing is started, what was is dropped, and the right to create a campaign is taken back. */ cancel?: boolean }): Promise<boolean> {
+export async function relayEarly(body: { userId: string; boardId: string; text: string; recent: RelayPilot["recent"]; /** Nothing is started, what was is dropped, and the right to create a campaign is taken back. */ cancel?: boolean; /** When that newer sentence was said, by their browser's clock. */ said?: number }): Promise<boolean> {
   const r = await relayJson<{ started?: boolean }>("/api/pilot/early", { method: "POST", body: JSON.stringify(body), timeoutMs: 6_000 });
   return r.ok && r.json.started === true;
 }

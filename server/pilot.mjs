@@ -15,6 +15,7 @@
  * Logs: durations and outcomes. Never a text, a typed value or an address.
  */
 import { endedByStop } from "./jobs.mjs";
+import { CREATE_MS } from "../extension/rules.mjs";
 import { asksCreation } from "./create-ask.mjs";
 import { closing, deeds, runPilot, timersLine } from "./pilot-loop.mjs";
 import { PageText, sameRequest } from "./pilot-page.mjs";
@@ -30,7 +31,10 @@ const short = (t, n) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
  * takes back the one before; a new one is given only if this sentence was really said or typed by them
  * (`real`, set by the app from how the message reached it: a suggestion clicked is not one) and asks for it
  * (create-ask.mjs). Called with the finished sentence only: an early turn never comes here.
- * @param {{ revoke: (userId: string) => void, allow: (userId: string, boardId: string, stopped: () => boolean) => () => void }} bridge
+ * It must still be their LAST sentence: `said` (the clock of their own browser, only ever compared with itself) is
+ * older than one the page has announced since (newerSentence) → nothing, even if that news came before this turn.
+ * And its minutes run from when it was said, not from when its turn began: `ageMs` is taken off them.
+ * @param {{ revoke: (userId: string) => void, allow: (userId: string, boardId: string, stopped: () => boolean, ms: number) => () => void }} bridge
  * @param {() => boolean} [stopped]  the turn was stopped: the right no longer counts, even before the turn is over
  * @returns {() => void} to call when the turn is over
  */
@@ -38,10 +42,23 @@ export function creationTurn(body, bridge, stopped = () => false) {
   const userId = body?.mo?.userId; if (!idOk(userId)) return () => undefined;
   bridge.revoke(userId);
   const p = readPilot(body);
-  return p && p.boardId && body.pilot.real === true && asksCreation(p.message) ? bridge.allow(userId, p.boardId, stopped) : () => undefined;
+  if (!p || !p.boardId || body.pilot.real !== true || !asksCreation(p.message)) return () => undefined;
+  const { said, ageMs } = body.pilot; const left = CREATE_MS - ageMs;
+  if (!Number.isFinite(said) || !Number.isFinite(ageMs) || ageMs < 0 || left <= 0) return () => undefined;
+  const last = lastSaid.get(userId);
+  if (last && last.said > said && Date.now() - last.at < CREATE_MS) return () => undefined;
+  return bridge.allow(userId, p.boardId, stopped, left);
+}
+/** The last sentence each person was heard to say while Mo worked: userId → { said: their clock, at: ours }. */
+const lastSaid = new Map();
+/** They said something else: the right given is taken back by the caller, and no older sentence will be given one. */
+export function newerSentence(userId, said) {
+  if (!idOk(userId) || !Number.isFinite(said)) return;
+  const last = lastSaid.get(userId);
+  if (!last || said >= last.said || Date.now() - last.at >= CREATE_MS) lastSaid.set(userId, { said, at: Date.now() });
 }
 
-/** What the app sends with a turn about the shared tab: { message, recent: [{ role, content }], real }. */
+/** What the app sends with a turn about the shared tab: { message, recent: [{ role, content }], real, said, ageMs }. */
 export function readPilot(body) {
   const p = body?.pilot; const userId = body?.mo?.userId;
   const message = str(p?.message, 4000);

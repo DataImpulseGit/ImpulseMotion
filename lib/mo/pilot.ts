@@ -25,6 +25,25 @@ export function pilotRecent(thread: MoMessage[]): RelayPilot["recent"] {
 /** Said or typed by the person, and known to be: a suggestion they clicked was written by Mo. */
 export const saidOrTyped = (via: MoVia | undefined): boolean => via === "text" || via === "voice" || via === "conversation";
 
+/**
+ * What opens « Créer la campagne », sent with the turn: a sentence said or typed, that nothing the person said since
+ * contradicts (`newer`, from the page), and its age. Anything missing or odd in what the page sends = not proof.
+ */
+export function creationProof(body: { waitedMs?: unknown; said?: unknown; newer?: unknown }, via: MoVia | undefined, elapsedMs = 0): Required<Pick<RelayPilot, "real" | "said" | "ageMs">> {
+  const said = typeof body.said === "number" && Number.isFinite(body.said) ? body.said : 0;
+  const waited = body.waitedMs === undefined ? 0 : typeof body.waitedMs === "number" && body.waitedMs >= 0 ? body.waitedMs : NaN;
+  const real = saidOrTyped(via) && body.newer !== true && said > 0 && Number.isFinite(waited);
+  return { real, said, ageMs: real ? waited + elapsedMs : 0 };
+}
+
+/** The page's memory of when the person last spoke, whatever became of that sentence: queued, refused by a full queue, dropped, an order to Mo. */
+export class LastSentence {
+  private at = 0;
+  heard(at: number): void { if (at > this.at) this.at = at; }
+  /** Something was said after that moment. */
+  since(at: number): boolean { return this.at > at; }
+}
+
 export const EARLY_STABLE_MS = 300;
 /** Pieces sent ahead for one sentence: past this, the person is telling a story, not giving an order. */
 export const EARLY_MAX_POSTS = 3;

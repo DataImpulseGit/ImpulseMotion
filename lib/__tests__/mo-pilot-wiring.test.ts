@@ -2,14 +2,15 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { EARLY_MS, answerTurn, answerWriter, continueInto, createPilot, creationTurn, readPilot } from "../../server/pilot.mjs";
+import { EARLY_MS, answerTurn, answerWriter, continueInto, createPilot, creationTurn, newerSentence, readPilot } from "../../server/pilot.mjs";
 import { asksCreation } from "../../server/create-ask.mjs";
 import { argsFor, createPilotModel } from "../../server/pilot-model.mjs";
 import { createJob, endedByStop } from "../../server/jobs.mjs";
 import * as pool from "../../server/sessions.mjs";
 import { parseMoAnswer } from "@/lib/mo/model";
-import { saidOrTyped } from "@/lib/mo/pilot";
-import { judgeClick } from "../../extension/rules.mjs";
+import { LastSentence, creationProof, saidOrTyped } from "@/lib/mo/pilot";
+import { QUEUE_MAX, enqueuePhrase, type QueuedPhrase } from "@/lib/mo/conversation";
+import { CREATE_MS, judgeClick } from "../../extension/rules.mjs";
 import { button, el, type El } from "./mon-chrome-cases";
 
 // ── A « claude » that speaks the protocol of the real one (stream-json, interrupt), and writes what the test told it ──
@@ -218,22 +219,72 @@ describe("Boucle rapide — départ anticipé dans le relais (S4.21)", () => {
 
 describe("« Crée la campagne » : la preuve vient de la phrase de la personne", () => {
   it("demandé en clair : oui", () => {
-    for (const t of ["crée la campagne", "Crée la campagne.", "Mo, crée la campagne", "ok crée la campagne maintenant", "C'est bon, crée la campagne s'il te plaît", "mets le budget à 50 et crée la campagne", "Parfait, vas-y, crée-la", "crée une campagne Search Noël à 50 € par jour", "tu peux créer la campagne", "clique sur Créer la campagne", "créez la campagne", "oui, crée cette campagne"]) expect(asksCreation(t), t).toBe(true);
+    for (const t of ["crée la campagne", "Crée la campagne.", "Mo, crée la campagne", "ok crée la campagne maintenant", "C'est bon, crée la campagne s'il te plaît", "mets le budget à 50 et crée la campagne", "Parfait, vas-y, crée-la", "crée une campagne Search à 50 € par jour", "Crée la campagne Performance Max avec un budget de 1 500 euros.", "tu peux créer la campagne", "clique sur Créer la campagne", "créez la campagne", "oui, crée cette campagne", "crée la nouvelle campagne, merci !"]) expect(asksCreation(t), t).toBe(true);
   });
   it("nié, demandé, remis à plus tard, raconté, cité, ou autre chose : non", () => {
     for (const t of ["ne crée pas la campagne", "Ne crée pas la campagne !", "crée la campagne, non attends", "crée pas la campagne", "surtout ne crée rien", "crée la campagne ?", "tu peux créer la campagne ?", "est-ce que tu crées la campagne", "comment créer la campagne", "quand tu auras fini, crée la campagne", "crée la campagne demain", "crée la campagne si le budget est bon",
       "la campagne est créée", "tu as créé la campagne", "crée la campagne en brouillon", "écris « crée la campagne » dans le titre", "écris dans le titre : crée la campagne", "il a dit crée la campagne", "crée un tableau de la campagne", "crée une audience", "crée les campagnes", "publie la campagne", "oui", "vas-y", "continue", "crée la campagne sur Meta", "prépare la campagne", "crée la camp", "", null]) expect(asksCreation(t as string), String(t)).toBe(false);
   });
+  it("la personne garde ce clic, le remet à plus tard, cite quelqu'un, ou dit autre chose après l'ordre : non", () => {
+    for (const t of ["Créer la campagne, je m'en occupe.", "Créer la campagne, c'est moi.", "Créer la campagne est interdit", "Créer la campagne reste à ma main", "prépare tout, créer la campagne c'est mon clic", "crée la campagne moi-même", "crée la campagne jusqu'au dernier écran", "crée la campagne jusqu'au dernier écran, je cliquerai", "crée la campagne et laisse-moi cliquer", "crée la campagne puis laisse-moi valider",
+      "crée la campagne mardi", "crée la campagne la semaine prochaine", "crée la campagne à 18h", "crée la campagne à 18 h", "crée la campagne dès validation du client", "crée la campagne à condition que le client valide", "Paul m'a dit, crée la campagne", "Paul m'a dit. Crée la campagne.",
+      // The infinitive alone, the unfinished, a name nobody can tell from a date, an hour without a currency, a step before that is not the budget.
+      "créer la campagne", "Créer la campagne.", "crée la", "crée la campagne à", "crée la campagne Noël", "crée la campagne Search mardi", "crée la campagne à 50", "crée la campagne à 50 € mardi", "ne fais rien, crée la campagne", "prépare tout et crée la campagne", "mets le budget à 50 demain et crée la campagne", "mets le budget à 50 et ne crée pas la campagne", "crée la campagne, je rigole", "crée la campagne… ou pas", "il faut créer la campagne", "tu peux créer la campagne quand tu veux", "clique sur créer la campagne demain", "crée-la mardi", "crée la campagne et publie"]) expect(asksCreation(t), t).toBe(false);
+  });
+  /** What the page, the route and the relay do together, with the real queue: the person speaks at the given moments, and `relay` hears it. */
+  const person = (userId: string) => {
+    const last = new LastSentence(); let queue: QueuedPhrase[] = []; const given: Array<{ board: string; ms: number }> = []; let held = false;
+    const bridge = { revoke: () => { held = false; }, allow: (_u: string, board: string, _s: () => boolean, ms: number) => { held = true; given.push({ board, ms }); return () => { held = false; }; } };
+    return {
+      given, right: () => held,
+      /** Said while Mo works → false when the queue did not take it. */
+      during(text: string, at: number, correction = false) { last.heard(at); newerSentence(userId, at); bridge.revoke(); const r = enqueuePhrase(queue, { id: at, text, via: "voice", at }, correction); queue = r.queue; return r.accepted; },
+      turn(text: string, at: number, now = at) { last.heard(at); return creationTurn({ mo: { userId, boardId: BOARD }, pilot: { message: text, ...creationProof({ said: at, waitedMs: now - at, newer: last.since(at) }, "voice") } }, bridge); },
+      next(now: number) { const [q, ...rest] = queue; queue = rest; return this.turn(q.text, q.at!, now); },
+    };
+  };
+  it("« crée la campagne » puis « finalement non » dans la file : aucun droit, même retirée de la file", () => {
+    const t = Date.now(); const p = person("user_file1"); p.during("crée la campagne", t); p.during("finalement laisse tomber", t + 2000); p.next(t + 5000); expect(p.given).toEqual([]);
+    const alone = person("user_file2"); alone.during("crée la campagne", t); alone.next(t + 5000); expect(alone.given).toEqual([{ board: BOARD, ms: CREATE_MS - 5000 }]);
+    // A correction goes first in the queue: the older order behind it is still not the last sentence.
+    const c = person("user_file3"); c.during("crée la campagne", t); c.during("non, je voulais plutôt voir le budget", t + 1000, true); c.next(t + 2000); c.next(t + 9000); expect(c.given).toEqual([]);
+  });
+  it("file pleine : la phrase refusée reprend quand même le droit, et les plus anciennes n'en ont plus", () => {
+    const t = Date.now(); const p = person("user_file4"); p.turn("crée la campagne", t); expect(p.right()).toBe(true);
+    for (let i = 1; i <= QUEUE_MAX; i++) expect(p.during(i === QUEUE_MAX ? "crée la campagne" : "montre le budget", t + i)).toBe(true);
+    const given = p.given.length; expect(p.during("non, ne la crée pas", t + 10)).toBe(false); expect(p.right()).toBe(false);
+    for (let i = 1; i <= QUEUE_MAX; i++) p.next(t + 1000); expect(p.given.length).toBe(given);
+  });
+  it("la phrase contraire arrive au relais avant le tour, sans que la page l'ait su : aucun droit", () => {
+    const seen: number[] = []; const u = "user_file5"; const t = Date.now(); const bridge = { revoke: () => undefined, allow: (_u: string, _b: string, _s: () => boolean, ms: number) => { seen.push(ms); return () => undefined; } };
+    const turn = (said: unknown, ageMs: unknown = 0) => creationTurn({ mo: { userId: u, boardId: BOARD }, pilot: { message: "crée la campagne", real: true, said, ageMs } }, bridge);
+    newerSentence(u, t + 1000); turn(t); expect(seen).toEqual([]); turn(t + 1000); turn(t + 3000); expect(seen).toEqual([CREATE_MS, CREATE_MS]);
+  });
+  it("dite il y a plus de 3 minutes : aucun droit ; un peu avant, seulement ce qui reste", () => {
+    const t = Date.now() - 10 * 60_000; const p = person("user_vieux"); p.turn("crée la campagne", t, t + CREATE_MS); p.turn("crée la campagne", t, t + CREATE_MS + 60_000); expect(p.given).toEqual([]);
+    p.turn("crée la campagne", t, t + CREATE_MS - 1000); expect(p.given).toEqual([{ board: BOARD, ms: 1000 }]);
+  });
+  it("ce que la page envoie de travers ne vaut pas preuve", () => {
+    const said = Date.now(); expect(creationProof({ said, waitedMs: 2000 }, "text", 300)).toEqual({ real: true, said, ageMs: 2300 }); expect(creationProof({ said }, "conversation")).toMatchObject({ real: true, ageMs: 0 });
+    for (const b of [{}, { said: "1" }, { said, newer: true }, { said, waitedMs: -5 }, { said, waitedMs: "9" }, { said, waitedMs: null }, { said: NaN }]) expect(creationProof(b, "voice"), JSON.stringify(b)).toMatchObject({ real: false });
+    expect(creationProof({ said }, "click").real).toBe(false); expect(creationProof({ said }, undefined).real).toBe(false);
+  });
+  it("la page : toute phrase reprend le droit avant la file, les ordres à Mo compris ; « Réessayer » n'est pas une demande", () => {
+    const src = fs.readFileSync(path.join(__dirname, "../../components/mo/mo-page.tsx"), "utf8"); const send = src.slice(src.indexOf("const send = useCallback")); const at = (s: string) => { const i = send.indexOf(s); expect(i, s).toBeGreaterThan(0); return i; };
+    expect(at("lastSentence.current.heard(at)")).toBeLessThan(at("newer: true, said: at")); expect(at("newer: true, said: at")).toBeLessThan(at("orderRef.current(t")); expect(at("orderRef.current(t")).toBeLessThan(at("enqueuePhrase("));
+    expect(send).toContain("said: at, ...(opts.again || lastSentence.current.since(at) ? { newer: true } : {})"); expect(src).toContain("{ via: lastVia.current, again: true }"); expect(src).toContain("saidAt: next.at");
+    const route = fs.readFileSync(path.join(__dirname, "../../app/api/mo/[id]/chat/route.ts"), "utf8"); expect(route).toContain("...creationProof(body, parseVia(body.via), Date.now() - t0)");
+  });
   it("seule une phrase dite ou tapée compte ; la suivante reprend le droit", () => {
     const seen: string[] = []; const bridge = { revoke: (u: string) => { seen.push(`reprend ${u}`); }, allow: (u: string, b: string) => { seen.push(`donne ${u} ${b}`); return () => { seen.push("fin"); }; } };
-    const turn = (pilot: object | undefined) => { seen.length = 0; creationTurn({ mo: { userId: USER, boardId: BOARD }, ...(pilot ? { pilot } : {}) }, bridge)(); return [...seen]; };
+    const turn = (pilot: object | undefined) => { seen.length = 0; creationTurn({ mo: { userId: USER, boardId: BOARD }, ...(pilot ? { pilot: { said: Date.now(), ageMs: 0, ...pilot } } : {}) }, bridge)(); return [...seen]; };
     expect(turn({ message: "crée la campagne", real: true })).toEqual([`reprend ${USER}`, `donne ${USER} ${BOARD}`, "fin"]);
-    for (const p of [{ message: "crée la campagne" }, { message: "crée la campagne", real: "true" }, { message: "ne crée pas la campagne", real: true }, { message: "continue", recent: [{ role: "user", content: "crée la campagne" }], real: true }, undefined]) expect(turn(p)).toEqual([`reprend ${USER}`]);
+    for (const p of [{ message: "crée la campagne" }, { message: "crée la campagne", real: "true" }, { message: "ne crée pas la campagne", real: true }, { message: "continue", recent: [{ role: "user", content: "crée la campagne" }], real: true }, { message: "crée la campagne", real: true, said: undefined }, { message: "crée la campagne", real: true, ageMs: undefined }, { message: "crée la campagne", real: true, ageMs: -1 }, undefined]) expect(turn(p)).toEqual([`reprend ${USER}`]);
     expect([undefined, "click", "text", "voice", "conversation"].map((v) => saidOrTyped(v as never))).toEqual([false, false, true, true, true]);
   });
   it("une phrase anticipée ne donne aucun droit : le relais ne le lit que sur le tour fini", () => {
     const src = fs.readFileSync(path.join(__dirname, "../../server/relay.mjs"), "utf8");
     expect(src.match(/creationTurn\(/g)).toHaveLength(1); expect(src.match(/allowCreation/g)).toHaveLength(1);
-    const early = src.slice(src.indexOf('"/api/pilot/early"')); expect(early.slice(0, early.indexOf("pilot.early("))).toContain("revokeCreation"); expect(early.slice(0, early.indexOf("pilot.early("))).not.toContain("allow");
+    const early = src.slice(src.indexOf('"/api/pilot/early"')); expect(early.slice(0, early.indexOf("pilot.early("))).toMatch(/newerSentence\(body\.userId, body\.said\); tabBridge\.revokeCreation/); expect(early.slice(0, early.indexOf("pilot.early("))).not.toContain("allow");
   });
 });

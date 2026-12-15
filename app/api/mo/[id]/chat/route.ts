@@ -1,8 +1,9 @@
 /**
  * POST /api/mo/[id]/chat → one turn of Mo on this board, detached (lib/ai-jobs).
- *   body { message, via?, waitedMs?, model?, effort?, account?, page?, tab? } → 202 { jobId }
+ *   body { message, via?, waitedMs?, said?, newer?, model?, effort?, account?, page?, tab? } → 202 { jobId }
  *   `via` = how it was said (click | text | voice | conversation): kept with the message, read by lib/mo/consent.ts;
  *   `waitedMs` = how long the sentence waited for the end of the previous turn (it is dated from when it was said).
+ *   `said` = when it was said by the browser's clock, `newer` = the person has said something else since (lib/mo/pilot.ts creationProof);
  *   `page` = the path the person is on (sent by the orb present on every page), so
  *   "ouvre l'analyse de ce client" resolves against the page.
  *   `tab` = a tab of their Chrome is shared right now (« Mon Chrome »): an ordinary sentence is about it.
@@ -20,7 +21,7 @@ import { runningJobCount, runningJobOf, startAiJob } from "@/lib/ai-jobs";
 import { parseVia, saidAt } from "@/lib/mo/consent";
 import { missedTurns, previousTurn } from "@/lib/mo/belt-choice";
 import { describeCards } from "@/lib/mo/model";
-import { pilotRecent, saidOrTyped } from "@/lib/mo/pilot";
+import { creationProof, pilotRecent } from "@/lib/mo/pilot";
 import { appendMoUserMessage, loadBoard, parseMoCards, parseMoMessages, postMoCards } from "@/lib/mo/thread";
 import { moBeltFor, moRelayBase, moTurnContext } from "@/lib/mo/turn";
 import { recordMoTurn } from "@/lib/mo/turns";
@@ -37,7 +38,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if ("error" in guard) return guard.error;
   const t0 = Date.now();
   const { id } = await params;
-  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; waitedMs?: unknown; model?: unknown; effort?: unknown; account?: unknown; page?: unknown; tab?: unknown; retried?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; waitedMs?: unknown; said?: unknown; newer?: unknown; model?: unknown; effort?: unknown; account?: unknown; page?: unknown; tab?: unknown; retried?: unknown };
   const page = typeof body.page === "string" && /^\/[A-Za-z0-9\-_./?=&%:+,]{0,300}$/.test(body.page) ? body.page : null;
   const message = typeof body.message === "string" ? body.message.trim().slice(0, MAX_MESSAGE_CHARS) : "";
   if (!message) return NextResponse.json({ error: "message requis" }, { status: 400 });
@@ -80,7 +81,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (belt.name === "browser" && !hasBrowserCard) await postMoCards(board.id, [{ type: "browser", title: "Mon Chrome", subtitle: "Un onglet de ton Chrome, en direct · rien n'est publié sans ton clic" }], at);
   const relayBody: RelayChatBody = { ...moRelayBase(ctx, guard.session, board.id, belt, { ...(model ? { model } : {}), ...(effort ? { effort } : {}), account }), messages: relayMessages,
     // About the tab shared right now: the relay's fast loop first, this very turn if it cannot (lib/mo/pilot.ts).
-    ...(belt.name === "browser" && body.tab === true ? { pilot: { message, recent: pilotRecent(thread), real: saidOrTyped(parseVia(body.via)) } } : {}) };
+    ...(belt.name === "browser" && body.tab === true ? { pilot: { message, recent: pilotRecent(thread), ...creationProof(body, parseVia(body.via), Date.now() - t0) } } : {}) };
 
   // The message first (a tool that asks for the person's agreement reads it there), then the turn.
   await appendMoUserMessage(board.id, message, saidAt(body.waitedMs), parseVia(body.via), belt.name);

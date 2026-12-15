@@ -1,5 +1,5 @@
 /** The one table of refusals of « Mon Chrome », played against the rules, the extension's driver and the relay's bridge. */
-export interface El { role: string; name: string; labels: string[]; kind: string; near: string; menu?: boolean; form?: boolean; popup?: boolean; submit?: string; active?: string; secret?: boolean; own?: boolean }
+export interface El { role: string; name: string; labels: string[]; kind: string; near: string; title?: string; menu?: boolean; form?: boolean; popup?: boolean; submit?: string; active?: string; secret?: boolean; own?: boolean }
 export const el = (o: Partial<El>): El => ({ role: o.kind === "field" ? "input:text" : o.kind ?? "button", name: "", labels: o.name ? [o.name] : [], kind: "button", near: "", ...o });
 export const button = (label: string, near = ""): El => el({ name: label.slice(0, 90), labels: label ? [label] : [], near });
 

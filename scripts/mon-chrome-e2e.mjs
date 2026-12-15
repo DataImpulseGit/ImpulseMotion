@@ -198,6 +198,12 @@ try {
   await refused("créer la campagne sans demande : refusé", create("tableau-1"), /réservé/);
   allowCreation(USER, "tableau-1"); await refused("créer la campagne depuis un autre tableau : refusé", create("tableau-2"), /réservé/); check("aucune campagne créée", await log() === "rien", await log());
   await create("tableau-1"); check("créer la campagne à la demande", await log() === "CREEE 1", await log());
+  // The right opens the campaign alone: a window about an audience keeps its « Créer », the one headed « Nouvelle campagne » does not. The heading is read by the extension in a real page.
+  const win = async (title, rest = "") => { await ads.evaluate((t, r) => { document.getElementById("win")?.remove(); const d = document.createElement("div"); d.id = "win"; d.setAttribute("role", "dialog"); d.style.cssText = "position:fixed;right:20px;top:120px;background:#fff;z-index:9"; d.innerHTML = `<h2>${t}</h2><p>${r}</p><form><label>Nom <input name="nomwin"></label> <button type="button">Créer</button></form>`; d.querySelector("button").onclick = () => say("OBJET " + t); document.body.append(d); say("rien"); }, title, rest); snap = await act("snapshot"); return bridgeAct(USER, "click", { index: snap.elements.findLastIndex((l) => /button « Créer »/.test(l)) }, { board: "tableau-1" }); };
+  allowCreation(USER, "tableau-1");
+  for (const [t, r] of [["Créer une audience pour la nouvelle campagne", ""], ["Créer une action de conversion", "Elle servira à votre nouvelle campagne."], ["Nouvelle campagne", "Créer une audience"]]) { await refused(`le droit ne sert pas à : ${t}`, win(t, r), /réservé/); check(`rien de créé : ${t}`, await log() === "rien", await log()); }
+  await win("Nouvelle campagne"); check("« Créer » d'une fenêtre « Nouvelle campagne » : joué", await log() === "OBJET Nouvelle campagne", await log());
+  await ads.evaluate(() => { document.getElementById("win").remove(); say("CREEE 1"); });
   await refused("une seule fois", create("tableau-1"), /réservé/); check("une seule campagne créée", await log() === "CREEE 1", await log());
   await ads.evaluate(() => { document.getElementById("cree").remove(); say("rien"); }); snap = await act("snapshot");
   { const stop = new AbortController(); const at0 = idx(/« Suivant »/); await ads.evaluate(() => { setTimeout(() => { for (const end = Date.now() + 1500; Date.now() < end;); }, 0); });

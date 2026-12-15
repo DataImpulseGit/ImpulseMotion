@@ -105,7 +105,7 @@ const words = (v, max) => maskTokens(str(v, max));
 const list = (v, max, each) => (Array.isArray(v) ? v.slice(0, max).map(each) : []);
 /** What the extension says of an element, taken field by field. */
 const cleanElement = (e) => (e && typeof e === "object" ? {
-  role: str(e.role, 60), name: words(e.name, 240), labels: list(e.labels, 24, (l) => words(l, 240)), kind: str(e.kind, 20), row: words(e.row, 60), near: words(e.near, 1300), submit: words(e.submit, 120), active: words(e.active, 120),
+  role: str(e.role, 60), name: words(e.name, 240), labels: list(e.labels, 24, (l) => words(l, 240)), kind: str(e.kind, 20), row: words(e.row, 60), near: words(e.near, 1300), title: words(e.title, 120), submit: words(e.submit, 120), active: words(e.active, 120),
   ...(e.menu === true ? { menu: true } : {}), ...(e.form === true ? { form: true } : {}), ...(e.popup === true ? { popup: true } : {}),
   ...(e.secret === true ? { secret: true } : {}), ...(e.own === true ? { own: true } : {}), ...(e.disabled === true ? { disabled: true } : {}),
 } : null);
@@ -278,7 +278,7 @@ async function perform(b, action, args, { guard, signal, board }) {
     if (creates) { if (UNTOUCHED.has(e.code)) creates.spent = false; else e.creates = true; }
     throw e;
   });
-  if (creates) log(`campagne créée à la demande de la personne — ${b.userId.slice(-6)}`);
+  if (creates) log(`clic « Créer la campagne » joué à la demande de la personne — ${b.userId.slice(-6)}`);
   b.lastAt = Date.now();
   // The answer is believed only for a page of the list.
   if (!siteVerdict(r.url).ok) throw new BrowserError(SITE_REFUSAL.site, 403, { code: "site" });

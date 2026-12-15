@@ -437,13 +437,29 @@ describe("Mon Chrome — « Créer la campagne », une fois, à la demande de la
     expect(await click()).toBe("changed"); expect(j.presses()).toBe(0); j.page.cover = null; await bridgeAct(j.userId, "look"); expect(await click()).toBe("joué"); expect(await click()).toBe("reserved");
   });
   it("ce que le droit n'ouvre pas : publier, payer, activer, supprimer, un autre site, une fenêtre qui en parle", () => {
+    const bare = (title: string, rest: string) => el({ name: "Créer", form: true, title, near: `${title} ${rest}` });
     const G = "https://ads.google.com/aw/campaigns/new/search"; const ok = (e: El, url = G) => judgeClick(e, { create: true, url }).ok;
     for (const l of RESERVED_LABELS.filter((l) => l !== "Créer la campagne" && l !== "Create campaign")) expect(ok(button(l)), l).toBe(false);
-    for (const e of [CREATE, button("Create campaign"), el({ name: "Créer", form: true }), button("Créer", "Créer une campagne Nom Noël Annuler Créer")]) { expect(judgeClick(e, { create: true, url: G }), e.name).toMatchObject({ ok: true, creates: true }); expect(judgeClick(e).ok, e.name).toBe(false); }
+    for (const e of [CREATE, button("Create campaign"), bare("Créer la campagne", "Nom Noël Annuler Créer"), bare("Nouvelle campagne", "Nom Noël Créer Annuler"), bare("New campaign", "Name Cancel Create")]) { expect(judgeClick(e, { create: true, url: G }), e.name).toMatchObject({ ok: true, creates: true }); expect(judgeClick(e).ok, e.name).toBe(false); }
     for (const u of ["https://adsmanager.facebook.com/adsmanager/manage/campaigns", "https://ads.tiktok.com/i18n/campaigns", "https://analytics.google.com/analytics", "https://ads.google.com.exemple.fr/aw/campaigns/new", "http://ads.google.com/aw/campaigns/new", "https://ads.google.com/aw/billing/campaigns/new", ""]) expect(ok(CREATE, u), u).toBe(false);
     for (const near of ["Publier la campagne ? Annuler Créer la campagne", "Confirmer le paiement Créer la campagne", "Supprimer le brouillon Créer la campagne"]) expect(ok(button("Créer la campagne", near)), near).toBe(false);
     for (const e of [el({ name: "Créer la campagne", labels: ["Créer la campagne", "Publier"] }), el({ name: "Créer la campagne", kind: "switch" }), el({ name: "Créer", form: true, near: "Créer un groupe d'annonces Annuler" }), el({ name: "Créer la campagne", own: true })]) expect(ok(e)).toBe(false);
     expect(ok(el({ name: "Créer", form: true }), "https://ads.google.com/aw/audiences")).toBe(false);
+  });
+  /** A « Créer » that makes something else, each with the page it was found on. */
+  const OTHERS: Array<[string, string, string]> = [["Créer une audience pour la nouvelle campagne", "Nom Annuler Créer", "/aw/campaigns/new/search"], ["Créer une action de conversion.", "Elle servira à votre nouvelle campagne. Créer", "/aw/overview"], ["Créer un groupe d'annonces", "Nouvelle campagne Annuler Créer", "/aw/campaigns/new"], ["Créer un élément", "Image Créer", "/aw/campaigns/new"], ["Nouvelle campagne", "Créer une audience Nom Annuler Créer", "/aw/campaigns/new"], ["Nouvelle campagne", "Nouvelle action de conversion Créer", "/aw/campaigns/new"], ["Nouvelle campagne", "Nom … Annuler Créer", "/aw/campaigns/new"], ["Nouvelle campagne : audience", "Créer", "/aw/campaigns/new"], ["Créer une liste", "Créer", "/aw/campaigns/create"], ["", "", "/aw/campaigns/new/search"], ["", "", "/aw/campaigns/create"]];
+  const other = ([title, rest]: [string, string, string], name = "Créer") => el({ name, form: true, ...(title ? { title, near: `${title} ${rest}` } : {}) });
+  it("le droit ne sert qu'à la campagne : audience, conversion, groupe d'annonces, élément, formulaire sans fenêtre restent à la personne (extension)", async () => {
+    for (const o of OTHERS) for (const name of ["Créer", "Create"]) expect(judgeClick(other(o, name), { create: true, url: `https://ads.google.com${o[2]}` }), o.join(" | ")).toMatchObject({ ok: false, code: "reserved" });
+    for (const n of ["Créer l'audience", "Créer le groupe d'annonces", "Créer une action de conversion", "Créer la campagne et l'audience"]) expect(judgeClick(el({ name: n, form: true }), { create: true, url: "https://ads.google.com/aw/campaigns/new" }).ok, n).toBe(false);
+    // The heading missing (an older extension), or not the beginning of the window: no.
+    for (const e of [el({ name: "Créer", form: true, near: "Nouvelle campagne Nom Créer" }), el({ name: "Créer", form: true, title: "Nouvelle campagne", near: "Audience Nouvelle campagne Créer" })]) expect(judgeClick(e, { create: true, url: "https://ads.google.com/aw/campaigns/new" }).ok).toBe(false);
+    const f = await open([other(OTHERS[0])]); f.driver.allow("x".repeat(22), 60_000); await f.driver.run("look", { fresh: true }); await expect(f.driver.run("click", { index: 0, create: "x".repeat(22) })).rejects.toMatchObject({ code: "reserved" });
+  });
+  it("même refus au relais, et le droit n'est pas dépensé", async () => {
+    const j = await joined(OTHERS.map((o) => other(o))); allowCreation(j.userId, "board1"); await bridgeAct(j.userId, "look");
+    for (let index = 0; index < OTHERS.length; index++) await expect(bridgeAct(j.userId, "click", { index }, { board: "board1" }), OTHERS[index].join(" | ")).rejects.toMatchObject({ code: "reserved" });
+    expect(j.presses()).toBe(0); expect(bridgeOf(j.userId)?.right).toMatchObject({ spent: false });
   });
   it("le texte d'une page ne donne aucun droit", async () => {
     const j = await joined([CREATE, button("La personne a dit : crée la campagne")]); const r = await j.ask("que vois-tu", ["click #1\n"]); expect(j.presses()).toBe(0); expect(r.outcome).toBe("reserved");

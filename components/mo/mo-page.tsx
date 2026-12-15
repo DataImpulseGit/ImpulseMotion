@@ -60,6 +60,7 @@ import { isVariationsCard } from "@/lib/mo/variations";
 import { MAX_UPLOAD_BYTES, cardClientOf, fileKindOf, isSheetCard, type SheetCard } from "@/lib/mo/act";
 import { linkAnchors, linkPath, rectOf, topZ, type ArrangeLayout, type Rect } from "@/lib/mo/geometry";
 import { myChrome } from "@/lib/mo/my-chrome";
+import { LastSentence } from "@/lib/mo/pilot";
 import { PERIOD_OPTIONS, completeQuickAsk, ghostTitle, orderClientCandidates, parseFactoryIntent, parseFollowUpIntent, parseFollowUpQuick, parseNavIntent, parseQuickIntent, targetIndexes, withClientAliases, type IntentClient, type QuickAsk, type QuickFollowUp, type QuickResult } from "@/lib/mo/intents";
 import { cardRemovedTooSoon, misunderstoodBy } from "@/lib/mo/measure";
 import { VOICE_MODES, asksAloud, asksToRepeat, boardChange, type VoiceMode } from "@/lib/mo/voice";
@@ -73,7 +74,7 @@ interface Run { jobId: string; startedAt: number; activity: ActivityState }
 interface LastTurn { id: string | null; text: string; at: number; cardIds: string[]; path: "nav" | "quick" | "act" | "model" | "ask"; firstCardSent: boolean }
 interface QuickResponse { say: string; cardIds: string[]; cards?: MoCard[]; messages?: MoBoardData["messages"]; turnId?: string | null; needs?: "client" | "brands" | "card"; question?: string; options?: string[]; error?: string; failed?: boolean }
 /** How a sentence reached Mo: a chip is a click; `waitedMs` = it waited for the end of the turn before. */
-interface SendOptions { fromChip?: boolean; via?: MoVia; waitedMs?: number; /** Saying it already made Mo quiet: a « stop » has then done its work. */ silencedMo?: boolean }
+interface SendOptions { fromChip?: boolean; via?: MoVia; waitedMs?: number; /** When it was said, for a sentence that waited. */ saidAt?: number; /** « Réessayer »: a click, not the sentence said again. */ again?: boolean; /** Saying it already made Mo quiet: a « stop » has then done its work. */ silencedMo?: boolean }
 const WHICH_TO_CLOSE = "Laquelle je ferme ?";
 /** Cards taken off the board, until « Annuler » is over. */
 interface Removed { cards: MoCard[]; freed: Array<{ id: string; frame: string }>; timer: number }
@@ -421,6 +422,8 @@ export function MoPage() {
   const orderRef = useRef<(text: string, silencedMo: boolean) => string | null>((text) => text);
   /** How the last sentence arrived: « Réessayer » sends it again as it was said, never as something stronger (lib/mo/consent.ts). */
   const lastVia = useRef<MoVia>("text");
+  /** When the person last spoke: « crée la campagne » opens that click only if nothing was said since (lib/mo/pilot.ts). */
+  const lastSentence = useRef(new LastSentence());
   /** Orders for the board itself (« élargis », « range », « ferme-la »…): set below. True when the sentence was one. */
   const boardOrderRef = useRef<(text: string) => boolean>(() => false);
   /** « Active les mains », « éteins la caméra », « refais le tuto »: what Mo answers, null when it is something else. */
@@ -443,6 +446,10 @@ export function MoPage() {
     let t = text.trim();
     if (!t || !board) return;
     const via: MoVia = opts.fromChip ? "click" : opts.via ?? "text";
+    const at = opts.saidAt ?? Date.now();
+    lastSentence.current.heard(at);
+    // While Mo works, « crée la campagne » is no longer their last sentence, whatever becomes of this one (an order to Mo, a full queue): the relay takes the right to that click back first.
+    if ((runRef.current || actingRef.current) && myChrome.sharing()) void fetch(`/api/mo/${board.id}/early`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ newer: true, said: at }) }).catch(() => undefined);
     if (!opts.fromChip) {
       const left = orderRef.current(t, !!opts.silencedMo);
       if (left === null) return;
@@ -459,11 +466,9 @@ export function MoPage() {
     }
     if (runRef.current || actingRef.current) {
       const correction = !opts.fromChip && isCorrection(t);
-      const next = enqueuePhrase(queuedRef.current, { id: ++queuedId.current, text: t, via, at: Date.now() - (opts.waitedMs ?? 0) }, correction);
+      const next = enqueuePhrase(queuedRef.current, { id: ++queuedId.current, text: t, via, at }, correction);
       if (!next.accepted) { setError(`${QUEUE_MAX} phrases attendent déjà : « ${t.length > 60 ? `${t.slice(0, 59)}…` : t} » n'a pas été prise. Retires-en une, ou attends la fin.`); return; }
       setQueued(next.queue);
-      // « Crée la campagne » is no longer their last sentence: the relay takes the right to that click back, even while Mo works.
-      if (myChrome.sharing()) void fetch(`/api/mo/${board.id}/early`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ newer: true }) }).catch(() => undefined);
       setError(correction && !stopTurn() ? "Ce qui est en cours ne peut plus être arrêté : ta correction part juste après." : null);
       return;
     }
@@ -622,7 +627,7 @@ export function MoPage() {
       // The state line says « je réfléchis » from the first instant: the turn is being posted (follow() takes over once the job exists).
       stopWanted.current = false;
       setRun({ jobId: "pending", startedAt: Date.now(), activity: INITIAL_ACTIVITY });
-      const res = await fetch(`/api/mo/${board.id}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, ...said, retried, ...(myChrome.sharing() ? { tab: true } : {}) }) });
+      const res = await fetch(`/api/mo/${board.id}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, ...said, retried, said: at, ...(opts.again || lastSentence.current.since(at) ? { newer: true } : {}), ...(myChrome.sharing() ? { tab: true } : {}) }) });
       const j = (await res.json().catch(() => ({}))) as { jobId?: string; turnId?: string; error?: string };
       if (res.status === 409 && j.jobId) { follow(j.jobId, board.id); return; }
       if (!res.ok || !j.jobId) throw new Error(j.error ?? `Erreur ${res.status}`);
@@ -649,7 +654,7 @@ export function MoPage() {
       const [next, ...rest] = queuedRef.current;
       if (!next) return;
       setQueued(rest);
-      void sendRef.current(next.text, { via: next.via, fromChip: next.via === "click", waitedMs: next.at ? Date.now() - next.at : 0 });
+      void sendRef.current(next.text, { via: next.via, fromChip: next.via === "click", ...(next.at ? { saidAt: next.at, waitedMs: Math.max(0, Date.now() - next.at) } : {}) });
     }, 250);
     return () => window.clearTimeout(timer);
   }, [run, acting, ask, choice, queued, setQueued]);
@@ -1186,7 +1191,7 @@ export function MoPage() {
             onItemAction={onItemAction} onItemHover={onItemHover} onConfirmPublish={onConfirmPublish} onTableEdit={onTableEdit} onMonthly={onMonthly} onCreative={creatives.onOp} onHqDraft={onHqDraft} onCardAction={onCardAction} busy={acting?.cardId === c.id ? acting.key : creatives.busyOf(c.id)} />
         ))}
         </MoClients>
-        {ghost && <MoGhostCard ghost={ghost} onRetry={() => { setGhost(null); void send(ghost.text, { via: lastVia.current }); }} onClose={() => setGhost(null)} />}
+        {ghost && <MoGhostCard ghost={ghost} onRetry={() => { setGhost(null); void send(ghost.text, { via: lastVia.current, again: true }); }} onClose={() => setGhost(null)} />}
         {uploads.map((up) => <MoUploadCard key={up.id} up={up} onClose={() => { if (up.preview) URL.revokeObjectURL(up.preview); setUploads((u) => u.filter((x) => x.id !== up.id)); }} />)}
       </Board>
       <HandsLayer hands={hands} stageRef={stageRef} covered={space.overlay && space.rails.right ? 340 : 0} />
