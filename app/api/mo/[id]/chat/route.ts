@@ -18,6 +18,7 @@ import { requireStaff } from "@/lib/auth-helpers";
 import type { RelayChatBody, RelayEffort, RelayMessage, RelayModel } from "@/lib/relay-chat";
 import { runningJobCount, runningJobOf, startAiJob } from "@/lib/ai-jobs";
 import { parseVia, saidAt } from "@/lib/mo/consent";
+import { missedTurns, previousTurn } from "@/lib/mo/belt-choice";
 import { describeCards } from "@/lib/mo/model";
 import { appendMoUserMessage, loadBoard, parseMoCards, parseMoMessages, postMoCards } from "@/lib/mo/thread";
 import { moBeltFor, moRelayBase, moTurnContext } from "@/lib/mo/turn";
@@ -55,28 +56,31 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   const cards = parseMoCards(board.cardsJson);
-  const history = parseMoMessages(board.messagesJson).slice(-MAX_HISTORY);
+  const thread = parseMoMessages(board.messagesJson);
+  const history = thread.slice(-MAX_HISTORY);
+  const hasBrowserCard = cards.some((c) => c.type === "browser");
+  const belt = moBeltFor(message, !!ctx.dataScope, { browserCard: hasBrowserCard, tabShared: body.tab === true, previous: previousTurn(thread) });
   const at = new Date().toISOString();
   // The board's inventory travels with the question (never into storage) so
   // "compare with that" resolves to a card id.
   const context = `\n\n[${page ? `Page actuelle de la personne : ${page}\n` : ""}Cartes à l'écran :\n${describeCards(cards)}]`;
+  // Each belt has its own conversation: what was said on the board without this one travels with the message.
+  const missed = missedTurns(thread, belt.name);
   const relayMessages: RelayMessage[] = [
     ...history.map((m) => ({ role: m.role, content: m.content.slice(0, 12_000) })),
-    { role: "user", content: `${message}${context}` },
+    { role: "user", content: `${message}${missed ? `\n\n${missed}` : ""}${context}` },
   ];
 
   const model: RelayModel | undefined = MODELS.has(body.model as RelayModel) ? (body.model as RelayModel) : undefined;
   const effort: RelayEffort | undefined = EFFORTS.has(body.effort as RelayEffort) ? (body.effort as RelayEffort) : undefined;
   const account = typeof body.account === "string" && ACCOUNT_RE.test(body.account) && body.account !== "auto" ? body.account : undefined;
 
-  const hasBrowserCard = cards.some((c) => c.type === "browser");
-  const belt = moBeltFor(message, !!ctx.dataScope, { browserCard: hasBrowserCard, tabShared: body.tab === true });
   // « Mon Chrome » is asked for: its card is on the board before the model's first step, so the person watches from the start.
   if (belt.name === "browser" && !hasBrowserCard) await postMoCards(board.id, [{ type: "browser", title: "Mon Chrome", subtitle: "Un onglet de ton Chrome, en direct · rien n'est publié sans ton clic" }], at);
   const relayBody: RelayChatBody = { ...moRelayBase(ctx, guard.session, board.id, belt, { ...(model ? { model } : {}), ...(effort ? { effort } : {}), account }), messages: relayMessages };
 
   // The message first (a tool that asks for the person's agreement reads it there), then the turn.
-  await appendMoUserMessage(board.id, message, saidAt(body.waitedMs), parseVia(body.via));
+  await appendMoUserMessage(board.id, message, saidAt(body.waitedMs), parseVia(body.via), belt.name);
   const readyMs = Date.now() - t0;
   const started = await startAiJob({
     relayBody,

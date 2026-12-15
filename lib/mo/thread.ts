@@ -4,7 +4,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
-import { applyCardUpdates, boardTitleFrom, modelHistory, parseMoAnswer, parseMoEntries, MO_MAX_CARDS, MO_MAX_MESSAGES, type MoActionMeta, type MoBoardData, type MoCard, type MoCardPatch, type MoCardSpec, type MoChatMessage, type MoMessage } from "@/lib/mo/model";
+import { applyCardUpdates, boardTitleFrom, modelHistory, parseMoAnswer, parseMoEntries, MO_MAX_CARDS, MO_MAX_MESSAGES, type MoActionMeta, type MoBelt, type MoBoardData, type MoCard, type MoCardPatch, type MoCardSpec, type MoChatMessage, type MoMessage } from "@/lib/mo/model";
 import { MAX_FRAME_SIZE, MAX_SIZE, MIN_SIZES } from "@/lib/mo/geometry";
 import { frameChildren, isFrame, layoutWithFrames, placeWithFrames, type LayoutItem } from "@/lib/mo/frames";
 import { HOME_TITLE, type MoPageKind } from "@/lib/mo/pages";
@@ -41,10 +41,10 @@ export async function loadBoard(id: string, userId: string) {
   return prisma.moBoard.findFirst({ where: { id, userId } });
 }
 
-export async function appendMoUserMessage(boardId: string, content: string, at: string, via?: MoVia): Promise<void> {
+export async function appendMoUserMessage(boardId: string, content: string, at: string, via?: MoVia, belt?: MoBelt): Promise<void> {
   const row = await prisma.moBoard.findUnique({ where: { id: boardId }, select: { messagesJson: true, title: true } });
   if (!row) return;
-  const all: MoMessage[] = [...parseMoEntries(row.messagesJson), { role: "user" as const, content, at, ...(via ? { via } : {}) }];
+  const all: MoMessage[] = [...parseMoEntries(row.messagesJson), { role: "user" as const, content, at, ...(via ? { via } : {}), ...(belt ? { belt } : {}) }];
   await prisma.moBoard.update({ where: { id: boardId }, data: { messagesJson: JSON.stringify(all.slice(-MO_MAX_MESSAGES)), ...(row.title ? {} : { title: boardTitleFrom(all) }) } });
 }
 

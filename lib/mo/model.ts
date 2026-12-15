@@ -133,6 +133,9 @@ export type MoActionKind = "verdict" | "creative_metrics" | "open_editor" | "dri
 export const MO_ACTION_KINDS: readonly MoActionKind[] = ["verdict", "creative_metrics", "open_editor", "drive", "competitor_ads", "publish_prepare", "publish_confirm", "upload", "sheet", "monthly", "hq"];
 export interface MoActionMeta { kind: MoActionKind; clientId?: string; cardIds: string[]; label: string; at: string }
 
+/** The tool belt of a model turn (lib/mo/turn.ts), hence its conversation on the relay. */
+export type MoBelt = "mo" | "wide" | "browser";
+
 export interface MoMessage {
   /** « action » = a line of the journal (a verdict, a publication, a file): never sent to the model (see `modelHistory`). */
   role: "user" | "assistant" | "action";
@@ -141,6 +144,8 @@ export interface MoMessage {
   at: string;
   /** User: how it was said (lib/mo/consent.ts: a « oui » heard by the microphone is not an agreement). Absent = typed. */
   via?: MoVia;
+  /** User: the belt that answered (lib/mo/belt-choice.ts). Absent = no model turn (quick path), or an older message. */
+  belt?: MoBelt;
   /** Assistant: the spoken sentence and the cards the turn produced. */
   say?: string;
   cardIds?: string[];
@@ -167,12 +172,14 @@ export function parseMoEntries(json: string | null | undefined): MoMessage[] {
     if ((r.role !== "user" && r.role !== "assistant" && r.role !== "action") || typeof r.content !== "string") continue;
     const action = r.role === "action" ? sanitizeActionMeta(r.action) : null;
     const via = r.role === "user" ? parseVia(r.via) : undefined;
+    const belt = r.role === "user" && (r.belt === "mo" || r.belt === "wide" || r.belt === "browser") ? r.belt : undefined;
     if (r.role === "action" && !action) continue;
     out.push({
       role: r.role,
       content: r.content,
       at: typeof r.at === "string" ? r.at : new Date(0).toISOString(),
       ...(via ? { via } : {}),
+      ...(belt ? { belt } : {}),
       ...(typeof r.say === "string" ? { say: r.say } : {}),
       ...(Array.isArray(r.cardIds) ? { cardIds: r.cardIds.filter((x): x is string => typeof x === "string") } : {}),
       ...(typeof r.open === "string" ? { open: r.open } : {}),
