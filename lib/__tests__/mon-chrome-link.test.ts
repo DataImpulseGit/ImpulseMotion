@@ -110,7 +110,9 @@ describe("Mon Chrome — côté page", () => {
     const n = ext.posted.length;
     expect(p.link.order("continue", true)).toBeNull(); expect(ext.posted.length).toBe(n); // overheard, Mo not named
     expect(p.link.order("Mo, continue", true)).toBeNull(); expect(ext.posted.at(-1)).toEqual({ t: "hand", human: false });
-    ext.cut(); expect(p.link.getState()).toMatchObject({ phase: "none" }); expect(p.link.getState().why).toMatch(/Rien d'autre/);
+    const given = ext.posted.length; expect(p.link.order("je te rends la main", true)).toBeNull(); expect(ext.posted.length).toBe(given + 1); // says it by itself
+    expect(p.link.sharing()).toBe(true);
+    ext.cut(); expect(p.link.getState()).toMatchObject({ phase: "none" }); expect(p.link.getState().why).toMatch(/Rien d'autre/); expect(p.link.sharing()).toBe(false);
   });
   it("l'état reçu est lu champ par champ", () => {
     expect(readChromeState({ phase: "n'importe quoi", title: 12, entries: [{ text: "ok", at: 1 }, { text: 3 }] })).toMatchObject({ phase: "none", title: undefined, allowed: false, entries: [{ text: "ok", at: 1 }] });

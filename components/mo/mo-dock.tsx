@@ -21,6 +21,7 @@ import { PERIOD_OPTIONS, completeQuickAsk, orderClientCandidates, parseNavIntent
 import { moStatusLabel } from "@/lib/mo/status";
 import { useSpeakPolicy } from "@/components/mo/use-speak-policy";
 import { asksAloud, cardsOutcome } from "@/lib/mo/voice";
+import { myChrome } from "@/lib/mo/my-chrome";
 import { isMumble } from "@/lib/mo/conversation";
 import { judgeTurnEnd } from "@/lib/mo/turn-end";
 import type { MoVia } from "@/lib/mo/consent";
@@ -116,6 +117,9 @@ export function MoDock() {
     if (!t || run) return;
     const retry = { text: t, via };
     const asked = asksAloud(t);
+    // The sharing goes on from page to page: « je prends la main » or « Mo, continue » mean the same here as on /mo.
+    const tabOrder = myChrome.order(t, via === "conversation");
+    if (tabOrder) { showBubble({ you: t, mo: tabOrder, cards: 0, open: null }); return; }
     // Navigation understood here: no model, no wait.
     const nav = parseNavIntent(t, clientsRef.current);
     if (nav) {
@@ -154,7 +158,7 @@ export function MoDock() {
       setRun(null);
     }
     try {
-      const res = await fetch(`/api/mo/${id}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, via, page: pathRef.current }) });
+      const res = await fetch(`/api/mo/${id}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, via, page: pathRef.current, ...(myChrome.sharing() ? { tab: true } : {}) }) });
       const j = (await res.json().catch(() => ({}))) as { jobId?: string; error?: string };
       if (!res.ok || !j.jobId) throw new Error(j.error ?? `Erreur ${res.status}`);
       window.dispatchEvent(new Event(AI_JOB_STARTED_EVENT));

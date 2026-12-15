@@ -84,6 +84,8 @@ export class ChromeLink {
   private lastFrame: string | null = null;
   constructor(private readonly ports: ChromeLinkPorts) {}
 
+  /** Is a tab shared right now? Sent with each message: an ordinary sentence is then about that tab (lib/mo/turn.ts). */
+  sharing = (): boolean => this.state.phase === "live";
   getState = (): ChromeState => this.state;
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
@@ -164,13 +166,14 @@ export class ChromeLink {
    * A sentence about the tab itself. « Je prends la main » and « arrête mon Chrome » end there (→ what Mo answers);
    * « Mo, continue » gives the hand back and goes on to Mo as a request (→ null), so the work resumes. With the
    * microphone left open (`overheard`), Mo must be named: a colleague saying « continue » gives nothing back.
+   * « Je te rends la main » says it by itself.
    */
   order(said: string, overheard = false): string | null {
     if (this.state.phase !== "live") return null;
     const o = parseChromeOrder(said);
     if (o === "stop") { this.stop(); return "Partage arrêté."; }
     if (o === "take") { this.hand(true); return "Tu as la main."; }
-    if (o === "give" && this.state.human && (!overheard || NAMED.test(foldText(said)))) this.hand(false);
+    if (o === "give" && this.state.human && (!overheard || NAMED.test(foldText(said)) || HANDED.test(foldText(said)))) this.hand(false);
     return null;
   }
 }
@@ -179,6 +182,7 @@ const foldText = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "
 const ADDRESS = "(?:(?:ok|bon|allez|vas y|mo|mot|maux) )*";
 const TAKE = new RegExp(`^${ADDRESS}(?:(?:je|j) (?:prends?|reprends?)|laisse moi|donne moi|rends moi) la main(?: (?:mo|merci|stp))?$`);
 const GIVE = new RegExp(`^${ADDRESS}(?:(?:tu peux )?(?:continue[rsz]?|poursui[st]|poursuivre|reprendre|reprends)(?: la main)?|je te (?:rends|redonne|laisse) la main)\\b`);
+const HANDED = new RegExp(`^${ADDRESS}je te (?:rends|redonne|laisse) la main\\b`);
 const NAMED = /\b(?:mo|mot|maux)\b/;
 const STOP = new RegExp(`^${ADDRESS}(?:arrete|stoppe?|coupe|ferme|deconnecte|termine)(?: (?:de partager|le partage(?: de)?|la recopie(?: de)?))?(?: (?:mon|le|l) (?:chrome|onglet|partage))?(?: (?:mo|merci|stp))?$`);
 /** give: « Mo, continue … », the rest of the sentence being the request. Null: a sentence like another. */

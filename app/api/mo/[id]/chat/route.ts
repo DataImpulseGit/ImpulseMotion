@@ -1,10 +1,11 @@
 /**
  * POST /api/mo/[id]/chat → one turn of Mo on this board, detached (lib/ai-jobs).
- *   body { message, via?, waitedMs?, model?, effort?, account?, page? } → 202 { jobId }
+ *   body { message, via?, waitedMs?, model?, effort?, account?, page?, tab? } → 202 { jobId }
  *   `via` = how it was said (click | text | voice | conversation): kept with the message, read by lib/mo/consent.ts;
  *   `waitedMs` = how long the sentence waited for the end of the previous turn (it is dated from when it was said).
  *   `page` = the path the person is on (sent by the orb present on every page), so
  *   "ouvre l'analyse de ce client" resolves against the page.
+ *   `tab` = a tab of their Chrome is shared right now (« Mon Chrome »): an ordinary sentence is about it.
  *
  * Staff tool belt (same as the console: ads servers within the ACL scope, HQ,
  * Sheets, web, sandbox, client warehouses); the session is resumed per board
@@ -34,7 +35,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if ("error" in guard) return guard.error;
   const t0 = Date.now();
   const { id } = await params;
-  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; waitedMs?: unknown; model?: unknown; effort?: unknown; account?: unknown; page?: unknown; retried?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { message?: unknown; via?: unknown; waitedMs?: unknown; model?: unknown; effort?: unknown; account?: unknown; page?: unknown; tab?: unknown; retried?: unknown };
   const page = typeof body.page === "string" && /^\/[A-Za-z0-9\-_./?=&%:+,]{0,300}$/.test(body.page) ? body.page : null;
   const message = typeof body.message === "string" ? body.message.trim().slice(0, MAX_MESSAGE_CHARS) : "";
   if (!message) return NextResponse.json({ error: "message requis" }, { status: 400 });
@@ -69,7 +70,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const account = typeof body.account === "string" && ACCOUNT_RE.test(body.account) && body.account !== "auto" ? body.account : undefined;
 
   const hasBrowserCard = cards.some((c) => c.type === "browser");
-  const belt = moBeltFor(message, !!ctx.dataScope, { browserCard: hasBrowserCard });
+  const belt = moBeltFor(message, !!ctx.dataScope, { browserCard: hasBrowserCard, tabShared: body.tab === true });
   // « Mon Chrome » is asked for: its card is on the board before the model's first step, so the person watches from the start.
   if (belt.name === "browser" && !hasBrowserCard) await postMoCards(board.id, [{ type: "browser", title: "Mon Chrome", subtitle: "Un onglet de ton Chrome, en direct · rien n'est publié sans ton clic" }], at);
   const relayBody: RelayChatBody = { ...moRelayBase(ctx, guard.session, board.id, belt, { ...(model ? { model } : {}), ...(effort ? { effort } : {}), account }), messages: relayMessages };

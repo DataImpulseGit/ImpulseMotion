@@ -598,7 +598,7 @@ export function MoPage() {
       // The state line says « je réfléchis » from the first instant: the turn is being posted (follow() takes over once the job exists).
       stopWanted.current = false;
       setRun({ jobId: "pending", startedAt: Date.now(), activity: INITIAL_ACTIVITY });
-      const res = await fetch(`/api/mo/${board.id}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, ...said, retried }) });
+      const res = await fetch(`/api/mo/${board.id}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: t, ...said, retried, ...(myChrome.sharing() ? { tab: true } : {}) }) });
       const j = (await res.json().catch(() => ({}))) as { jobId?: string; turnId?: string; error?: string };
       if (res.status === 409 && j.jobId) { follow(j.jobId, board.id); return; }
       if (!res.ok || !j.jobId) throw new Error(j.error ?? `Erreur ${res.status}`);
