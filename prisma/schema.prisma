@@ -497,6 +497,39 @@ model ClientBot {
   conversations   BotConversation[]
   routines        BotRoutine[]
   feedback        BotFeedback[]
+  mcpServers      BotMcpServer[]
+}
+
+/// Remote MCP server of one client bot (e.g. the client's own CRM), set by an admin on /admin/bots/[id].
+/// The URL and the auth header often carry the access key: both are stored encrypted (lib/secrets.ts).
+model BotMcpServer {
+  id              String    @id @default(cuid())
+  botId           String
+  /// Slug shown to the model as the server name (tools are mcp__<name>__<tool>), unique per bot.
+  name            String
+  /// What it holds, for the bot's prompt ("CRM Zoho : contacts, leads, affaires").
+  description     String    @default("") @db.Text
+  /// Encrypted https URL of the server (streamable HTTP or SSE).
+  urlEnc          String    @db.Text
+  /// Host of the URL, the only part shown back on the page.
+  urlHost         String
+  /// "http" (streamable HTTP) or "sse", as found by the last successful test.
+  transport       String    @default("http")
+  /// Optional auth header (e.g. Authorization) — its value is encrypted.
+  headerName      String?
+  headerValueEnc  String?   @db.Text
+  enabled         Boolean   @default(true)
+  /// JSON string[]: the tools the bot may call. Empty = none (the server is not mounted).
+  allowedToolsJson String   @default("[]") @db.Text
+  /// JSON [{ name, description, readOnly }]: last listing seen by "Tester".
+  toolsJson       String    @default("[]") @db.Text
+  lastCheckedAt   DateTime?
+  lastError       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  bot             ClientBot @relation(fields: [botId], references: [id], onDelete: Cascade)
+
+  @@unique([botId, name])
 }
 
 /// What a client says about their assistant, sent from the box of the chat (/bot/[botId]).

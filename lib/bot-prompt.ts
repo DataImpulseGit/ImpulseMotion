@@ -62,6 +62,8 @@ export interface BuildBotPromptInput {
   tiktokAdvertiserIds?: string[] | null;
   /** Creatives and ad performance of the bot's own accounts (lib/bot-ads-pack.ts); "" / absent = none. */
   adsPack?: string | null;
+  /** The client's own MCP connectors, announced (lib/bot-mcp.ts extraMcpPromptBlock); "" / absent = none. */
+  extraToolsBlock?: string | null;
   /** Injected for tests; defaults to now. */
   now?: Date;
 }
@@ -306,6 +308,7 @@ export function buildBotSystemPrompt(input: BuildBotPromptInput): string {
     methodBlock(),
     contextBlock(input.bot.businessContext ?? ""),
     sourcesBlock(sources, input.coverage, tiktokIds, datasets),
+    ...(input.extraToolsBlock ? [input.extraToolsBlock] : []),
     // Refreshed every 15 min: after the stable blocks, before the date.
     ...(input.adsPack ? [input.adsPack] : []),
     // Last on purpose: the date changes daily and the coverage on every

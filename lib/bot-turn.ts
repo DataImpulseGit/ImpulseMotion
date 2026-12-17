@@ -24,6 +24,7 @@ import { buildBotSystemPrompt } from "@/lib/bot-prompt";
 import { loadBotCoverage, loadBotDatasets } from "@/lib/bot-context";
 import { botAdsPack, warmBotAdsPack } from "@/lib/bot-ads-pack";
 import { getDashboardTikTokIds } from "@/lib/tiktok-accounts";
+import { extraMcpPromptBlock, relayExtraMcpOf } from "@/lib/bot-mcp";
 import type { RelayChatBody, RelayMessage } from "@/lib/relay-chat";
 import { appendBotMessages, jobTitle, runningJobCount, runningJobOf, startAiJob } from "@/lib/ai-jobs";
 import { botDailyCap, botMessagesToday, readQuotas, botBudgetSpent, clientBotsSpendThisMonth } from "@/lib/quotas";
@@ -111,7 +112,12 @@ export async function startBotTurn({ bot, user, conversationId, message, fresh, 
   const pack = await botAdsPack(bot.id, adAccounts).catch(() => ({ text: "", stale: false }));
   const adsPack = pack.text;
   if (pack.stale && defer) defer(() => warmBotAdsPack(bot.id, adAccounts).catch(() => undefined));
-  const systemPrompt = buildBotSystemPrompt({ bot: { ...bot, sources }, dashboard: bot.dashboard, coverage, tiktokAdvertiserIds: tiktokIds, datasets, adsPack });
+  // The client's own connectors (CRM…), with the tools an admin ticked on /admin/bots/[id].
+  const extraMcp = relayExtraMcpOf(await prisma.botMcpServer.findMany({
+    where: { botId: bot.id, enabled: true },
+    select: { name: true, description: true, urlEnc: true, transport: true, headerName: true, headerValueEnc: true, enabled: true, allowedToolsJson: true },
+  }).catch(() => []));
+  const systemPrompt = buildBotSystemPrompt({ bot: { ...bot, sources }, dashboard: bot.dashboard, coverage, tiktokAdvertiserIds: tiktokIds, datasets, adsPack, extraToolsBlock: extraMcpPromptBlock(extraMcp) });
 
   const accountScope: NonNullable<RelayChatBody["accountScope"]> = {};
   if (sources.meta && bot.dashboard.metaAccountId) accountScope.meta = [bot.dashboard.metaAccountId];
@@ -131,6 +137,7 @@ export async function startBotTurn({ bot, user, conversationId, message, fresh, 
     maxTurns: 8,
     // Client-bot restrictions (no HQ, no web) whoever is asking.
     clientBot: true,
+    ...(extraMcp.length ? { extraMcp } : {}),
   };
   // Amazon Bedrock (AWS, EU region) is for clients only: a consultant or an
   // admin trying a bot runs it on the agency's Claude Max accounts (rule of

@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, use } from "react";
 import Link from "next/link";
 import { Card, Pill } from "@/components/ui/surface";
+import { BotMcpSection } from "@/components/admin/bot-mcp-section";
 
 type BotSources = {
   meta?: boolean;
@@ -606,6 +607,8 @@ export default function AdminBotDetailPage({ params }: { params: Promise<{ dashb
       </section>
 
       <BotFeedbackSection dashboardId={dashboardId} />
+
+      <BotMcpSection dashboardId={dashboardId} hasBot={Boolean(bot)} />
 
       <section>
         <h2 className={sectionTitleCls}>Alimentation des données e-commerce</h2>

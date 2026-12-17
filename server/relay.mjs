@@ -8,6 +8,7 @@
  * Runs on port 3457, exposed via Cloudflare tunnel.
  */
 
+import { sanitizeExtraMcp, EXTRA_MCP_NAME_RE } from "./extra-mcp.mjs";
 import http from "node:http";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -833,7 +834,7 @@ function hqLocalEntry(token) {
   return { type: "http", url: HQ_MCP_URL, headers: { Authorization: `Bearer ${token}` } };
 }
 
-function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountScope, ga4PropertyId, hqToken = null, n8nToken = null, workspaceDir = null, gwsAuthState = null, clientBot = false, dataTools = null, figcraftLink = null, photocraft = false, mo = null, moConversation = false, ops = false }) {
+function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountScope, ga4PropertyId, hqToken = null, n8nToken = null, workspaceDir = null, gwsAuthState = null, clientBot = false, dataTools = null, figcraftLink = null, photocraft = false, mo = null, moConversation = false, ops = false, extraMcp = [] }) {
   let base;
   try { base = JSON.parse(fs.readFileSync(MCP_CONFIG, "utf8")); }
   catch (err) { console.error("[chat] mcp-config illisible:", err.message); return null; }
@@ -993,12 +994,20 @@ function buildScopedMcpConfig({ servers, clientKey, clientKeys = null, accountSc
     kept.push(name);
   }
 
+  // Mounted as they are: the URL may hold the client's key, so it is never logged.
+  for (const x of extraMcp) {
+    if (mcpServers[x.name]) continue;
+    mcpServers[x.name] = { type: x.type, url: x.url, ...(Object.keys(x.headers).length ? { headers: x.headers } : {}) };
+    kept.push(x.name);
+  }
+
   const summary = kept.map((n) => {
     const e = mcpServers[n];
     if (e.args?.[0] === SCOPED_ADS_MCP_SCRIPT) return `${n}[${e.env.SCOPED_ACCOUNTS}]`;
     if (n === CLIENT_DATA_SERVER) return `${n}[${e.env.CLIENT_KEYS}]`;
     if (n === MO_SERVER) return `${n}[${e.env.MO_USER.slice(-6)}]`;
     if (n === BROWSER_SERVER) return `${n}[${e.env.BROWSER_USER.slice(-6)}]`;
+    if (EXTRA_MCP_NAME_RE.test(n) && e.url) return `${n}[client, ${extraMcp.find((x) => x.name === n)?.tools.length ?? 0} outils]`;
     return `${n}[non restreint]`;
   });
   console.log(`[chat] MCP: ${summary.join(" ") || "(aucun serveur)"}`);
@@ -1156,6 +1165,8 @@ function chatOptionsOf(body) {
     mo: body.mo,
     // true = the owner's connections assistant (server "ops"), set by its one route only.
     ops: body.ops === true,
+    // The client bot's own MCP servers (sanitized again in runChat).
+    extraMcp: body.extraMcp,
   };
 }
 
@@ -1412,7 +1423,8 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
   // Connections assistant: only when the owner's route said so, alone in its chat, never for a client bot.
   const opsOn = options.ops === true && !clientBot && servers.includes(OPS_SERVER) && RELAY_SHARED_SECRET.length >= 16;
   servers = opsOn ? [OPS_SERVER] : servers.filter((s) => s !== OPS_SERVER);
-  const scopedMcp = buildScopedMcpConfig({ servers, clientKey, clientKeys, accountScope, ga4PropertyId, hqToken, n8nToken, workspaceDir, gwsAuthState, clientBot, dataTools, figcraftLink, photocraft: photocraftOn, mo: moCtx, moConversation: !!options.mo || moBeltOf(sessionKey) !== null, ops: opsOn });
+  const extraMcp = sanitizeExtraMcp(options.extraMcp);
+  const scopedMcp = buildScopedMcpConfig({ extraMcp, servers, clientKey, clientKeys, accountScope, ga4PropertyId, hqToken, n8nToken, workspaceDir, gwsAuthState, clientBot, dataTools, figcraftLink, photocraft: photocraftOn, mo: moCtx, moConversation: !!options.mo || moBeltOf(sessionKey) !== null, ops: opsOn });
   if (scopedMcp) servers = scopedMcp.servers;
   const mcpConfigPath = scopedMcp ? scopedMcp.path : MCP_CONFIG;
   // A persistent process takes the file over for its whole life (below).
@@ -1421,7 +1433,10 @@ async function runChat(messages, allowedServers, accountScope, res, systemPrompt
   // Read-only tool allowlists: the GA4 MCP also exposes mutations
   // (create/update/archive custom dimensions, key events, retention…). No chat
   // caller — client bot or staff — may ever mutate a client property.
+  const extraTools = new Map(extraMcp.map((x) => [x.name, x.tools]));
   const toolPatterns = servers.flatMap((s) => {
+    // A client's own server: only the tools its admin ticked, never a wildcard.
+    if (extraTools.has(s)) return extraTools.get(s).map((t) => `mcp__${s}__${t}`);
     const tools = chatToolsOf(s, clientBot);
     return tools ? tools.map((t) => `mcp__${s}__${t}`) : [`mcp__${s}__*`];
   });

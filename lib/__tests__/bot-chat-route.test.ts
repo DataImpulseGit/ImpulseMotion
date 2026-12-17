@@ -34,6 +34,8 @@ vi.mock("@/lib/bot-access", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // No client connector in these tests (lib/bot-mcp.ts).
+    botMcpServer: { findMany: async () => [] },
     botConversation: {
       findFirst: async () => ({ id: "conv1", title: null, messagesJson: "[]" }),
       update: async ({ data }: { data: Record<string, unknown> }) => { saved.push(data); },

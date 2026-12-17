@@ -41,6 +41,9 @@ export interface RelayChatBody {
     // Staff chat: the warehouses of several clients (lib/staff-data-scope.ts);
     // the relay keeps HQ, Notion, Magento and the web for these.
     | { staff: true; clientKeys: string[]; tools?: Array<"orders" | "datasets"> };
+  /** The client bot's own remote MCP servers (lib/bot-mcp.ts): mounted as HTTP
+   *  entries, only the listed tools allowed. Names are `client-<slug>`. */
+  extraMcp?: Array<{ name: string; transport: "http" | "sse"; url: string; headers?: Record<string, string>; tools: string[]; description?: string }>;
   /** Session budget requested from the relay (ms). Capped server-side. */
   budgetMs?: number;
   /** Inference backend. "bedrock" = the agency's AWS account (EU region),
