@@ -18,6 +18,7 @@
 
 import { createRequire } from "node:module";
 import path from "node:path";
+import fs from "node:fs";
 import { MEASUREMENT_HIT_RE, TRACKING_URL_RE, cmpOf, mergeTags, parseGtmContainer, parseHits, type Hit } from "@/lib/tracking/site-parse";
 import { EMPTY_TAGS, type GtmContainer, type SiteObservation } from "@/lib/tracking/types";
 
@@ -198,6 +199,26 @@ async function scanOnce(browser: Browser, url: string): Promise<SiteObservation>
   return obs;
 }
 
+/* Chromium's profile: our own folder, removed as soon as Chromium exits (left to
+ * puppeteer it stays in the snap's private /tmp when Chromium is killed — that
+ * filled the disk on 2026-12-21). Leftovers older than 6 h are swept at launch. */
+const PROFILE_ROOT = process.env.CHROMIUM_TMP_DIR || "/root/snap/chromium/common/impulsemotion-tmp";
+const PROFILE_MAX_AGE_MS = 6 * 3600_000;
+/* Snap Chromium's helpers keep writing for a moment after the main process dies: try again a little later. */
+function dropProfile(dir: string) {
+  for (const ms of [0, 3_000, 15_000]) setTimeout(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* next sweep */ } }, ms).unref?.();
+}
+function newProfile(): string {
+  fs.mkdirSync(PROFILE_ROOT, { recursive: true });
+  try {
+    for (const name of fs.readdirSync(PROFILE_ROOT)) {
+      const dir = path.join(PROFILE_ROOT, name);
+      try { if (Date.now() - fs.statSync(dir).mtimeMs > PROFILE_MAX_AGE_MS) dropProfile(dir); } catch { /* gone */ }
+    }
+  } catch { /* unreadable: launch anyway */ }
+  return fs.mkdtempSync(path.join(PROFILE_ROOT, "tracking-"));
+}
+
 export interface SiteScanner {
   scan(url: string): Promise<SiteObservation>;
   close(): Promise<void>;
@@ -210,10 +231,16 @@ export function createSiteScanner(): SiteScanner {
   const open = async () => {
     if (browser && served < RECYCLE_EVERY) return browser;
     if (browser) await browser.close().catch(() => undefined);
-    browser = await loadPuppeteer().launch({
-      executablePath: CHROMIUM, headless: true,
-      args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--lang=fr-FR", "--window-size=1366,900", "--disable-blink-features=AutomationControlled", "--mute-audio"],
-    });
+    const profile = newProfile();
+    try {
+      browser = await loadPuppeteer().launch({
+        executablePath: CHROMIUM, headless: true, userDataDir: profile,
+        args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--lang=fr-FR", "--window-size=1366,900", "--disable-blink-features=AutomationControlled", "--mute-audio"],
+      });
+    } catch (e) { dropProfile(profile); throw e; }
+    const proc = browser.process();
+    if (proc && proc.exitCode === null) proc.once("exit", () => dropProfile(profile));
+    else browser.once("disconnected", () => setTimeout(() => dropProfile(profile), 2_000));
     served = 0;
     return browser;
   };

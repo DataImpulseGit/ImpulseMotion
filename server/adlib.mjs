@@ -38,9 +38,42 @@ const cache = createLibraryCache({ onError: (e) => log(`relecture en fond : ${St
 
 function log(msg) { console.log(`[adlib] ${msg}`); }
 
+/* Chromium's profile: our own folder, removed as soon as Chromium exits.
+ * Left to puppeteer, it lands in the snap's private /tmp and stays there when
+ * Chromium is killed — 14 Go of them filled the disk on 2026-12-21 and took the
+ * database down. Folders left by a crash are swept at the next launch. */
+const PROFILE_ROOT = process.env.CHROMIUM_TMP_DIR || "/root/snap/chromium/common/impulsemotion-tmp";
+const PROFILE_MAX_AGE_MS = 6 * 3600_000;
+/* Snap Chromium's helpers keep writing for a moment after the main process dies: try again a little later. */
+function dropProfile(dir) {
+  for (const ms of [0, 3_000, 15_000]) setTimeout(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { log(`profil non supprimé ${dir} : ${e.message}`); } }, ms).unref?.();
+}
+function sweepProfiles(keep) {
+  let names = [];
+  try { names = fs.readdirSync(PROFILE_ROOT); } catch { return; }
+  for (const name of names) {
+    const dir = path.join(PROFILE_ROOT, name);
+    if (dir === keep) continue;
+    try { if (Date.now() - fs.statSync(dir).mtimeMs > PROFILE_MAX_AGE_MS) dropProfile(dir); } catch { /* gone */ }
+  }
+}
+function newProfile() {
+  fs.mkdirSync(PROFILE_ROOT, { recursive: true });
+  sweepProfiles(null);
+  return fs.mkdtempSync(path.join(PROFILE_ROOT, "adlib-"));
+}
+
 async function getBrowser() {
   if (browser && browser.connected) return browser;
-  browser = await puppeteer.launch({ executablePath: CHROMIUM, headless: true, args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--window-size=1400,2400"] });
+  const profile = newProfile();
+  let b;
+  try {
+    b = await puppeteer.launch({ executablePath: CHROMIUM, headless: true, userDataDir: profile, args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--window-size=1400,2400"] });
+  } catch (e) { dropProfile(profile); throw e; }
+  const proc = b.process();
+  if (proc && proc.exitCode === null) proc.once("exit", () => dropProfile(profile));
+  else b.once("disconnected", () => setTimeout(() => dropProfile(profile), 2_000));
+  browser = b;
   log("chromium lancé");
   return browser;
 }

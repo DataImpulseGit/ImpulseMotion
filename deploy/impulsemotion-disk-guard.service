@@ -1,0 +1,9 @@
+# Disk guard: Chromium leftovers, caches when ≥ 80 %, Slack alert when ≥ 85 % (deploy/impulsemotion-disk-guard.sh).
+[Unit]
+Description=ImpulseMotion — garde du disque (nettoyage Chromium/caches + alerte Slack)
+
+[Service]
+Type=oneshot
+ExecStart=/root/ImpulseMotion/deploy/impulsemotion-disk-guard.sh
+Nice=10
+IOSchedulingClass=idle
