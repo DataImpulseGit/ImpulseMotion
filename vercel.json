@@ -248,10 +248,6 @@
       "schedule": "45 6 * * *"
     },
     {
-      "path": "/api/cron/weekly-recap",
-      "schedule": "0 7 * * 1"
-    },
-    {
       "path": "/api/cron/bot-packs",
       "schedule": "40 5 * * *"
     },

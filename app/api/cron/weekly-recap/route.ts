@@ -1,4 +1,8 @@
 /**
+ * PLUS PLANIFIÉ depuis le 2026-12-21 (vercel.json) : Melvin ne veut dans Slack
+ * que les alertes de dépense (arrêt, forte hausse/baisse), pas ce récap des
+ * créas qui prenait trop de place. La route reste pour un essai à la main.
+ *
  * GET /api/cron/weekly-recap — Monday morning: weekly creative recap of every
  * client in its Slack channel (lib/weekly-recap.ts). Posts only when
  * WEEKLY_RECAP_SEND=1; otherwise a dry run (nothing is posted).
