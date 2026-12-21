@@ -130,10 +130,11 @@ const refreshing = new Map<string, Promise<string | null>>();
  * expire; null when the server is not connected (or the refresh was refused:
  * an admin must click « Connecter » again — lastError says so).
  */
-export async function botMcpBearer(row: { id: string; oauthEnc: string | null }): Promise<string | null> {
+export async function botMcpBearer(row: { id: string; oauthEnc: string | null }, minValidMs = REFRESH_MARGIN_MS): Promise<string | null> {
+  const margin = Math.max(REFRESH_MARGIN_MS, minValidMs);
   const o = read(row.oauthEnc);
   if (!o?.tokens?.accessToken) return null;
-  if (!o.tokens.expiresAt || o.tokens.expiresAt - REFRESH_MARGIN_MS > Date.now()) return o.tokens.accessToken;
+  if (!o.tokens.expiresAt || o.tokens.expiresAt - margin > Date.now()) return o.tokens.accessToken;
   if (!o.tokens.refreshToken) return null;
   const running = refreshing.get(row.id);
   if (running) return running;
@@ -141,7 +142,7 @@ export async function botMcpBearer(row: { id: string; oauthEnc: string | null })
     // Another instance may have refreshed already: read the row again first.
     const fresh = read((await prisma.botMcpServer.findUnique({ where: { id: row.id }, select: { oauthEnc: true } }))?.oauthEnc);
     const cur = fresh ?? o;
-    if (cur.tokens?.accessToken && cur.tokens.expiresAt && cur.tokens.expiresAt - REFRESH_MARGIN_MS > Date.now()) return cur.tokens.accessToken;
+    if (cur.tokens?.accessToken && cur.tokens.expiresAt && cur.tokens.expiresAt - margin > Date.now()) return cur.tokens.accessToken;
     try {
       const t = await refreshAuthorization(cur.authServer, { metadata: cur.meta, clientInformation: cur.client, refreshToken: cur.tokens!.refreshToken!, resource: cur.resource });
       const next: StoredOAuth = { ...cur, tokens: tokensOf(t, cur.tokens!.refreshToken) };
@@ -159,8 +160,8 @@ export async function botMcpBearer(row: { id: string; oauthEnc: string | null })
 }
 
 /** Bearer of each row that has an OAuth connection (others pass through untouched). */
-export async function withOAuthBearers<T extends { id: string; oauthEnc: string | null }>(rows: T[]): Promise<Array<T & { oauthBearer?: string | null }>> {
-  return Promise.all(rows.map(async (r) => (r.oauthEnc ? { ...r, oauthBearer: await botMcpBearer(r) } : r)));
+export async function withOAuthBearers<T extends { id: string; oauthEnc: string | null }>(rows: T[], minValidMs?: number): Promise<Array<T & { oauthBearer?: string | null }>> {
+  return Promise.all(rows.map(async (r) => (r.oauthEnc ? { ...r, oauthBearer: await botMcpBearer(r, minValidMs) } : r)));
 }
 
 /** Forgets the connection (tokens and client): « Déconnecter ». */

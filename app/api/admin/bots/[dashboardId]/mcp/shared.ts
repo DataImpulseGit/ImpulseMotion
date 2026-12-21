@@ -17,10 +17,11 @@ export const mcpSelect = {
   lastCheckedAt: true,
   lastError: true,
   oauthConnectedAt: true,
+  staffAccess: true,
   createdAt: true,
 } as const;
 
-type Row = { id: string; name: string; description: string; urlHost: string; transport: string; headerName: string | null; headerValueEnc: string | null; enabled: boolean; allowedToolsJson: string; toolsJson: string; lastCheckedAt: Date | null; lastError: string | null; oauthConnectedAt: Date | null; createdAt: Date };
+type Row = { id: string; name: string; description: string; urlHost: string; transport: string; headerName: string | null; headerValueEnc: string | null; enabled: boolean; allowedToolsJson: string; toolsJson: string; lastCheckedAt: Date | null; lastError: string | null; oauthConnectedAt: Date | null; staffAccess: boolean; createdAt: Date };
 
 /** What the page sees: never the URL nor the header value. */
 export function serializeMcp(r: Row) {
@@ -38,6 +39,7 @@ export function serializeMcp(r: Row) {
     lastCheckedAt: r.lastCheckedAt,
     lastError: r.lastError,
     oauthConnectedAt: r.oauthConnectedAt,
+    staffAccess: r.staffAccess,
     /** The server asked for OAuth: the page offers « Connecter ». */
     needsOAuth: !r.oauthConnectedAt && looksLikeOAuthRequired(r.lastError),
     createdAt: r.createdAt,

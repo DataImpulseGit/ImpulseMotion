@@ -17,6 +17,7 @@ import { resolveBinding } from "@/lib/dashboard-widgets";
 import { RELAY_URLS } from "@/lib/relay-server";
 import { relayHeaders } from "@/lib/relay-headers";
 import { CLIENT_DATA_SERVER, SANDBOX_SERVER, STAFF_MCP_SERVERS } from "@/lib/mcp-whitelist";
+import { staffExtraMcp, withStaffExtraMcp } from "@/lib/bot-mcp-staff";
 import { staffDataScopeForDashboard } from "@/lib/staff-data-scope";
 import { getDashboardTikTokIds } from "@/lib/tiktok-accounts";
 import { prisma as db } from "@/lib/prisma";
@@ -166,7 +167,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // pinned by the relay; the staff flag keeps HQ and the web).
   const dataScope = await staffDataScopeForDashboard(dashboard.id);
 
-  const relayBodyFor = (takesTurnContext: boolean) => ({
+  // Client CRMs an admin opened to the staff (/admin/bots, « aussi pour les consultants »).
+  const clientMcp = await staffExtraMcp({ dashboardId: dashboard.id });
+  const relayBodyFor = (takesTurnContext: boolean) => withStaffExtraMcp({
     // The relay only needs role/content/images; file metadata stays in the thread.
     messages: toRelayMessages(messages),
     // The relay puts `turnContext` in the user message, on the first turn and
@@ -191,7 +194,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       google: binding.googleCustomerId ? [binding.googleCustomerId] : [],
       tiktok: tiktokIds,
     },
-  });
+  }, clientMcp);
 
   let lastError = "relay unreachable";
   for (const url of RELAY_URLS) {

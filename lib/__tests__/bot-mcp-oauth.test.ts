@@ -32,3 +32,25 @@ describe("bot-mcp oauth", () => {
     expect(s.url).toBe("https://x.zohomcp.eu/mcp/k/message");
   });
 });
+
+import { staffMcpName, staffExtraMcpPromptBlock, withStaffExtraMcp } from "@/lib/bot-mcp-staff";
+import { BOT_MCP_NAME_RE } from "@/lib/bot-mcp";
+
+describe("bot-mcp staff", () => {
+  it("names a client's server after the client, unique and valid", () => {
+    const taken = new Set<string>();
+    expect(staffMcpName("Vocation CRPE", "client-zoho-crm", taken)).toBe("client-vocation-crpe-zoho-crm");
+    const again = staffMcpName("Vocation CRPE", "client-zoho-crm", taken);
+    expect(again).not.toBe("client-vocation-crpe-zoho-crm");
+    const long = staffMcpName("Un nom de client vraiment très très long", "client-hubspot-crm-principal", taken);
+    for (const n of [again, long]) expect(BOT_MCP_NAME_RE.test(n)).toBe(true);
+  });
+  it("adds servers and the prompt lines to a staff body", () => {
+    const servers = [{ name: "client-vocation-crpe-zoho-crm", transport: "http" as const, url: "https://x", tools: ["getRecords"], clientName: "Vocation CRPE" }];
+    const out = withStaffExtraMcp({ systemPrompt: "base" }, servers);
+    expect(out.extraMcp).toEqual([{ name: "client-vocation-crpe-zoho-crm", transport: "http", url: "https://x", tools: ["getRecords"] }]);
+    expect(out.systemPrompt).toContain("Vocation CRPE");
+    expect(withStaffExtraMcp({ systemPrompt: "base" }, [])).toEqual({ systemPrompt: "base" });
+    expect(staffExtraMcpPromptBlock([])).toBe("");
+  });
+});

@@ -19,6 +19,7 @@ type Server = {
   lastError: string | null;
   oauthConnectedAt: string | null;
   needsOAuth: boolean;
+  staffAccess: boolean;
 };
 
 const inputCls =
@@ -218,6 +219,14 @@ function ServerCard({ base, server: s, onChange, onRemoved }: { base: string; se
           Le bot utilisera ensuite les droits de ce compte, en lecture seulement si vous ne cochez que des outils de lecture.
         </p>
       )}
+
+      <label className="flex items-start gap-2 mt-3 text-xs text-ui-fg2 cursor-pointer">
+        <input type="checkbox" className="mt-0.5" checked={s.staffAccess} disabled={saving} onChange={() => patch({ staffAccess: !s.staffAccess }, s.staffAccess ? "Retiré de l'assistant des consultants" : "Ouvert à l'assistant des consultants")} />
+        <span>
+          Aussi dans l&apos;assistant des consultants (console IA, copilotes des dashboards), avec les mêmes outils cochés.
+          Le copilote d&apos;un dashboard client ne voit que les connecteurs de ce client.
+        </span>
+      </label>
 
       <label className="flex flex-col gap-1 mt-3">
         <span className="text-xs text-ui-fg2">Ce qu&apos;il contient (dit au bot)</span>

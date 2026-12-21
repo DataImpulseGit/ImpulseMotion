@@ -18,6 +18,7 @@ import { prisma } from "@/lib/prisma";
 import { requireStaff } from "@/lib/auth-helpers";
 import { getAllowedAccountIds } from "@/lib/acl";
 import { CLIENT_DATA_SERVER, N8N_SERVER, SANDBOX_SERVER, STAFF_MCP_SERVERS } from "@/lib/mcp-whitelist";
+import { staffExtraMcp, withStaffExtraMcp } from "@/lib/bot-mcp-staff";
 import { staffDataScopeForAll } from "@/lib/staff-data-scope";
 import { STAFF_CHAT_PROFILE } from "@/lib/ai-profiles";
 import { RELAY_URLS } from "@/lib/relay-server";
@@ -157,7 +158,9 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   const dataScope = await staffDataScopeForAll();
   const turnContext = buildStaffCopilotTurnContext(state);
 
-  const relayBodyFor = (takesTurnContext: boolean) => ({
+  // Client CRMs an admin opened to the staff (/admin/bots, « aussi pour les consultants »).
+  const clientMcp = await staffExtraMcp();
+  const relayBodyFor = (takesTurnContext: boolean) => withStaffExtraMcp({
     messages: relayMessages,
     ...(takesTurnContext ? { systemPrompt, turnContext } : { systemPrompt: `${systemPrompt}\n\n${turnContext}` }),
     hqGuidance: "caller" as const,
@@ -170,7 +173,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     allowedServers: [...STAFF_MCP_SERVERS, SANDBOX_SERVER, N8N_SERVER, ...(dataScope ? [CLIENT_DATA_SERVER] : [])],
     ...(dataScope ? { dataScope } : {}),
     accountScope: { meta: metaIds, google: googleIds, tiktok: tiktokIds, unrestricted: guard.session.role === "admin" },
-  });
+  }, clientMcp);
 
   let lastError = "relay unreachable";
   for (const url of RELAY_URLS) {

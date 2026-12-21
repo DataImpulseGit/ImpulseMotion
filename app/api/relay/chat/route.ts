@@ -20,6 +20,7 @@
  */
 
 import { CLIENT_DATA_SERVER, HQ_SERVER, SANDBOX_SERVER, STAFF_MCP_SERVERS } from "@/lib/mcp-whitelist";
+import { staffExtraMcp, withStaffExtraMcp } from "@/lib/bot-mcp-staff";
 import { listStaffDataClients, staffDataClientsLine, staffDataScopeForAll } from "@/lib/staff-data-scope";
 import { STAFF_CHAT_PROFILE } from "@/lib/ai-profiles";
 import type { RelayChatBody, RelayEffort, RelayModel } from "@/lib/relay-chat";
@@ -74,7 +75,9 @@ export async function POST(req: NextRequest) {
   // closed list of client keys pinned by the relay.
   const dataClients = isStaff ? await listStaffDataClients() : [];
   const dataScope = isStaff ? await staffDataScopeForAll() : undefined;
-  const relayBody: RelayChatBody = {
+  // Client CRMs an admin opened to the staff (/admin/bots, « aussi pour les consultants »).
+  const clientMcp = isStaff ? await staffExtraMcp() : [];
+  const baseBody: RelayChatBody = {
     messages: toRelayMessages(thread),
     systemPrompt: isStaff ? buildConsoleSystemPrompt(guard.session.user?.email ?? null, staffDataClientsLine(dataClients)) : undefined,
     // The staff prompt teaches HQ itself (reads, and writes on request).
@@ -101,6 +104,7 @@ export async function POST(req: NextRequest) {
       unrestricted: guard.session.role === "admin",
     },
   };
+  const relayBody = withStaffExtraMcp(baseBody, clientMcp);
 
   // The question joins the stored thread now (image pixels left out, file
   // notes kept); an automatic relaunch is not a message of the consultant.

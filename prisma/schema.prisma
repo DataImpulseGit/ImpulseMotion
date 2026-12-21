@@ -530,6 +530,8 @@ model BotMcpServer {
   oauthEnc        String?   @db.Text
   /// When an admin last completed the OAuth consent (null = not connected).
   oauthConnectedAt DateTime?
+  /// Also mounted in the staff assistants (console /ai, copilots, Mo), with the same ticked tools.
+  staffAccess     Boolean   @default(false)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
   bot             ClientBot @relation(fields: [botId], references: [id], onDelete: Cascade)

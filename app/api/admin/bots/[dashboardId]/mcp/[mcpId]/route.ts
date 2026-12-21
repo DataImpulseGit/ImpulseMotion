@@ -13,7 +13,7 @@ async function rowOf(dashboardId: string, mcpId: string) {
   return prisma.botMcpServer.findFirst({ where: { id: mcpId, botId }, select: { ...mcpSelect, botId: true } });
 }
 
-/** Modification : { enabled?, description?, allowedTools?, url?, headerName?, headerValue? } ("" retire l'en-tête). */
+/** Modification : { enabled?, staffAccess?, description?, allowedTools?, url?, headerName?, headerValue? } ("" retire l'en-tête). */
 export async function PATCH(req: Request, { params }: Ctx) {
   const guard = await requireRealAdmin();
   if ("error" in guard) return guard.error;
@@ -24,6 +24,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   const data: Record<string, unknown> = {};
   if (typeof body.enabled === "boolean") data.enabled = body.enabled;
+  if (typeof body.staffAccess === "boolean") data.staffAccess = body.staffAccess;
   if (typeof body.description === "string") data.description = body.description.trim().slice(0, 300);
   if (Array.isArray(body.allowedTools)) {
     // Only tools the last test saw: a name typed by hand is never allowed.
