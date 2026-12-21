@@ -525,6 +525,11 @@ model BotMcpServer {
   toolsJson       String    @default("[]") @db.Text
   lastCheckedAt   DateTime?
   lastError       String?
+  /// Encrypted JSON of the OAuth connection (servers like Zoho MCP that refuse a bare URL):
+  /// authorization server, registered client, tokens, pending authorization (lib/bot-mcp-oauth.ts).
+  oauthEnc        String?   @db.Text
+  /// When an admin last completed the OAuth consent (null = not connected).
+  oauthConnectedAt DateTime?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
   bot             ClientBot @relation(fields: [botId], references: [id], onDelete: Cascade)

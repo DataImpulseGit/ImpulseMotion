@@ -25,6 +25,7 @@ import { loadBotCoverage, loadBotDatasets } from "@/lib/bot-context";
 import { botAdsPack, warmBotAdsPack } from "@/lib/bot-ads-pack";
 import { getDashboardTikTokIds } from "@/lib/tiktok-accounts";
 import { extraMcpPromptBlock, relayExtraMcpOf } from "@/lib/bot-mcp";
+import { withOAuthBearers } from "@/lib/bot-mcp-oauth";
 import type { RelayChatBody, RelayMessage } from "@/lib/relay-chat";
 import { appendBotMessages, jobTitle, runningJobCount, runningJobOf, startAiJob } from "@/lib/ai-jobs";
 import { botDailyCap, botMessagesToday, readQuotas, botBudgetSpent, clientBotsSpendThisMonth } from "@/lib/quotas";
@@ -113,10 +114,10 @@ export async function startBotTurn({ bot, user, conversationId, message, fresh, 
   const adsPack = pack.text;
   if (pack.stale && defer) defer(() => warmBotAdsPack(bot.id, adAccounts).catch(() => undefined));
   // The client's own connectors (CRM…), with the tools an admin ticked on /admin/bots/[id].
-  const extraMcp = relayExtraMcpOf(await prisma.botMcpServer.findMany({
+  const extraMcp = relayExtraMcpOf(await withOAuthBearers(await prisma.botMcpServer.findMany({
     where: { botId: bot.id, enabled: true },
-    select: { name: true, description: true, urlEnc: true, transport: true, headerName: true, headerValueEnc: true, enabled: true, allowedToolsJson: true },
-  }).catch(() => []));
+    select: { id: true, name: true, description: true, urlEnc: true, transport: true, headerName: true, headerValueEnc: true, enabled: true, allowedToolsJson: true, oauthEnc: true },
+  }).catch(() => [])).catch(() => []));
   const systemPrompt = buildBotSystemPrompt({ bot: { ...bot, sources }, dashboard: bot.dashboard, coverage, tiktokAdvertiserIds: tiktokIds, datasets, adsPack, extraToolsBlock: extraMcpPromptBlock(extraMcp) });
 
   const accountScope: NonNullable<RelayChatBody["accountScope"]> = {};

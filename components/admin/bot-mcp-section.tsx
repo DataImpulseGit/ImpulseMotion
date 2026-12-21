@@ -17,6 +17,8 @@ type Server = {
   tools: Tool[];
   lastCheckedAt: string | null;
   lastError: string | null;
+  oauthConnectedAt: string | null;
+  needsOAuth: boolean;
 };
 
 const inputCls =
@@ -48,6 +50,15 @@ export function BotMcpSection({ dashboardId, hasBot }: { dashboardId: string; ha
     setServers((json.servers as Server[]) ?? []);
   }, [base]);
   useEffect(() => { if (hasBot) void load(); }, [hasBot, load]);
+
+  // Back from the OAuth consent page (/api/admin/bots/mcp-oauth/callback).
+  const [oauthResult, setOauthResult] = useState<string | null>(null);
+  useEffect(() => {
+    const r = new URLSearchParams(window.location.search).get("mcpOauth");
+    if (!r) return;
+    void Promise.resolve().then(() => setOauthResult(r));
+    const u = new URL(window.location.href); u.searchParams.delete("mcpOauth"); window.history.replaceState(null, "", u.toString());
+  }, []);
 
   const replace = (s: Server) => setServers((list) => (list ?? []).map((x) => (x.id === s.id ? s : x)));
 
@@ -88,6 +99,12 @@ export function BotMcpSection({ dashboardId, hasBot }: { dashboardId: string; ha
             d&apos;office. Une écriture (créer, modifier, supprimer) n&apos;est permise que si vous la cochez.
           </p>
         </Card>
+
+        {oauthResult && (
+          <p className={`text-xs ${oauthResult === "ok" ? "text-emerald-400" : "text-red-400"}`}>
+            {oauthResult === "ok" ? "Connexion OAuth réussie : les outils ont été relus, vérifiez ceux qui sont cochés." : oauthResult}
+          </p>
+        )}
 
         {servers === null ? (
           <p className="text-sm text-ui-muted">Chargement</p>
@@ -149,6 +166,19 @@ function ServerCard({ base, server: s, onChange, onRemoved }: { base: string; se
     else setMsg({ tone: "err", text: String(json.error ?? "Enregistrement impossible") });
     setSaving(false);
   }
+  async function connect() {
+    setSaving(true);
+    setMsg(null);
+    const { ok, json } = await call(`${base}/${s.id}/oauth`, { method: "POST" });
+    if (ok && typeof json.authorizationUrl === "string") { window.location.href = json.authorizationUrl; return; }
+    setMsg({ tone: "err", text: String(json.error ?? "Connexion impossible") });
+    setSaving(false);
+  }
+  async function disconnect() {
+    if (!confirm(`Déconnecter ${s.name} ? Le bot ne pourra plus l'utiliser tant qu'il n'est pas reconnecté.`)) return;
+    const { ok, json } = await call(`${base}/${s.id}/oauth`, { method: "DELETE" });
+    if (ok && json.server) { onChange(json.server as Server); setMsg({ tone: "ok", text: "Déconnecté" }); }
+  }
   async function remove() {
     if (!confirm(`Retirer le connecteur ${s.name} ? Le bot ne pourra plus l'utiliser.`)) return;
     const { ok } = await call(`${base}/${s.id}`, { method: "DELETE" });
@@ -163,11 +193,18 @@ function ServerCard({ base, server: s, onChange, onRemoved }: { base: string; se
           <div className="text-sm text-ui-fg font-mono">{s.name}</div>
           <div className="text-[11px] text-ui-muted">
             {s.urlHost} · {s.transport === "sse" ? "SSE" : "HTTP"}{s.hasHeader ? ` · en-tête ${s.headerName}` : ""}
+            {s.oauthConnectedAt ? ` · OAuth connecté le ${new Date(s.oauthConnectedAt).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}` : ""}
             {s.lastCheckedAt ? ` · testé le ${new Date(s.lastCheckedAt).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}` : " · jamais testé"}
           </div>
         </div>
         <div className="flex items-center gap-2">
           {!s.enabled ? <Pill tone="amber">Coupé</Pill> : s.allowedTools.length ? <Pill tone="emerald">Actif · {s.allowedTools.length} outil{s.allowedTools.length > 1 ? "s" : ""}</Pill> : <Pill tone="amber">Aucun outil coché</Pill>}
+          {(s.needsOAuth || s.oauthConnectedAt) && (
+            <button type="button" className={s.oauthConnectedAt ? secondaryBtnCls : primaryBtnCls} onClick={connect} disabled={saving}>
+              {s.oauthConnectedAt ? "Reconnecter" : "Connecter"}
+            </button>
+          )}
+          {s.oauthConnectedAt && <button type="button" className={secondaryBtnCls} onClick={disconnect} disabled={saving}>Déconnecter</button>}
           <button type="button" className={secondaryBtnCls} onClick={test} disabled={testing}>{testing ? "Test…" : "Tester"}</button>
           <button type="button" className={secondaryBtnCls} onClick={() => patch({ enabled: !s.enabled }, s.enabled ? "Coupé" : "Activé")} disabled={saving}>{s.enabled ? "Couper" : "Activer"}</button>
           <button type="button" className={dangerBtnCls} onClick={remove}>Retirer</button>
@@ -175,6 +212,12 @@ function ServerCard({ base, server: s, onChange, onRemoved }: { base: string; se
       </div>
 
       {s.lastError && <p className="text-xs text-red-400 mt-2">{s.lastError}</p>}
+      {s.needsOAuth && (
+        <p className="text-xs text-ui-fg2 mt-1">
+          Ce serveur demande une connexion OAuth. Cliquez sur « Connecter » et identifiez-vous avec un compte qui a accès aux données du client.
+          Le bot utilisera ensuite les droits de ce compte, en lecture seulement si vous ne cochez que des outils de lecture.
+        </p>
+      )}
 
       <label className="flex flex-col gap-1 mt-3">
         <span className="text-xs text-ui-fg2">Ce qu&apos;il contient (dit au bot)</span>

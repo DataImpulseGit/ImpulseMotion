@@ -157,6 +157,10 @@ type StoredRow = {
   headerValueEnc: string | null;
   enabled: boolean;
   allowedToolsJson: string;
+  /** Set when the server is connected through OAuth (lib/bot-mcp-oauth.ts). */
+  oauthEnc?: string | null;
+  /** Access token resolved by withOAuthBearers(); null = OAuth server not usable right now. */
+  oauthBearer?: string | null;
 };
 
 /** Decrypts the bot's enabled servers that have at least one allowed tool. A server that cannot be read is skipped (logged). */
@@ -169,7 +173,9 @@ export function relayExtraMcpOf(rows: StoredRow[]): RelayExtraMcp[] {
     try {
       const url = decryptSecret(r.urlEnc);
       const headerValue = r.headerValueEnc ? decryptSecret(r.headerValueEnc) : null;
-      const headers = headersOf(r.headerName, headerValue);
+      // An OAuth server without a valid token is not mounted: every call would fail.
+      if (r.oauthEnc && !r.oauthBearer) continue;
+      const headers = r.oauthBearer ? { Authorization: `Bearer ${r.oauthBearer}` } : headersOf(r.headerName, headerValue);
       out.push({ name: r.name, transport: r.transport === "sse" ? "sse" : "http", url, tools, ...(headers ? { headers } : {}), ...(r.description.trim() ? { description: r.description.trim().slice(0, 300) } : {}) });
     } catch (e) {
       console.error(`[bot-mcp] ${r.name} ignoré : ${e instanceof Error ? e.message : e}`);

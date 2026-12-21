@@ -41,6 +41,9 @@ export async function PATCH(req: Request, { params }: Ctx) {
     data.allowedToolsJson = "[]";
     data.lastCheckedAt = null;
     data.lastError = null;
+    // Its OAuth connection belonged to the old server.
+    data.oauthEnc = null;
+    data.oauthConnectedAt = null;
   }
   if (body.headerName === "" || body.headerValue === "") {
     data.headerName = null;
