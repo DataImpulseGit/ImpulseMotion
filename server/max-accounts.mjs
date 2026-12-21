@@ -124,8 +124,15 @@ export function hostMonitor() {
  * room; otherwise the account with the lowest utilisation that is not
  * exhausted; null when every account is past its switch threshold.
  */
+/* An account whose login is gone (no token in its credentials: expired
+ * `claude auth login`) or whose token Anthropic refuses: every chat sent there
+ * fails, then is relaunched elsewhere — seconds lost on each turn. Skipped
+ * until it is logged in again (the next probe clears the error). */
+const LOGGED_OUT_RE = /no claudeAiOauth\.accessToken|usage endpoint 401/;
+function loggedOut(id) { const m = monitorFor(id); return !!m && LOGGED_OUT_RE.test(m.state.error || ""); }
+
 export function pick({ preferred = null, exclude = [] } = {}) {
-  const candidates = ids().filter((id) => !exclude.includes(id));
+  const candidates = ids().filter((id) => !exclude.includes(id) && !loggedOut(id));
   const room = (id) => { const m = monitorFor(id); return m && !m.fallbackActive(); };
   if (preferred && candidates.includes(preferred) && room(preferred)) return preferred;
   // Accounts whose usage is not visible (setup-token scope) rank as half used:
@@ -144,7 +151,10 @@ export function pick({ preferred = null, exclude = [] } = {}) {
 export function pickForStaff({ preferred = null, exclude = [], onlyAnswering = false } = {}) {
   const roomy = pick({ preferred, exclude });
   if (roomy) return roomy;
-  const candidates = ids().filter((id) => !exclude.includes(id) && monitorFor(id));
+  const known = ids().filter((id) => !exclude.includes(id) && monitorFor(id));
+  // Logged-out accounts come last: only when nothing else is left.
+  const loggedIn = known.filter((id) => !loggedOut(id));
+  const candidates = loggedIn.length ? loggedIn : known;
   const answering = candidates.filter((id) => !monitorFor(id).exhausted()).sort((a, b) => monitorFor(a).level() - monitorFor(b).level());
   if (answering.length) return answering[0];
   // A relaunch never goes to an account already refusing: the turn ends with a clear message instead.
