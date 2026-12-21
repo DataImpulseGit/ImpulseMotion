@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireRealAdmin } from "@/lib/auth-helpers";
 import { finishBotMcpOAuth } from "@/lib/bot-mcp-oauth";
 import { appUrl } from "@/lib/app-url";
-import { runMcpTest } from "../../[dashboardId]/mcp/shared";
+import { runMcpTest } from "@/app/api/admin/bots/[dashboardId]/mcp/shared";
 
 export const maxDuration = 60;
 
@@ -11,10 +10,13 @@ export const maxDuration = 60;
  * Retour de la page de consentement d'un serveur MCP (Zoho…) : échange le
  * code, garde les jetons, relit aussitôt les outils, puis renvoie sur la page
  * du bot avec le résultat (?mcpOauth=ok ou le message d'erreur).
+ *
+ * Route publique (proxy.ts) : le retour arrive parfois sans la session
+ * ImpulseMotion (autre adresse de l'app, cookies). La sécurité tient au
+ * « state » : 144 bits aléatoires, liés au connecteur, à usage unique,
+ * valables 15 minutes, posés par un admin qui a cliqué « Connecter ».
  */
 export async function GET(req: Request) {
-  const guard = await requireRealAdmin();
-  if ("error" in guard) return guard.error;
   const u = new URL(req.url);
   const state = u.searchParams.get("state") ?? "";
   const code = u.searchParams.get("code") ?? "";

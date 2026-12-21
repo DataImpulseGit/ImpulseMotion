@@ -32,7 +32,7 @@ export default auth((req) => {
   // /api/studio/media serves signed, short-lived links that Agnes AI fetches (no session): the signature is checked by the route.
   // /dash-runtime.js and /vendor/ are public static scripts loaded by the sandboxed
   // iframe of a staff dashboard (opaque origin: the session cookie is not sent).
-  const publicPaths = ["/s/", "/api/s/", "/login", "/api/auth", "/api/cron", "/api/ingest", "/api/ai/jobs/complete", "/api/mo/tools", "/api/tiktok-verify", "/api/studio/media/", "/_next", "/favicon", "/dash-runtime.js", "/dash-catalog.js", "/vendor/"];
+  const publicPaths = ["/s/", "/api/s/", "/login", "/api/auth", "/api/cron", "/api/ingest", "/api/ai/jobs/complete", "/api/mo/tools", "/api/tiktok-verify", "/api/mcp-oauth/callback", "/api/studio/media/", "/_next", "/favicon", "/dash-runtime.js", "/dash-catalog.js", "/vendor/"];
   // The background passes of a fabrique call themselves with the relay's bearer (checked by the route): no session there.
   const isPublic = publicPaths.some((p) => pathname.startsWith(p)) || /^\/api\/creas\/factory\/[a-z0-9]{10,40}\/continue$/i.test(pathname);
 

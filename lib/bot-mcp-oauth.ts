@@ -6,7 +6,7 @@
  * The flow is the MCP authorization spec, through the SDK's helpers:
  *   1. start  — discovery (protected resource → authorization server), dynamic
  *      client registration, PKCE; the admin is sent to the server's consent page.
- *   2. finish — /api/admin/bots/mcp-oauth/callback exchanges the code for tokens.
+ *   2. finish — /api/mcp-oauth/callback (public: the state is the proof) exchanges the code for tokens.
  *   3. bearer — each bot turn / test gets a valid access token, refreshed a
  *      little before it expires (the refresh token is stored with it).
  *
@@ -27,7 +27,7 @@ import { prisma } from "@/lib/prisma";
 import { decryptSecret, encryptSecret } from "@/lib/secrets";
 import { appUrl } from "@/lib/app-url";
 
-export const BOT_MCP_OAUTH_CALLBACK = "/api/admin/bots/mcp-oauth/callback";
+export const BOT_MCP_OAUTH_CALLBACK = "/api/mcp-oauth/callback";
 const PENDING_MAX_MS = 15 * 60_000;
 /** Refresh this long before the access token expires. */
 const REFRESH_MARGIN_MS = 2 * 60_000;

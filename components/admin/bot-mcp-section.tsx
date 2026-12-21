@@ -51,7 +51,7 @@ export function BotMcpSection({ dashboardId, hasBot }: { dashboardId: string; ha
   }, [base]);
   useEffect(() => { if (hasBot) void load(); }, [hasBot, load]);
 
-  // Back from the OAuth consent page (/api/admin/bots/mcp-oauth/callback).
+  // Back from the OAuth consent page (/api/mcp-oauth/callback).
   const [oauthResult, setOauthResult] = useState<string | null>(null);
   useEffect(() => {
     const r = new URLSearchParams(window.location.search).get("mcpOauth");
