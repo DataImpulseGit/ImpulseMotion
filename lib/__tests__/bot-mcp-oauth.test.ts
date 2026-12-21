@@ -34,7 +34,7 @@ describe("bot-mcp oauth", () => {
 });
 
 import { staffMcpName, staffExtraMcpPromptBlock, withStaffExtraMcp } from "@/lib/bot-mcp-staff";
-import { BOT_MCP_NAME_RE } from "@/lib/bot-mcp";
+import { BOT_MCP_NAME_RE, type RelayExtraMcp } from "@/lib/bot-mcp";
 
 describe("bot-mcp staff", () => {
   it("names a client's server after the client, unique and valid", () => {
@@ -47,7 +47,8 @@ describe("bot-mcp staff", () => {
   });
   it("adds servers and the prompt lines to a staff body", () => {
     const servers = [{ name: "client-vocation-crpe-zoho-crm", transport: "http" as const, url: "https://x", tools: ["getRecords"], clientName: "Vocation CRPE" }];
-    const out = withStaffExtraMcp({ systemPrompt: "base" }, servers);
+    const start: { systemPrompt?: string; extraMcp?: RelayExtraMcp[] } = { systemPrompt: "base" };
+    const out = withStaffExtraMcp(start, servers);
     expect(out.extraMcp).toEqual([{ name: "client-vocation-crpe-zoho-crm", transport: "http", url: "https://x", tools: ["getRecords"] }]);
     expect(out.systemPrompt).toContain("Vocation CRPE");
     expect(withStaffExtraMcp({ systemPrompt: "base" }, [])).toEqual({ systemPrompt: "base" });
