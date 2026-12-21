@@ -19,6 +19,31 @@ export interface ReportClient {
 
 const fmt = (d: Date) => d.toISOString().split("T")[0];
 
+/* Draft kept in the browser: the instructions written for each client and the
+ * last period/comparison chosen survive a tab change (Persona), a reload or a
+ * closed page — they were lost on 2026-12-21. Cleared once the report is created. */
+const DRAFT_KEY = "impulsemotion:report-draft:v1";
+const DRAFT_MAX_AGE_MS = 30 * 86_400_000;
+type Draft = {
+  clientId?: string;
+  preset?: string;
+  since?: string;
+  until?: string;
+  compare?: "prev" | "year" | "none";
+  instructions?: Record<string, { text: string; at: number }>;
+};
+function readDraft(): Draft {
+  try {
+    const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}") as Draft;
+    const now = Date.now();
+    for (const [k, v] of Object.entries(d.instructions ?? {})) if (!v?.text || now - v.at > DRAFT_MAX_AGE_MS) delete d.instructions![k];
+    return d;
+  } catch { return {}; }
+}
+function writeDraft(patch: (d: Draft) => Draft) {
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(patch(readDraft()))); } catch { /* storage full or blocked */ }
+}
+
 function presets(now = new Date()) {
   const y = new Date(now); y.setUTCDate(y.getUTCDate() - 1);
   const last7 = new Date(y); last7.setUTCDate(last7.getUTCDate() - 6);
@@ -60,6 +85,40 @@ export function NewReportForm({
     if (defaultClientId) setClientId(defaultClientId);
   }, [defaultClientId]);
 
+  // Draft: restored once on mount, then saved on every change.
+  const [restored, setRestored] = useState(false);
+  useEffect(() => {
+    // localStorage exists only in the browser: read after the first render (no hydration mismatch), outside the effect's own tick.
+    void Promise.resolve().then(() => {
+    const d = readDraft();
+    const cid = defaultClientId || (d.clientId && clients.some((c) => c.id === d.clientId) ? d.clientId : null);
+    if (cid) setClientId(cid);
+    if (d.preset === "custom" && d.since && d.until) { setPreset("custom"); setSince(d.since); setUntil(d.until); }
+    else { const p = P.find((x) => x.key === d.preset); if (p) { setPreset(p.key); setSince(p.since); setUntil(p.until); } }
+    if (d.compare) setCompare(d.compare);
+    const text = d.instructions?.[cid || clientId]?.text;
+    if (text) setInstructions(text);
+    setRestored(true);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
+  }, []);
+  useEffect(() => {
+    if (!restored) return;
+    writeDraft((d) => ({ ...d, clientId, preset, since, until, compare }));
+  }, [restored, clientId, preset, since, until, compare]);
+  function changeInstructions(text: string) {
+    setInstructions(text);
+    writeDraft((d) => {
+      const all = { ...(d.instructions ?? {}) };
+      if (text.trim()) all[clientId] = { text, at: Date.now() }; else delete all[clientId];
+      return { ...d, instructions: all };
+    });
+  }
+  function changeClient(id: string) {
+    setClientId(id);
+    setInstructions(readDraft().instructions?.[id]?.text ?? "");
+  }
+
   useEffect(() => {
     if (!busy) return;
     const steps = ["Collecte des données Meta / Google…", "Analyse des campagnes et créas…", "Rédaction du rapport par l'IA…", "Finalisation…"];
@@ -82,6 +141,7 @@ export function NewReportForm({
       });
       const j = await res.json().catch(() => ({}));
       if (j.report?.id) {
+        writeDraft((d) => { const all = { ...(d.instructions ?? {}) }; delete all[clientId]; return { ...d, instructions: all }; });
         onCreated(j.report.id);
         return;
       }
@@ -100,7 +160,7 @@ export function NewReportForm({
     <form onSubmit={submit} className="space-y-4">
       <div>
         <label className="block text-[11px] text-ui-muted font-medium mb-1">Client</label>
-        <select value={clientId} onChange={(e) => setClientId(e.target.value)} className={selectCls} disabled={busy}>
+        <select value={clientId} onChange={(e) => changeClient(e.target.value)} className={selectCls} disabled={busy}>
           {clients.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}{c.metaAccountId && c.googleCustomerId ? " · Meta + Google" : c.metaAccountId ? " · Meta" : " · Google"}
@@ -152,7 +212,7 @@ export function NewReportForm({
         <label className="block text-[11px] text-ui-muted font-medium mb-1">Consignes pour l&apos;IA <span className="normal-case tracking-normal font-normal text-ui-muted">(optionnel)</span></label>
         <textarea
           value={instructions}
-          onChange={(e) => setInstructions(e.target.value.slice(0, 2000))}
+          onChange={(e) => changeInstructions(e.target.value.slice(0, 2000))}
           disabled={busy}
           rows={3}
           placeholder="Ex. : insiste sur les créas vidéo, compare les campagnes retargeting, ne parle pas du budget…"

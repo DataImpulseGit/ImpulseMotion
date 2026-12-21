@@ -127,14 +127,18 @@ export default function ReportsPage() {
           </div>
           {clients.length === 0 ? (
             <p className="text-sm text-ui-muted">Aucun client (dashboard) disponible. Créez d&apos;abord un dashboard client dans <Link href="/d" className="text-ui-accent-ink">Dashboards clients</Link>.</p>
-          ) : newKind === "report" ? (
-            <NewReportForm
-              clients={clients}
-              defaultClientId={filter || undefined}
-              onCreated={(id) => router.push(`/reports/${id}`)}
-              onCancel={() => setShowNew(false)}
-            />
           ) : (
+            <>
+            {/* Kept mounted while Persona is open: what is typed (and a generation under way) survives the tab change. */}
+            <div hidden={newKind !== "report"}>
+              <NewReportForm
+                clients={clients}
+                defaultClientId={filter || undefined}
+                onCreated={(id) => router.push(`/reports/${id}`)}
+                onCancel={() => setShowNew(false)}
+              />
+            </div>
+            {newKind === "persona" && (
             <div className="space-y-4">
               <div>
                 <label className="block text-[11px] text-ui-muted font-medium mb-1">Client</label>
@@ -151,6 +155,8 @@ export default function ReportsPage() {
               )}
               <button type="button" onClick={() => setShowNew(false)} className="px-3 py-2 rounded-lg text-sm text-ui-fg2 hover:text-ui-fg">Fermer</button>
             </div>
+            )}
+            </>
           )}
         </Card>
       )}
