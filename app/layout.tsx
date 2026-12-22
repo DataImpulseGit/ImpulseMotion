@@ -11,6 +11,7 @@ import { auth } from "@/auth";
 import { CommandPalette } from "@/components/command-palette";
 import { CreativesProvider } from "@/lib/creatives-context";
 import { ClientNavLink } from "@/components/bot/client-nav-link";
+import { countClientGonogo } from "@/lib/gonogo";
 import { LogoMark } from "@/components/brand/logo-mark";
 import { countEnabledBotAccess, countVisibleClientDashboards } from "@/lib/bot-access";
 import { cookies } from "next/headers";
@@ -54,12 +55,17 @@ export default async function RootLayout({
   // least one enabled private bot (see lib/bot-access.ts).
   // "Dashboards" hides when every dashboard of theirs is hidden (client
   // attached for the private bot only, DashboardMember.dashboardHidden).
+  // "Créas Go / No go" shows when a dashboard opened that space to them (lib/gonogo.ts).
   let hasBot = false;
   let hasDashboard = true;
+  let hasGonogo = false;
   if (isClient && session?.userId) {
     try {
-      hasBot = (await countEnabledBotAccess(session.userId)) > 0;
-      hasDashboard = !hasBot || (await countVisibleClientDashboards(session.userId)) > 0;
+      [hasBot, hasGonogo] = await Promise.all([
+        countEnabledBotAccess(session.userId).then((n) => n > 0),
+        countClientGonogo(session.userId).then((n) => n > 0),
+      ]);
+      hasDashboard = (!hasBot && !hasGonogo) || (await countVisibleClientDashboards(session.userId)) > 0;
     } catch {
       // DB hiccup: hide the link rather than break the layout
     }
@@ -89,6 +95,7 @@ export default async function RootLayout({
                     <nav className="flex items-center gap-1" aria-label="Espace client">
                       {hasDashboard && <ClientNavLink href="/d" label="Dashboards" />}
                       {hasBot && <ClientNavLink href="/bot" label="Assistant IA" />}
+                      {hasGonogo && <ClientNavLink href="/go-no-go" label="Créas Go / No go" />}
                     </nav>
                   </div>
                   {/* No account picker for clients: the dashboard defines the

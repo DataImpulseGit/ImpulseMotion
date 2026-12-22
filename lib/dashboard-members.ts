@@ -33,11 +33,12 @@ export const memberSelect = {
   id: true,
   userId: true,
   dashboardHidden: true,
+  creaReview: true,
   user: { select: { id: true, email: true, name: true, role: true } },
 } as const;
 
 export type AddedMember = {
-  member: { id: string; userId: string; dashboardHidden: boolean; user: { id: string; email: string | null; name: string | null; role: string } };
+  member: { id: string; userId: string; dashboardHidden: boolean; creaReview: boolean; user: { id: string; email: string | null; name: string | null; role: string } };
   /** true when the login did not exist and was created with a temp password. */
   created: boolean;
   /** Shown ONCE to the admin, never stored in clear. */
@@ -106,6 +107,17 @@ export async function setDashboardHidden(dashboardId: string, userId: string, hi
   if (!member) throw new MemberError("cette personne n'est pas rattachée au dashboard", 404);
   if (member.user.role !== "client") throw new MemberError("seul le dashboard d'un client peut être masqué", 400);
   return prisma.dashboardMember.update({ where: { id: member.id }, data: { dashboardHidden: hidden }, select: memberSelect });
+}
+
+/** Opens or closes the « Créas Go / No go » space of the dashboard to a client (lib/gonogo.ts). */
+export async function setCreaReview(dashboardId: string, userId: string, creaReview: boolean) {
+  const member = await prisma.dashboardMember.findUnique({
+    where: { dashboardId_userId: { dashboardId, userId } },
+    select: { id: true, user: { select: { role: true } } },
+  });
+  if (!member) throw new MemberError("cette personne n'est pas rattachée au dashboard", 404);
+  if (member.user.role !== "client") throw new MemberError("l'équipe voit déjà les créas Go / No go", 400);
+  return prisma.dashboardMember.update({ where: { id: member.id }, data: { creaReview }, select: memberSelect });
 }
 
 /**

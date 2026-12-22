@@ -20,7 +20,7 @@ import {
   MessageSquare,
   Repeat,
   SlidersHorizontal,
-  PenTool, PanelLeftClose, PanelLeftOpen, ChevronDown, AudioLines, Images, Radar,
+  PenTool, PanelLeftClose, PanelLeftOpen, ChevronDown, AudioLines, Images, Radar, ThumbsUp,
 } from "lucide-react"
 import { LogoMark } from "@/components/brand/logo-mark"
 import { cn } from "@/lib/utils"
@@ -122,6 +122,13 @@ const NAV_SECTIONS: NavSection[] = [
         icon: MessageSquare,
         label: "Assistant IA",
         match: (p) => p === "/bot" || p.startsWith("/bot/"),
+      },
+      // Creatives submitted to the client for approval (lib/gonogo.ts), fed from the app or from Claude (/api/mcp).
+      {
+        href: "/go-no-go",
+        icon: ThumbsUp,
+        label: "Créas Go / No go",
+        match: (p) => p === "/go-no-go" || p.startsWith("/go-no-go/"),
       },
     ],
   },

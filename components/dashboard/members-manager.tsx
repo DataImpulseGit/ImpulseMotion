@@ -5,7 +5,9 @@
  * Shows who is attached: consultants (work on the client) and clients (read
  * access), plus which clients may talk to the private bot. Admins attach
  * people by email (POST /api/dashboards/[id]/members — an unknown email gets a
- * login + a temp password shown once), detach them, and grant the bot.
+ * login + a temp password shown once), detach them, and grant the bot and the
+ * « Créas Go / No go » space — each independently, so a client can be given
+ * only one of them (hide the dashboard, give go / no go).
  * Consultants see the same panel read-only.
  */
 
@@ -18,6 +20,8 @@ export type DashboardMemberEntry = {
   userId: string;
   /** Client attached for the bot only: the dashboard is hidden from them. */
   dashboardHidden?: boolean;
+  /** Client given the « Créas Go / No go » space (lib/gonogo.ts). */
+  creaReview?: boolean;
   user: { id: string; email: string | null; name: string | null; role: string };
 };
 
@@ -108,6 +112,15 @@ export function DashboardMembersManager({
     setMembers((prev) => prev.map((x) => (x.userId === m.userId ? { ...x, dashboardHidden: !m.dashboardHidden } : x)));
   }
 
+  async function toggleCreas(m: DashboardMemberEntry) {
+    const data = await call(`/api/dashboards/${dashboardId}/members`, {
+      method: "PATCH",
+      body: JSON.stringify({ userId: m.userId, creaReview: !m.creaReview }),
+    });
+    if (!data) return;
+    setMembers((prev) => prev.map((x) => (x.userId === m.userId ? { ...x, creaReview: !m.creaReview } : x)));
+  }
+
   const label = (m: DashboardMemberEntry) => m.user.name ?? m.user.email ?? m.userId;
 
   function group(title: string, list: DashboardMemberEntry[], tone: "violet" | "blue", withBot: boolean) {
@@ -119,10 +132,16 @@ export function DashboardMembersManager({
           <Pill key={m.id} tone={tone} className="inline-flex items-center gap-1.5">
             {label(m)}
             {withBot && bot && botUsers.has(m.userId) && <span title="Accès au bot privé">· bot</span>}
-            {withBot && m.dashboardHidden && <span title="Ce client ne voit pas le dashboard, seulement l'assistant IA">· sans dashboard</span>}
+            {withBot && m.creaReview && <span title="Ce client voit l'espace Créas Go / No go">· go / no go</span>}
+            {withBot && m.dashboardHidden && <span title="Ce client ne voit pas le dashboard (seulement ce qui lui est ouvert à côté : assistant IA, créas Go / No go)">· sans dashboard</span>}
             {isAdmin && open && withBot && (
               <button type="button" disabled={busy} onClick={() => toggleDashboard(m)} className="underline opacity-80 hover:opacity-100">
                 {m.dashboardHidden ? "montrer le dashboard" : "masquer le dashboard"}
+              </button>
+            )}
+            {isAdmin && open && withBot && (
+              <button type="button" disabled={busy} onClick={() => toggleCreas(m)} className="underline opacity-80 hover:opacity-100">
+                {m.creaReview ? "retirer go / no go" : "donner go / no go"}
               </button>
             )}
             {isAdmin && open && withBot && bot && (

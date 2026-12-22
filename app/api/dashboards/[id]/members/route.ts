@@ -4,7 +4,8 @@
  *   Body: { email, role: "consultant" | "client", name? }
  *   → { member, created, tempPassword? } (tempPassword shown once for a new login)
  * PATCH  /api/dashboards/[id]/members            → admin: { userId, dashboardHidden } — a client
- *   keeps the bot but no longer sees the dashboard (or sees it again)
+ *   keeps the bot but no longer sees the dashboard (or sees it again);
+ *   { userId, creaReview } — opens / closes the « Créas Go / No go » space to a client
  * DELETE /api/dashboards/[id]/members?userId=…   → admin: detach (revokes bot + ACL too)
  */
 
@@ -12,7 +13,7 @@ import { denyIfDashboardOutOfScope } from "@/lib/dashboard-auth";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireStaff, requireRealAdmin } from "@/lib/auth-helpers";
-import { addDashboardMember, removeDashboardMember, setDashboardHidden, memberSelect, MemberError } from "@/lib/dashboard-members";
+import { addDashboardMember, removeDashboardMember, setDashboardHidden, setCreaReview, memberSelect, MemberError } from "@/lib/dashboard-members";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -71,11 +72,13 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   const body = await req.json().catch(() => ({}));
   const userId = typeof body?.userId === "string" ? body.userId : "";
-  if (!userId || typeof body?.dashboardHidden !== "boolean") {
-    return NextResponse.json({ error: "userId et dashboardHidden requis" }, { status: 400 });
+  if (!userId || (typeof body?.dashboardHidden !== "boolean" && typeof body?.creaReview !== "boolean")) {
+    return NextResponse.json({ error: "userId et dashboardHidden ou creaReview requis" }, { status: 400 });
   }
   try {
-    const member = await setDashboardHidden(id, userId, body.dashboardHidden);
+    const member = typeof body.creaReview === "boolean"
+      ? await setCreaReview(id, userId, body.creaReview)
+      : await setDashboardHidden(id, userId, body.dashboardHidden);
     return NextResponse.json({ member });
   } catch (e) {
     if (e instanceof MemberError) return NextResponse.json({ error: e.message }, { status: e.status });

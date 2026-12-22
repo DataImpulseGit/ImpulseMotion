@@ -3,6 +3,7 @@ import Link from "next/link";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { countEnabledBotAccess } from "@/lib/bot-access";
+import { countClientGonogo } from "@/lib/gonogo";
 import { ClientDashboardsList } from "@/components/dashboard/staff-lists";
 
 /**
@@ -26,6 +27,8 @@ export default async function DashboardsIndex() {
     if (dashboards.length === 1) redirect(`/d/${dashboards[0].id}`);
     // Attached for the private bot only (dashboard hidden): the assistant is their space.
     if (dashboards.length === 0 && (await countEnabledBotAccess(session.userId)) > 0) redirect("/bot");
+    // Attached for the creatives' approval only.
+    if (dashboards.length === 0 && (await countClientGonogo(session.userId)) > 0) redirect("/go-no-go");
     return (
       <div className="max-w-2xl mx-auto px-6 py-12 space-y-8">
         <div>

@@ -28,7 +28,7 @@ export async function ClientDashboardsList({ session, embedded = false }: { sess
       user: { select: { id: true, email: true, name: true } },
       _count: { select: { widgets: true } },
       members: {
-        select: { id: true, userId: true, dashboardHidden: true, user: { select: { id: true, email: true, name: true, role: true } } },
+        select: { id: true, userId: true, dashboardHidden: true, creaReview: true, user: { select: { id: true, email: true, name: true, role: true } } },
         orderBy: { createdAt: "asc" },
       },
       bot: { select: { enabled: true, name: true, accesses: { select: { userId: true } } } },

@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle, BarChart3, Bot, ExternalLink, FileText, FolderOpen, Gauge, Images, Loader2, PenTool, Plus, RefreshCw, Repeat, Sparkles,
+  ThumbsUp,
 } from "lucide-react";
 import { Section } from "@/components/ui/surface";
 import type { DesignListItem } from "@/lib/design/model";
@@ -89,6 +90,7 @@ export function ClientHub({ clientId, metaAccountId, isAdmin }: { clientId: stri
     { href: `/me/alerts?dashboardId=${clientId}`, label: "Alertes", hint: "règles et historique", icon: <AlertTriangle className="w-4 h-4 text-ui-accent-ink" /> },
     { href: `/routines?dashboardId=${clientId}`, label: "Routines", hint: "automatisations", icon: <Repeat className="w-4 h-4 text-ui-accent-ink" /> },
     { href: `/creas?client=${clientId}`, label: "Créas", hint: "visuels IA, templates, concurrents", icon: <Images className="w-4 h-4 text-ui-accent-ink" /> },
+    { href: `/go-no-go/${clientId}`, label: "Créas Go / No go", hint: "validation des créas par le client", icon: <ThumbsUp className="w-4 h-4 text-ui-accent-ink" /> },
     { href: `/design?client=${clientId}`, label: "Designs", hint: "visuels FigCraft", icon: <PenTool className="w-4 h-4 text-ui-accent-ink" /> },
     ...(isAdmin ? [{ href: `/admin/bots/${clientId}`, label: "Bot client", hint: "assistant privé, sources", icon: <Bot className="w-4 h-4 text-ui-accent-ink" /> }] : []),
   ];

@@ -41,6 +41,7 @@ import * as jobs from "./jobs.mjs";
 import * as sessionPool from "./sessions.mjs";
 import * as figcraft from "./figcraft.mjs";
 import * as drive from "./drive-direct.mjs";
+import * as gonogo from "./gonogo-media.mjs";
 import { timingSafeEqual } from "node:crypto";
 let hqProjectsCache = null;
 
@@ -2398,6 +2399,17 @@ const server = http.createServer(async (req, res) => {
     // client. Écriture faite par le code (pas par le modèle), bearer du relay.
     // ── Studio créa : génération d'images et de vidéos (Agnes AI, server/agnes.mjs) ──
     // Signed, short-lived links to relay media (no bearer: Agnes and the app fetch them).
+    // ── Créas Go / No go (server/gonogo-media.mjs) : dépôt par lien signé (sans bearer, la signature
+    // nomme le seul fichier qu'il peut créer), puis récupération par lien / base64 avec le bearer de l'app.
+    if (url.pathname.startsWith("/gonogo/upload/")) {
+      gonogo.handleSignedUpload(req, res, url);
+      return;
+    }
+    if (url.pathname.startsWith("/api/gonogo/")) {
+      if (!authorized(req)) { res.writeHead(401, { "Content-Type": "application/json" }); res.end(JSON.stringify({ error: "unauthorized" })); return; }
+      await gonogo.handleApi(req, res, url, { readBody, getDriveToken: gwsAuth.configured() ? async () => (await gwsAuth.getAccessToken()).token : null });
+      return;
+    }
     if (url.pathname.startsWith("/media/") && req.method === "GET") {
       agnes.serveMedia(req, res, url);
       return;

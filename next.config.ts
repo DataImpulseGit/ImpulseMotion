@@ -11,6 +11,19 @@ function figcraftFrameOrigin(): string {
   }
 }
 
+// Créas Go / No go (lib/gonogo.ts): the files of a creative are sent by the
+// browser straight to the relay, on a signed upload link (PUT /gonogo/upload/…),
+// so that videos are not capped by the 4.5 MB body limit of a Vercel function.
+function relayUploadOrigin(): string {
+  try {
+    const raw = (process.env.RELAY_URL ?? "").trim();
+    const u = raw ? new URL(raw.startsWith("http") ? raw : `https://${raw}`) : null;
+    return u && u.protocol === "https:" ? ` ${u.origin}` : "";
+  } catch {
+    return "";
+  }
+}
+
 const nextConfig: NextConfig = {
   // Build id baked into the client bundle, compared with /api/version by
   // open tabs (components/ai/stale-build.tsx).
@@ -72,10 +85,11 @@ const nextConfig: NextConfig = {
               "img-src 'self' data: https: blob:",
               "media-src 'self' https: blob:",
               // The browser only ever talks to this origin: the relay is reached
-              // server-side (lib/relay-server.ts), never from a page.
+              // server-side (lib/relay-server.ts), never from a page — except the
+              // signed upload links of the Go / No go files (relayUploadOrigin).
               // Nothing of Google here, ever: MediaPipe (public/vendor/mediapipe) tries to send usage measures to
               // odml.pa.googleapis.com, and this line is what stops it.
-              "connect-src 'self' https://graph.facebook.com",
+              `connect-src 'self' https://graph.facebook.com${relayUploadOrigin()}`,
               // Allow Facebook video embeds + the official ad previews of Analyse Ads
               // (business.facebook.com/ads/api/preview_iframe.php)
               // + the FigCraft editor of the design pages (NEXT_PUBLIC_FIGCRAFT_URL)

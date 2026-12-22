@@ -15,6 +15,9 @@ const CLIENT_ALLOWED_PREFIXES = [
   "/api/auth",
   "/bot",
   "/api/bot",
+  // Créas Go / No go: lib/gonogo.ts lets a client in only where their membership has creaReview.
+  "/go-no-go",
+  "/api/go-no-go",
   // Detached AI turns of the bots (follow, stop, list).
   "/api/ai/jobs",
   // Own-account management: a client must be able to change their password.
@@ -30,11 +33,14 @@ export default auth((req) => {
   // /api/cron and /api/ingest authenticate themselves (CRON_SECRET / bearer token).
   // /api/tiktok-verify must answer the TikTok crawler, which has no session.
   // /api/studio/media serves signed, short-lived links that Agnes AI fetches (no session): the signature is checked by the route.
+  // The ImpulseMotion MCP server authenticates itself (OAuth bearer, lib/mcp-server-auth.ts): /api/mcp, its
+  // discovery documents (/.well-known/), registration and token (/api/oauth/), and /oauth/authorize, which
+  // sends to /login with its own callbackUrl (the redirect below would lose the request).
   // /dash-runtime.js and /vendor/ are public static scripts loaded by the sandboxed
   // iframe of a staff dashboard (opaque origin: the session cookie is not sent).
-  const publicPaths = ["/s/", "/api/s/", "/login", "/api/auth", "/api/cron", "/api/ingest", "/api/ai/jobs/complete", "/api/mo/tools", "/api/tiktok-verify", "/api/mcp-oauth/callback", "/api/studio/media/", "/_next", "/favicon", "/dash-runtime.js", "/dash-catalog.js", "/vendor/"];
+  const publicPaths = ["/s/", "/api/s/", "/login", "/api/auth", "/api/cron", "/api/ingest", "/api/ai/jobs/complete", "/api/mo/tools", "/api/tiktok-verify", "/api/mcp-oauth/callback", "/api/studio/media/", "/.well-known/", "/api/oauth/", "/oauth/", "/_next", "/favicon", "/dash-runtime.js", "/dash-catalog.js", "/vendor/"];
   // The background passes of a fabrique call themselves with the relay's bearer (checked by the route): no session there.
-  const isPublic = publicPaths.some((p) => pathname.startsWith(p)) || /^\/api\/creas\/factory\/[a-z0-9]{10,40}\/continue$/i.test(pathname);
+  const isPublic = publicPaths.some((p) => pathname.startsWith(p)) || pathname === "/api/mcp" || /^\/api\/creas\/factory\/[a-z0-9]{10,40}\/continue$/i.test(pathname);
 
   const isAdminPath = pathname.startsWith("/admin") || pathname.startsWith("/api/admin");
   if (isAdminPath) {

@@ -250,6 +250,7 @@ model Dashboard {
   reports          ClientReport[]
   sources          DashboardSource[]
   bot              ClientBot?
+  creaReviewItems  CreaReviewItem[]
   personaDraft     PersonaDraft?
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   designFiles      DesignFile[]
@@ -379,6 +380,8 @@ model DashboardMember {
   /// Client attached for the private bot only: the dashboard itself is hidden from them
   /// (the membership still scopes the bot's data and the ad-account ACL).
   dashboardHidden Boolean @default(false)
+  /// Client given the « Créas Go / No go » space of this dashboard (lib/gonogo.ts).
+  creaReview  Boolean   @default(false)
   createdAt   DateTime  @default(now())
   dashboard   Dashboard @relation(fields: [dashboardId], references: [id], onDelete: Cascade)
   user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -2000,4 +2003,94 @@ model LoginEvent {
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt])
+}
+
+/// « Créas Go / No go » (lib/gonogo.ts): a creative submitted to the client for approval.
+/// Put there by the staff, from the app or from their own Claude through the ImpulseMotion
+/// MCP server (/api/mcp); the client answers Validée / À revoir / No go and comments.
+model CreaReviewItem {
+  id            String    @id @default(cuid())
+  dashboardId   String
+  dashboard     Dashboard @relation(fields: [dashboardId], references: [id], onDelete: Cascade)
+  /// Short reference shown on the card, also looked up in the ad names to show « Live sur Meta » (« BF950 », « S2-A »).
+  code          String    @default("")
+  /// Group of creatives (« Résolutions 2027 », « Black Friday vague 1 »).
+  wave          String    @default("")
+  /// YYYY-MM: the month selector of the page.
+  month         String
+  title         String
+  concept       String    @default("")
+  angle         String    @default("")
+  inspiLabel    String    @default("")
+  /// JSON string[] of https links.
+  inspiLinksJson String   @default("[]") @db.Text
+  /// JSON [{ file, kind: "image"|"video", label }] — files on the relay's disk (served by /api/go-no-go/<id>/media/<file>).
+  mediaJson     String    @default("[]") @db.Text
+  /// Last verdict: ok | revoir | non (null = not reviewed yet).
+  verdict       String?
+  verdictAt     DateTime?
+  verdictByName String    @default("")
+  /// Team badge: « fix » = corrected, to validate again (cleared by the next verdict).
+  teamStatus    String?
+  position      Int       @default(0)
+  createdById   String
+  createdByName String    @default("")
+  /// app | mcp
+  source        String    @default("app")
+  deletedAt     DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  events        CreaReviewEvent[]
+
+  @@index([dashboardId, month])
+}
+
+/// History of a creative (or of the whole board when itemId is null: the general comment).
+model CreaReviewEvent {
+  id          String          @id @default(cuid())
+  dashboardId String
+  itemId      String?
+  item        CreaReviewItem? @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  userId      String
+  userName    String          @default("")
+  userRole    String          @default("")
+  /// verdict | comment | fixed | created | updated
+  kind        String
+  verdict     String?
+  comment     String          @default("") @db.Text
+  /// The team took the comment into account (« intégré »).
+  done        Boolean         @default(false)
+  doneAt      DateTime?
+  createdAt   DateTime        @default(now())
+
+  @@index([dashboardId, createdAt])
+  @@index([itemId, createdAt])
+}
+
+/// OAuth clients of the ImpulseMotion MCP server (dynamic registration: Claude, Claude Code…).
+model McpServerClient {
+  id               String   @id
+  name             String   @default("")
+  /// JSON string[]
+  redirectUrisJson String   @db.Text
+  createdAt        DateTime @default(now())
+}
+
+/// Codes and tokens of the ImpulseMotion MCP server, stored hashed (sha256), never in clear.
+model McpServerToken {
+  id            String    @id @default(cuid())
+  /// code | access | refresh
+  kind          String
+  tokenHash     String    @unique
+  clientId      String
+  userId        String
+  redirectUri   String?   @db.Text
+  codeChallenge String?
+  expiresAt     DateTime
+  usedAt        DateTime?
+  revokedAt     DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
 }
