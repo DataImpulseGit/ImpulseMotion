@@ -133,6 +133,8 @@ export async function notifyGonogo(now = Date.now()) {
   let sent = 0;
   const failed: string[] = [];
   for (const g of due) {
+    // Nobody in charge yet: kept (24 h) for the person who will be.
+    if (g.audience !== "creator" && !(await prisma.clientFollower.count({ where: { dashboardId: g.dashboardId, user: STAFF } }))) continue;
     // Claimed first: two passes at once never send the same thing twice.
     const claimed = await prisma.$queryRaw<Array<{ id: string }>>`
       UPDATE "CreaReviewEvent" SET "notifiedAt" = ${new Date()}

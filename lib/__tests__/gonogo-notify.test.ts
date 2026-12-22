@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const db = vi.hoisted(() => ({ find: vi.fn(), raw: vi.fn(), update: vi.fn(), dash: vi.fn(), users: vi.fn() }));
+const db = vi.hoisted(() => ({ find: vi.fn(), raw: vi.fn(), update: vi.fn(), dash: vi.fn(), users: vi.fn(), followers: vi.fn() }));
 const slack = vi.hoisted(() => ({ resolve: vi.fn(), send: vi.fn() }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { creaReviewEvent: { findMany: db.find, updateMany: db.update }, $queryRaw: db.raw, dashboard: { findUnique: db.dash }, user: { findMany: db.users } },
+  prisma: { creaReviewEvent: { findMany: db.find, updateMany: db.update }, $queryRaw: db.raw, dashboard: { findUnique: db.dash }, user: { findMany: db.users }, clientFollower: { count: db.followers } },
 }));
 vi.mock("@/lib/client-alerts/slack-dm", async (orig) => ({ ...(await orig<object>()), resolveSlackIdentity: slack.resolve, sendSlackDm: slack.send }));
 
@@ -72,6 +72,7 @@ describe("notifyGonogo", () => {
     vi.clearAllMocks();
     db.find.mockResolvedValue([ev({})]);
     db.raw.mockResolvedValue([{ id: "e" }]);
+    db.followers.mockResolvedValue(1);
     db.dash.mockResolvedValue({ name: "DT", followers: [{ user: { id: "candice", name: "Candice", email: null } }] });
     db.users.mockResolvedValue([{ id: "nathan", name: "Nathan", email: null }]);
     slack.resolve.mockImplementation(async (id: string) => ({ slackUserId: `U_${id}` }));
@@ -94,6 +95,12 @@ describe("notifyGonogo", () => {
     db.find.mockResolvedValue([deposit({ userId: "candice" })]);
     await notifyGonogo(NOW);
     expect(slack.send).not.toHaveBeenCalled();
+  });
+  it("aucun consultant en charge : l'alerte attend au lieu d'être perdue", async () => {
+    db.followers.mockResolvedValue(0);
+    db.find.mockResolvedValue([deposit()]);
+    await notifyGonogo(NOW);
+    expect(db.raw).not.toHaveBeenCalled();
   });
   it("rien si un autre passage a déjà pris les réponses", async () => {
     db.raw.mockResolvedValue([]);
