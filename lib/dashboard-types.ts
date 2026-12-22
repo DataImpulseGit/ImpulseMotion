@@ -1,6 +1,7 @@
 import { parseConversionEvent } from "@/lib/meta-actions";
 import { VIDEO_METRICS, VIDEO_METRIC_LABELS } from "@/lib/video-metrics";
 import { AB_TESTS_DEFAULT_MATCH, AB_TESTS_LEARNINGS_CHARS } from "@/lib/ab-tests";
+import { CREATIVE_FIGURE_IDS, FIGURE_IDS, type FigureId } from "@/lib/ad-figures";
 import { GA4_DIMENSIONS, GA4_METRICS, isGa4Dimension, isGa4Metric } from "@/lib/ga4-metrics";
 
 /**
@@ -32,6 +33,15 @@ export const META_ACTIONS_MAX = 30;
 /** KPI sources; "combined" sums every bound platform. Funnel and breakdowns stay Meta / Google. */
 export const KPI_SOURCES: readonly string[] = ["meta", "google", "tiktok", "combined"];
 
+/** Sizes of the visuals of « Top créas », and how many it can show. */
+export const CREATIVE_SIZES = ["small", "medium", "large"] as const;
+export const CREATIVES_MAX = 24;
+/** Built-in columns of a segment table; a custom metric or ratio id is accepted too. */
+export const SEGMENT_COLUMNS = ["cost", "impressions", "clicks", "ctr", "cpc", "cpm", "conversions", "cpa", "cr"] as const;
+
+const LINES_DOC = `sort?: un de ces KPI (meilleurs d'abord : coûts du moins cher au plus cher), include?: [textes] (ne garder que les noms qui en contiennent un), exclude?: [textes] (retirer), minSpend?: dépense minimale (0.01 = masquer ce qui est à 0 €), labels?: { "<kpi>": "Nom affiché" } ex. {"conversions":"Leads","cpa":"CPL"}`;
+const CUSTOM_DOC = `where?: [{ by: segment | by_campaign | by_ad_group | by_ad | by_platform, op: eq|contains|starts, values: [textes], exclude?: true }] (6 conditions au plus, toutes doivent être vraies), period?: month|d7|d30|d90|d365 (période propre au widget, sinon celle de la page)`;
+
 /** Widgets whose Meta conversions follow `conversionEvent` (override of the account setting). */
 export const CONVERSION_WIDGET_TYPES = ["kpi", "timeseries", "table", "top_creatives", "platform_table", "funnel", "demographics", "geo_device", "ab_tests"] as const;
 
@@ -51,19 +61,19 @@ export const WIDGET_TYPE_INFO: Record<WidgetType, { label: string; configDoc: st
   },
   table: {
     label: "Table de performance",
-    configDoc: `{ kind: ${TABLE_KINDS.join("|")}, source: "google"|"meta"|"tiktok", limit?: 1-30 } — sources meta et tiktok uniquement pour kind=campaigns`,
+    configDoc: `{ kind: ${TABLE_KINDS.join("|")}, source: "google"|"meta"|"tiktok", limit?: 1-30, columns?: colonnes chiffrées dans l'ordre voulu (campaigns seulement ; sans columns : spend, clicks, conversions, roas) parmi ${FIGURE_IDS.join("|")}, ${LINES_DOC} } — sources meta et tiktok uniquement pour kind=campaigns ; pour des lignes par ensemble de publicités, par annonce, par segment ou avec deux conversions différentes : segment_table`,
   },
   segment_table: {
     label: "Tableau par segment",
-    configDoc: `{ segment: id d'un segment du dashboard ou by_campaign | by_ad_group | by_ad | by_platform, metric?: id d'une métrique personnalisée, platform?: meta|google|tiktok, limit?: 1-50 } — une ligne par valeur du segment (zone, marque / hors marque…) avec Cost, Impr., CTR, Clics, CPC, CR%, Conversions, CPA et leur %Δ ; metric choisit ce que comptent les conversions (sinon celles de la plateforme). Les ids sont ceux des définitions du dashboard.`,
+    configDoc: `{ segment: id d'un segment du dashboard ou by_campaign | by_ad_group | by_ad | by_platform, metric?: id d'une métrique personnalisée, platform?: meta|google|tiktok, limit?: 1-50, thenBy?: deuxième découpage (mêmes valeurs que segment) affiché en 2e colonne, ex. segment by_campaign + thenBy by_ad_group, columns?: colonnes dans l'ordre voulu parmi ${SEGMENT_COLUMNS.join("|")} ou l'id de N'IMPORTE QUELLE métrique ou ratio des définitions (donc plusieurs conversions côte à côte : leads, CPL, formulaires…), labels?: { "<colonne>": "Nom affiché" }, minSpend?: dépense minimale d'une ligne (0.01 = masquer les lignes à 0 €), ${CUSTOM_DOC} } — une ligne par valeur du segment (zone, marque / hors marque…) avec Cost, Impr., CTR, Clics, CPC, CR%, Conversions, CPA et leur %Δ ; metric choisit ce que comptent les conversions (sinon celles de la plateforme). Les ids sont ceux des définitions du dashboard.`,
   },
   custom_kpi: {
     label: "KPI personnalisé",
-    configDoc: `{ metric: id d'une métrique ou d'un ratio des définitions du dashboard, ou cost|clicks|impressions|ctr|cpc|cpm, platform?: meta|google|tiktok } — ex. Leads (actions de conversion choisies), CP Lead ; avec comparaison`,
+    configDoc: `{ metric: id d'une métrique ou d'un ratio des définitions du dashboard, ou cost|clicks|impressions|ctr|cpc|cpm, platform?: meta|google|tiktok, ${CUSTOM_DOC} } — ex. Leads (actions de conversion choisies), CP Lead ; avec comparaison`,
   },
   custom_timeseries: {
     label: "Courbe personnalisée",
-    configDoc: `{ metric: id d'une métrique ou d'un ratio des définitions du dashboard, ou cost|clicks|impressions|ctr|cpc|cpm, platform?: meta|google|tiktok (rien = toutes), weeks?: ${CUSTOM_SERIES_WEEKS.join("|")} } — sans weeks : une valeur par jour sur la période choisie ; avec weeks : une valeur par semaine (lundi → dimanche) sur les N dernières semaines jusqu'à la fin de la période, ex. « Leads, 8 dernières semaines »`,
+    configDoc: `{ metric: id d'une métrique ou d'un ratio des définitions du dashboard, ou cost|clicks|impressions|ctr|cpc|cpm, platform?: meta|google|tiktok (rien = toutes), weeks?: ${CUSTOM_SERIES_WEEKS.join("|")}, where?: (avec weeks seulement, même forme que segment_table) } — sans weeks : une valeur par jour sur la période choisie ; avec weeks : une valeur par semaine (lundi → dimanche) sur les N dernières semaines jusqu'à la fin de la période, ex. « Leads, 8 dernières semaines »`,
   },
   ga4_kpi: {
     label: "GA4 — KPI",
@@ -79,7 +89,7 @@ export const WIDGET_TYPE_INFO: Record<WidgetType, { label: string; configDoc: st
   },
   top_creatives: {
     label: "Top créas Meta",
-    configDoc: `{ limit?: 1-10 }`,
+    configDoc: `{ limit?: 1-${CREATIVES_MAX}, metrics?: 1 à 8 KPI affichés SOUS chaque visuel, dans l'ordre voulu, parmi ${CREATIVE_FIGURE_IDS.join("|")} (sans metrics : dépense et ROAS seulement, sans libellé — donne donc toujours metrics), size?: ${CREATIVE_SIZES.join("|")} (taille des visuels : small ≈ 7 par ligne en pleine largeur, medium ≈ 5, large ≈ 3), ${LINES_DOC} } — le visuel de chaque publicité avec ses KPI libellés en dessous, à jour sur la période ; include et exclude portent sur le nom de la campagne, de l'ensemble ET de l'annonce`,
   },
   pacing: {
     label: "Pacing budget",
@@ -194,6 +204,40 @@ function customPeriod(cfg: Record<string, unknown>): { period?: CustomPeriod } {
   return { period };
 }
 
+const texts = (v: unknown, name: string): string[] => {
+  if (v === undefined || v === null || v === "") return [];
+  if (!Array.isArray(v) || v.length > 12 || v.some((x) => typeof x !== "string" || x.length > 120)) throw widgetIssue(`${name} : une liste de 12 textes au plus`);
+  return v.map((x: string) => x.trim()).filter(Boolean);
+};
+function minSpendOf(cfg: Record<string, unknown>): { minSpend?: number } {
+  if (cfg.minSpend === undefined || cfg.minSpend === null || cfg.minSpend === "") return {};
+  const n = Number(cfg.minSpend);
+  if (!Number.isFinite(n) || n < 0) throw widgetIssue("minSpend : un montant positif");
+  return n > 0 ? { minSpend: n } : {};
+}
+function labelsOf(cfg: Record<string, unknown>): { labels?: Record<string, string> } {
+  if (!cfg.labels || typeof cfg.labels !== "object" || Array.isArray(cfg.labels)) return {};
+  const out = Object.fromEntries(Object.entries(cfg.labels).filter((e): e is [string, string] => /^[a-z0-9_]{1,80}$/.test(e[0]) && typeof e[1] === "string" && !!e[1].trim()).slice(0, 20).map(([k, v]) => [k, v.trim().slice(0, 40)]));
+  return Object.keys(out).length ? { labels: out } : {};
+}
+/** A choice of figures (cards or columns): unknown ones are refused, never dropped in silence. */
+function figureList(v: unknown, allowed: readonly string[], name: string, max: number): FigureId[] {
+  if (v === undefined || v === null || v === "") return [];
+  if (!Array.isArray(v)) throw widgetIssue(`${name} : une liste parmi ${allowed.join(", ")}`);
+  const bad = v.find((x) => !allowed.includes(String(x)));
+  if (bad !== undefined) throw widgetIssue(`${name} : « ${String(bad)} » inconnu. Valides : ${allowed.join(", ")}`);
+  const list = [...new Set(v.map(String))] as FigureId[];
+  if (list.length > max) throw widgetIssue(`${name} : ${max} au plus`);
+  return list;
+}
+/** The options shared by « Table » and « Top créas »; absent ones stay out of the config. */
+function lineOptions(cfg: Record<string, unknown>, allowed: readonly string[]): Record<string, unknown> {
+  const include = texts(cfg.include, "include");
+  const exclude = texts(cfg.exclude, "exclude");
+  const [sort] = cfg.sort ? figureList([cfg.sort], allowed, "sort", 1) : [];
+  return { ...(sort ? { sort } : {}), ...(include.length ? { include } : {}), ...(exclude.length ? { exclude } : {}), ...minSpendOf(cfg), ...labelsOf(cfg) };
+}
+
 const defId = (v: unknown): string => (typeof v === "string" && /^[a-z0-9_]{1,80}$/.test(v) ? v : "");
 
 export interface WidgetConfigError extends Error {
@@ -263,14 +307,20 @@ function validateTypedConfig(type: WidgetType, cfg: Record<string, unknown>): Re
         throw widgetIssue(`La source ${source} ne supporte que kind=campaigns`);
       }
       const limit = Math.min(Math.max(Number(cfg.limit ?? 10) || 10, 1), 30);
-      return { kind, source, limit };
+      const columns = figureList(cfg.columns, FIGURE_IDS, "columns", FIGURE_IDS.length);
+      if (columns.length && kind !== "campaigns") throw widgetIssue("columns : seulement pour kind=campaigns");
+      return { kind, source, limit, ...(columns.length ? { columns } : {}), ...lineOptions(cfg, FIGURE_IDS) };
     }
     case "segment_table": {
       const segment = defId(cfg.segment);
       if (!segment) throw widgetIssue("segment requis : l'identifiant d'un segment des définitions du dashboard, ou by_campaign, by_ad_group, by_ad, by_platform");
       const metric = defId(cfg.metric);
       const limit = Number(cfg.limit ?? 0);
-      return { segment, ...(metric ? { metric } : {}), ...customPlatform(cfg), ...(Number.isInteger(limit) && limit >= 1 && limit <= 50 ? { limit } : {}), ...customWhere(cfg), ...customPeriod(cfg) };
+      const thenBy = defId(cfg.thenBy);
+      if (thenBy && thenBy === segment) throw widgetIssue("thenBy : un découpage différent de segment");
+      const columns = Array.isArray(cfg.columns) ? [...new Set(cfg.columns.map((c) => { const id = defId(c); if (!id) throw widgetIssue(`columns : « ${String(c)} » n'est pas un identifiant de colonne`); return id; }))] : [];
+      if (columns.length > 14) throw widgetIssue("columns : 14 au plus");
+      return { segment, ...(thenBy ? { thenBy } : {}), ...(columns.length ? { columns } : {}), ...minSpendOf(cfg), ...labelsOf(cfg), ...(metric ? { metric } : {}), ...customPlatform(cfg), ...(Number.isInteger(limit) && limit >= 1 && limit <= 50 ? { limit } : {}), ...customWhere(cfg), ...customPeriod(cfg) };
     }
     case "custom_kpi": {
       const metric = defId(cfg.metric);
@@ -297,8 +347,11 @@ function validateTypedConfig(type: WidgetType, cfg: Record<string, unknown>): Re
       return { dimension: cfg.dimension, limit: Number.isFinite(limit) ? Math.min(Math.max(Math.round(limit), 1), 30) : 10 };
     }
     case "top_creatives": {
-      const limit = Math.min(Math.max(Number(cfg.limit ?? 6) || 6, 1), 10);
-      return { limit };
+      const limit = Math.min(Math.max(Number(cfg.limit ?? 6) || 6, 1), CREATIVES_MAX);
+      const metrics = figureList(cfg.metrics, CREATIVE_FIGURE_IDS, "metrics", 8);
+      const size = cfg.size === undefined || cfg.size === null || cfg.size === "" ? null : CREATIVE_SIZES.find((s) => s === cfg.size);
+      if (size === undefined) throw widgetIssue(`size invalide (${CREATIVE_SIZES.join(", ")})`);
+      return { limit, ...(metrics.length ? { metrics } : {}), ...(size ? { size } : {}), ...lineOptions(cfg, CREATIVE_FIGURE_IDS) };
     }
     case "platform_table":
     case "pacing":

@@ -11,6 +11,7 @@
  */
 
 import { CONVERSION_WIDGET_TYPES, WIDGET_TYPE_INFO, WIDGET_TYPES, type WidgetType } from "@/lib/dashboard-types";
+import type { DashboardDefinitions } from "@/lib/dashboard-definitions";
 import { staffSignature, staffToolGuidance, SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from "@/lib/ai-tool-guidance";
 
 interface DashboardForPrompt {
@@ -24,6 +25,66 @@ interface DashboardForPrompt {
   merchantAccounts?: Array<{ id: string; name: string | null }>;
   widgets: Array<{ id: string; type: string; title: string | null; width: string; position: number; config: string; pageId?: string | null }>;
   pages?: Array<{ id: string; name: string; position: number }>;
+  definitions?: DashboardDefinitions;
+  /** What the accounts count as conversions (to write a metric); absent = not read in time. */
+  conversions?: { googleActions: Array<{ id: string; name: string }>; metaActions: Array<{ actionType: string; label: string }> } | null;
+  /** What the consultant has on screen. */
+  view?: CopilotView | null;
+}
+
+export interface CopilotView { since: string; until: string; pageId: string | null; issues: Array<{ id: string; error: string }> }
+
+/** The view sent by the panel, bounded; null when absent or malformed. */
+export function parseCopilotView(raw: unknown): CopilotView | null {
+  const v = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const day = (x: unknown) => (typeof x === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : null);
+  const id = (x: unknown) => (typeof x === "string" && /^[a-z0-9_]{1,40}$/i.test(x) ? x : null);
+  const since = day(v.since);
+  const until = day(v.until);
+  if (!since || !until) return null;
+  const issues = (Array.isArray(v.issues) ? v.issues : []).slice(0, 12).flatMap((x: { id?: unknown; error?: unknown }) => {
+    const wid = id(x?.id);
+    return wid && typeof x?.error === "string" ? [{ id: wid, error: x.error.replace(/\s+/g, " ").slice(0, 200) }] : [];
+  });
+  return { since, until, pageId: id(v.pageId), issues };
+}
+
+/**
+ * The conversation's name at the relay. A resumed session keeps the system
+ * prompt of its first turn: the revision opens a fresh one when the copilot's
+ * instructions or widgets change (the thread itself is replayed).
+ */
+export const COPILOT_REVISION = "r2";
+export const copilotSessionKey = (dashboardId: string, userId: string) => `copilot:${dashboardId}:${userId}:${COPILOT_REVISION}`;
+/** Before revisions: where the files of older answers live. */
+export const legacyCopilotSessionKey = (dashboardId: string, userId: string) => `copilot:${dashboardId}:${userId}`;
+
+const DEFINITIONS_MAX_CHARS = 5_000;
+
+/** Definitions, conversion actions, page and period on screen: one line each, bounded. */
+function workingState(d: DashboardForPrompt): string {
+  const out: string[] = [];
+  if (d.view) {
+    const page = d.view.pageId && d.view.pageId !== "__default" ? d.pages?.find((p) => p.id === d.view?.pageId) : null;
+    out.push(`À l'écran du consultant : page "${page?.name ?? "Général"}" (pageId=${page?.id ?? "__default"}), période ${d.view.since} → ${d.view.until}.`);
+    if (d.view.issues.length) out.push(`Widgets en erreur à l'écran : ${d.view.issues.map((i) => `${i.id} : ${i.error}`).join(" | ")}`);
+  }
+  if (d.definitions) {
+    const { segments, metrics, ratios, metaWindows, metaClicks } = d.definitions;
+    if (!segments.length && !metrics.length && !ratios.length) out.push("Définitions du dashboard : aucune (à créer avec set_definitions si besoin).");
+    else {
+      const full = JSON.stringify({ segments, metrics, ratios });
+      out.push(`Définitions du dashboard : ${full.length <= DEFINITIONS_MAX_CHARS ? full : JSON.stringify({
+        segments: segments.map((s) => ({ id: s.id, name: s.name, valeurs: [...new Set(s.rules.map((r) => r.value).filter(Boolean))].slice(0, 12) })),
+        metrics: metrics.map((m) => ({ id: m.id, name: m.name })), ratios: ratios.map((r) => ({ id: r.id, name: r.name })),
+      }).slice(0, DEFINITIONS_MAX_CHARS)}${full.length > DEFINITIONS_MAX_CHARS ? " (abrégées : règles et termes non montrés, ne les réécris pas de mémoire)" : ""}`);
+    }
+    if (metaWindows?.length) out.push(`Attribution Meta des widgets personnalisés : ${metaWindows.join(" + ")}`);
+    if (metaClicks) out.push("Clics Meta : clics sur le lien seulement.");
+  }
+  if (d.conversions?.metaActions.length) out.push(`Actions Meta vues sur 30 j (key de meta_action) : ${d.conversions.metaActions.slice(0, 30).map((a) => `${a.actionType} (${a.label})`).join(", ").slice(0, 2_000)}`);
+  if (d.conversions?.googleActions.length) out.push(`Actions de conversion Google (key de google_conversion = id) : ${d.conversions.googleActions.slice(0, 40).map((a) => `${a.id} (${a.name})`).join(", ").slice(0, 2_000)}`);
+  return out.length ? `\n${out.join("\n")}` : "";
 }
 
 /**
@@ -64,6 +125,7 @@ function configText(raw: string, limit: number | null): string {
  */
 export function buildCopilotTurnContext(dashboard: DashboardForPrompt, maxChars: number = COPILOT_CONTEXT_MAX_CHARS): string {
   const pages = dashboard.pages ?? [];
+  const working = workingState(dashboard);
   const pageName = (pageId: string | null | undefined) => {
     if (!pages.length) return null;
     return pages.find((x) => x.id === pageId)?.name ?? "Général";
@@ -83,7 +145,7 @@ export function buildCopilotTurnContext(dashboard: DashboardForPrompt, maxChars:
     if (missing > 0) notes.push(`${missing} widget(s) non listé(s) faute de place, sur ${dashboard.widgets.length} : positions ${dashboard.widgets[listed].position} et suivantes.`);
     return `[ÉTAT ACTUEL DU DASHBOARD "${dashboard.name}" — remplace tout état donné plus haut dans la conversation
 Compte Meta lié : ${dashboard.metaAccountId ?? "aucun"}
-Compte Google Ads lié : ${dashboard.googleCustomerId ?? "aucun"}${dashboard.tiktokAdvertiserIds?.length ? `\nComptes TikTok Ads liés : ${dashboard.tiktokAdvertiserIds.join(", ")} (source "tiktok" des widgets kpi, timeseries et table de campagnes)` : ""}${dashboard.merchantAccounts?.length ? `\nComptes Merchant Center liés : ${dashboard.merchantAccounts.map((m) => `${m.id}${m.name ? ` (${m.name})` : ""}`).join(", ")} (account_id des outils mcp__mcp-merchant-center__* : catalogue, statuts produits, diagnostics, performance Shopping)` : ""}${notes.length ? `\n${notes.join("\n")}` : ""}
+Compte Google Ads lié : ${dashboard.googleCustomerId ?? "aucun"}${dashboard.tiktokAdvertiserIds?.length ? `\nComptes TikTok Ads liés : ${dashboard.tiktokAdvertiserIds.join(", ")} (source "tiktok" des widgets kpi, timeseries et table de campagnes)` : ""}${dashboard.merchantAccounts?.length ? `\nComptes Merchant Center liés : ${dashboard.merchantAccounts.map((m) => `${m.id}${m.name ? ` (${m.name})` : ""}`).join(", ")} (account_id des outils mcp__mcp-merchant-center__* : catalogue, statuts produits, diagnostics, performance Shopping)` : ""}${working}${notes.length ? `\n${notes.join("\n")}` : ""}
 Widgets (ordonnés par position) :
 ${lines.join("\n") || "(aucun widget)"}${pageList}]`;
   };
@@ -146,10 +208,34 @@ RÈGLE ABSOLUE : toute modification du dashboard DOIT être émise dans un bloc 
 {"action":"add_widget","type":"timeseries","title":"ROAS quotidien","width":"full","config":{"metric":"roas","source":"meta"}}
 \`\`\`
 Formes valides :
-- {"action":"add_widget","type":"<type>","title":"...","width":"third|half|full","config":{...},"pageId":"<pageId optionnel — page cible, sinon la première>"}
-- {"action":"update_widget","widgetId":"<id>","title":"...","width":"...","config":{...}} — config est FUSIONNÉE avec l'existante : ne mets que les champs à changer
+- {"action":"add_widget","type":"<type>","title":"...","width":"third|half|full","config":{...},"pageId":"<optionnel : page cible, sinon celle à l'écran>","after":"<optionnel : id du widget sous lequel le placer, ou start pour tout en haut ; sinon en bas>"}
+- {"action":"update_widget","widgetId":"<id>","title":"...","width":"...","config":{...},"pageId":"<optionnel : le déplacer sur cette page>"} — config est FUSIONNÉE avec l'existante : ne mets que les champs à changer ; [] ou "" efface une option. Le type d'un widget ne change pas : propose le nouveau puis la suppression de l'ancien
 - {"action":"remove_widget","widgetId":"<id>"}
-- {"action":"reorder","order":["<id1>","<id2>",...]} (liste complète des ids dans le nouvel ordre)
+- {"action":"reorder","order":["<id1>","<id2>",...]} (liste complète des ids de la page dans le nouvel ordre ; pour placer un nouveau widget, utilise plutôt "after")
+- {"action":"add_page","name":"...","widgets":[{"type":"...","title":"...","width":"...","config":{...}}]} — nouvel onglet avec ses widgets
+- {"action":"rename_page","pageId":"<id>","name":"..."}
+- {"action":"set_definitions","segments":[...],"metrics":[...],"ratios":[...]} — ajoute ou remplace par id (le reste est gardé). Tu choisis les ids (minuscules, chiffres, _) et tu peux les utiliser dans les blocs SUIVANTS du même message : mets ce bloc en premier.
+  - segment : {"id":"concours","name":"Concours","rules":[{"when":[{"field":"campaign|adGroup|ad","any":[{"op":"icontains","value":"Sésame"}]}],"value":"Sésame"}],"fallback":"Autre"} — la première règle vraie gagne ; dans une règle toutes les conditions doivent passer, dans "any" un seul test suffit ; platform? (meta|google|tiktok) limite une règle ; adGroup = ensemble de publicités côté Meta ; op : contains|icontains|notcontains|noticontains|startswith|istartswith|eq|regex
+  - métrique : {"id":"leads","name":"Leads","unit":"number","terms":[{"platform":"meta","kind":"meta_action","key":"lead"},{"platform":"google","kind":"google_conversion","key":"<id de l'action>"}]} — additionne des actions précises (kind : meta_action|meta_action_value|google_conversion|google_conversion_value|tiktok_field ; pour Google, "by":"name" compte toutes les actions dont le nom contient key)
+  - ratio : {"id":"cpl","name":"CPL","unit":"money|percent|number","numerator":"cost","denominator":"leads"}
+  - "metaWindows":["7d_click"] (1d_click|7d_click|28d_click|1d_view) change la fenêtre d'attribution Meta des widgets segment_table, custom_kpi et custom_timeseries
+
+QUEL WIDGET POUR QUELLE DEMANDE :
+- Des créas avec leurs KPI en dessous → top_creatives avec metrics ; « plus grand / plus petit » → size ; seulement certaines campagnes → include. Ex. leads : {"limit":8,"metrics":["spend","conversions","cpa","ctr"],"labels":{"conversions":"Leads","cpa":"CPL"},"sort":"cpa","minSpend":20,"size":"medium","conversionEvent":"lead","include":["Leadform"]}, width full. ab_tests ne sert qu'à juger des tests créa.
+- Changer, ajouter ou retirer une colonne, masquer les lignes à 0 €, retirer une campagne → table (columns, minSpend, exclude) ou segment_table.
+- Par ensemble de publicités, par concours / verticale / zone, campagne puis ensemble, ou plusieurs conversions côte à côte → segment_table (segment, thenBy, columns), après set_definitions s'il manque un segment ou une métrique. « Un tableau par concours » = UN tableau avec une ligne par concours (segment), pas un tableau pour chacun.
+- Une valeur par semaine → custom_timeseries avec weeks. Vues vidéo → métriques vidéo de kpi et timeseries. Attribution 7 jours clic → metaWindows.
+- Une page dédiée → add_page.
+
+TA FAÇON DE FAIRE :
+- Avant d'écrire des règles de segment ou un filtre include / exclude, lis les vrais noms de campagnes, ensembles ou annonces avec les outils, sauf s'ils sont déjà dans la conversation.
+- Plusieurs blocs : le consultant a un bouton « Tout appliquer » qui les applique dans l'ordre. Change seulement ce qui est demandé.
+- Fais la demande en entier dès ta première réponse, avec un choix raisonnable quand un détail manque : dis-le en une phrase au lieu de poser une question.
+- Des chiffres de plateforme se montrent avec un widget vivant, jamais recopiés dans un widget text (figé, vite faux). text est fait pour des analyses, des learnings et des consignes.
+- Avant d'écrire « impossible », relis le catalogue et ce guide : une réponse plus haut dans la conversation peut dater d'avant une nouveauté, seul ce prompt fait foi. Si c'est vraiment impossible, dis-le en une phrase et propose tout de suite ce qui s'en approche le plus. N'invente pas de limite et ne suppose pas l'affichage d'un widget : le catalogue le décrit.
+- Quand tu remplaces un bloc, propose aussi la suppression de l'ancien. Si une proposition a échoué ou si un widget est en erreur à l'écran, corrige-la.
+- « Analyse Ads » est une page d'ImpulseMotion (/analyse), pas un document : pour la reprendre dans un dashboard, utilise top_creatives.
+
 Utilise UNIQUEMENT les types, métriques et sources listés dans le catalogue ci-dessus — une valeur hors catalogue sera rejetée à l'application.
 Le consultant voit chaque proposition et clique Appliquer ou Refuser — n'affirme jamais qu'un changement est fait, dis qu'il est proposé.
 

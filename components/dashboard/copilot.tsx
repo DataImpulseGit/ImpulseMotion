@@ -17,7 +17,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { validateWidgetConfig, validateWidgetWidth, type ResolvedWidget } from "@/lib/dashboard-types";
+import { DEFAULT_PAGE_ID, type ResolvedWidget } from "@/lib/dashboard-types";
+import { extractProposals, FENCE_RE, parseActionBlock, proposalLabel, proposalProblem, type KnownWidget } from "@/lib/dashboard-proposals";
 import { AiMarkdown } from "@/components/ai/ai-markdown";
 import { AttachButton, MessageAttachments, PendingAttachments, useAttachments } from "@/components/ai/attachments";
 import { ModelPicker } from "@/components/ai/model-picker";
@@ -41,100 +42,21 @@ const MAX_THREAD_MESSAGES = 40;
 
 const PREFS_KEY = "copilot:prefs";
 
-// Tolerant fence matcher: ```action, ```json, or bare ``` — the JSON content
-// decides whether it's really a proposal.
-const FENCE_RE = /```[a-zA-Z]*[ \t]*\r?\n?([\s\S]*?)```/g;
-
-function parseActionBlock(inner: string): Record<string, unknown> | null {
-  const text = inner.trim();
-  if (!text.startsWith("{")) return null;
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed === "object" && typeof parsed.action === "string") return parsed;
-  } catch { /* not a proposal */ }
-  return null;
-}
-
-/** Validate a proposal locally so a doomed Appliquer click never renders. */
-function validateProposal(
-  action: Record<string, unknown>,
-  widgets: ResolvedWidget[],
-): string | null {
-  try {
-    switch (action.action) {
-      case "add_widget":
-        validateWidgetConfig(String(action.type ?? ""), action.config ?? {});
-        if (action.width !== undefined) validateWidgetWidth(action.width);
-        return null;
-      case "update_widget": {
-        const target = widgets.find((w) => w.id === action.widgetId);
-        if (!target) return `Widget introuvable: ${String(action.widgetId ?? "?")} — demandez à l'IA de relister les widgets`;
-        if (action.config !== undefined) {
-          validateWidgetConfig(target.type, { ...target.config, ...(action.config as Record<string, unknown>) });
-        }
-        return null;
-      }
-      case "remove_widget":
-        return widgets.some((w) => w.id === action.widgetId)
-          ? null
-          : `Widget introuvable: ${String(action.widgetId ?? "?")}`;
-      case "reorder": {
-        if (!Array.isArray(action.order)) return "reorder: 'order' doit être une liste d'ids";
-        const known = new Set(widgets.map((w) => w.id));
-        const stale = (action.order as string[]).filter((id) => !known.has(id));
-        return stale.length ? `Ids inconnus dans l'ordre: ${stale.join(", ")}` : null;
-      }
-      default:
-        return `Action inconnue: ${String(action.action)}`;
-    }
-  } catch (e) {
-    return e instanceof Error ? e.message : String(e);
-  }
-}
-
-function extractProposals(content: string, msgIndex: number): Array<{ key: string; action: Record<string, unknown> }> {
-  const out: Array<{ key: string; action: Record<string, unknown> }> = [];
-  let m: RegExpExecArray | null;
-  let i = 0;
-  FENCE_RE.lastIndex = 0;
-  while ((m = FENCE_RE.exec(content))) {
-    const action = parseActionBlock(m[1]);
-    if (action) out.push({ key: `${msgIndex}-${i}`, action });
-    i++;
-  }
-  return out;
-}
-
 /** Strip only the fences that parsed as proposals — malformed blocks stay
  *  visible as text instead of vanishing. */
 function stripProposalBlocks(content: string): string {
   return content.replace(FENCE_RE, (full, inner) => (parseActionBlock(inner) ? "" : full)).trim();
 }
 
-function proposalLabel(action: Record<string, unknown>, widgets: ResolvedWidget[]): string {
-  const widgetName = (id: unknown) => {
-    const w = widgets.find((x) => x.id === id);
-    return w ? `« ${w.title ?? w.type} »` : String(id ?? "").slice(0, 8) + "…";
-  };
-  switch (action.action) {
-    case "add_widget":
-      return `Ajouter un widget ${action.type}${action.title ? ` « ${action.title} »` : ""}`;
-    case "update_widget":
-      return `Modifier le widget ${widgetName(action.widgetId)}`;
-    case "remove_widget":
-      return `Supprimer le widget ${widgetName(action.widgetId)}`;
-    case "reorder":
-      return "Réorganiser les widgets";
-    default:
-      return `Action inconnue : ${String(action.action)}`;
-  }
-}
-
 export function CopilotPanel({
-  dashboardId, widgets, onApplied, onClose, sheetsShareEmail,
+  dashboardId, widgets: shown, range, pageId, onApplied, onClose, sheetsShareEmail,
 }: {
   dashboardId: string;
+  /** The widgets of the page on screen. */
   widgets: ResolvedWidget[];
+  range: { since: string; until: string };
+  /** Page on screen: where a new widget lands unless the proposal names another. */
+  pageId: string | null;
   onApplied: () => void;
   onClose: () => void;
   /** Google account the consultant must share a Sheet with (editor) so the copilot can read it. */
@@ -155,6 +77,19 @@ export function CopilotPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [truncated, setTruncated] = useState(false);
+  // The copilot works on every page; the screen only holds one.
+  const [allWidgets, setAllWidgets] = useState<KnownWidget[] | null>(null);
+  const widgets: KnownWidget[] = allWidgets ?? shown;
+  const loadWidgets = useCallback(async (): Promise<KnownWidget[] | null> => {
+    const res = await fetch(`/api/dashboards/${dashboardId}/widgets`).catch(() => null);
+    const list = res?.ok ? ((await res.json().catch(() => null))?.widgets as KnownWidget[] | undefined) : undefined;
+    if (list) setAllWidgets(list);
+    return list ?? null;
+  }, [dashboardId]);
+  useEffect(() => { void Promise.resolve().then(loadWidgets); }, [loadWidgets]);
+  // Several widgets put after the same one, in one answer: each goes below the previous.
+  const placedRef = useRef<Map<string, string>>(new Map());
+  const [applyingAll, setApplyingAll] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   // Results of applied/refused/failed proposals, fed to the model next turn.
   const pendingNotesRef = useRef<string[]>([]);
@@ -274,7 +209,7 @@ export function CopilotPanel({
       const res = await fetch(`/api/dashboards/${dashboardId}/assistant`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: turn.slice(-MAX_THREAD_MESSAGES), model: prefs.model, effort: prefs.effort, account: prefs.account }),
+        body: JSON.stringify({ messages: turn.slice(-MAX_THREAD_MESSAGES), model: prefs.model, effort: prefs.effort, account: prefs.account, view: { ...range, pageId, issues: shown.filter((w) => w.error).map((w) => ({ id: w.id, error: w.error })) } }),
       });
       if (!res.ok || !res.body) {
         const body = await res.json().catch(() => ({}));
@@ -324,8 +259,11 @@ export function CopilotPanel({
       const finalMsgs: ChatMessage[] = [...next, { role: "assistant" as const, content: acc }];
       setMessages(finalMsgs);
       const newProposals: Record<string, Proposal> = {};
+      const known = (await loadWidgets()) ?? widgets;
       for (const p of extractProposals(acc, finalMsgs.length - 1)) {
-        const invalid = validateProposal(p.action, widgets);
+        const invalid = proposalProblem(p.action, known);
+        // Told to the model too: it corrects itself on the next message.
+        if (invalid) pendingNotesRef.current.push(`"${proposalLabel(p.action, known)}" INVALIDE, non proposée au consultant : ${invalid}`);
         newProposals[p.key] = invalid
           ? { ...p, status: "invalid", error: invalid }
           : { ...p, status: "pending" };
@@ -355,24 +293,63 @@ export function CopilotPanel({
     });
   }
 
-  async function applyProposal(p: Proposal) {
+  /** The page a proposal targets: its own, else the one on screen. */
+  const targetPage = (a: Record<string, unknown>) => { const t = typeof a.pageId === "string" && a.pageId ? a.pageId : pageId; return t === DEFAULT_PAGE_ID ? null : t; };
+
+  /** In order, stopping at the first failure: a widget often needs the definition proposed just before it. */
+  async function applyAll(list: Proposal[]) {
+    setApplyingAll(true);
+    for (const p of list) if (!(await applyProposal(p, false))) break;
+    setApplyingAll(false);
+    onApplied();
+  }
+
+  async function applyProposal(p: Proposal, refresh = true): Promise<boolean> {
     updateProposal(p.key, { status: "applying" });
     const a = p.action;
     let res: Response;
     try {
       switch (a.action) {
-        case "add_widget":
+        case "add_widget": {
+          const slot = `${p.key.split("-")[0]}:${String(a.after)}`;
+          const after = typeof a.after === "string" ? placedRef.current.get(slot) ?? a.after : undefined;
           res = await fetch(`/api/dashboards/${dashboardId}/widgets`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ type: a.type, title: a.title ?? null, width: a.width ?? "half", config: a.config ?? {}, pageId: typeof a.pageId === "string" ? a.pageId : null }),
+            body: JSON.stringify({ type: a.type, title: a.title ?? null, width: a.width ?? "half", config: a.config ?? {}, pageId: targetPage(a), after }),
+          });
+          if (res.ok && after) { const created = (await res.clone().json().catch(() => null))?.widget?.id; if (created) placedRef.current.set(slot, created); }
+          break;
+        }
+        case "add_page":
+          res = await fetch(`/api/dashboards/${dashboardId}/pages`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: a.name, widgets: a.widgets ?? [] }),
           });
           break;
+        case "rename_page":
+          res = await fetch(`/api/dashboards/${dashboardId}/pages/${encodeURIComponent(String(a.pageId))}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: a.name }),
+          });
+          break;
+        case "set_definitions": {
+          const { segments, metrics, ratios, metaWindows, metaClicks } = a;
+          res = await fetch(`/api/dashboards/${dashboardId}/definitions`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ segments, metrics, ratios, metaWindows, metaClicks }),
+          });
+          break;
+        }
         case "update_widget": {
           const patch: Record<string, unknown> = {};
           if (a.title !== undefined) patch.title = a.title;
           if (a.width !== undefined) patch.width = a.width;
           if (a.config !== undefined) patch.config = a.config;
+          if (typeof a.pageId === "string") patch.pageId = a.pageId;
           res = await fetch(`/api/dashboards/${dashboardId}/widgets/${a.widgetId}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
@@ -399,11 +376,14 @@ export function CopilotPanel({
       }
       pendingNotesRef.current.push(`"${proposalLabel(a, widgets)}" appliquée avec succès`);
       updateProposal(p.key, { status: "applied" });
-      onApplied();
+      void loadWidgets();
+      if (refresh) onApplied();
+      return true;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       pendingNotesRef.current.push(`"${proposalLabel(a, widgets)}" a ÉCHOUÉ : ${message}`);
       updateProposal(p.key, { status: "failed", error: message });
+      return false;
     }
   }
 
@@ -425,24 +405,33 @@ export function CopilotPanel({
     }
     const clean = stripProposalBlocks(m.content);
     const msgProposals = Object.values(proposals).filter((p) => p.key.startsWith(`${i}-`));
+    const waiting = msgProposals.filter((p) => p.status === "pending");
     return (
       <div key={i} className="mr-4 space-y-2">
         {clean && (
           <AiMarkdown content={clean} filesBase={filesBase} className="prose ui-prose prose-sm max-w-none text-ui-fg2 bg-ui-card border border-ui-line rounded-xl px-3 py-2" />
         )}
+        {(waiting.length > 1 || (applyingAll && waiting.length > 0)) && (
+          <button type="button" disabled={applyingAll || busy} onClick={() => void applyAll(waiting)} className="w-full px-3 py-2 rounded-lg text-xs font-medium bg-ui-accent hover:brightness-110 text-ui-on-accent disabled:opacity-50">
+            {applyingAll ? "Application…" : `Tout appliquer (${waiting.length})`}
+          </button>
+        )}
         {msgProposals.map((p) => (
           <div key={p.key} className={`bg-ui-card border rounded-xl px-3 py-2 ${p.status === "invalid" ? "border-amber-800/60" : "border-ui-accent"}`}>
             <div className="text-xs font-medium text-ui-accent-ink">{proposalLabel(p.action, widgets)}</div>
-            <pre className="text-[10px] text-ui-muted mt-1 overflow-x-auto">{JSON.stringify(p.action, null, 1)}</pre>
+            <details className="mt-1">
+              <summary className="text-[10px] text-ui-muted cursor-pointer">Détail</summary>
+              <pre className="text-[10px] text-ui-muted mt-1 overflow-x-auto">{JSON.stringify(p.action, null, 1)}</pre>
+            </details>
             {p.status === "invalid" ? (
               <div className="text-[11px] mt-1 text-amber-400">
-                Proposition invalide : {p.error} — reformulez votre demande.
+                Proposition invalide : {p.error}. Écrivez « corrige » : le copilote connaît l&apos;erreur.
               </div>
             ) : p.status === "pending" || p.status === "applying" ? (
               <div className="flex gap-2 mt-2">
                 <button
                   type="button"
-                  disabled={p.status === "applying"}
+                  disabled={p.status === "applying" || applyingAll}
                   onClick={() => applyProposal(p)}
                   className="px-2.5 py-1 rounded-lg text-xs font-medium bg-ui-accent hover:brightness-110 text-ui-on-accent disabled:opacity-50"
                 >
@@ -468,7 +457,7 @@ export function CopilotPanel({
   }
 
   return (
-    <aside className="fixed right-0 top-14 bottom-0 w-full sm:w-[420px] bg-ui-bg border-l border-ui-line flex flex-col z-40 shadow-2xl">
+    <aside className="fixed right-0 top-14 bottom-0 w-full sm:w-[420px] bg-ui-bg border-l border-ui-line flex flex-col z-[70] shadow-2xl">
       <div className="px-4 py-3 border-b border-ui-line space-y-2">
         <div className="flex items-center justify-between">
           <div>
@@ -503,8 +492,9 @@ export function CopilotPanel({
         {messages.length === 0 && !streamText && (
           <div className="text-xs text-ui-muted bg-ui-card border border-ui-line rounded-xl px-3 py-3 space-y-1.5">
             <p>
-              Exemples : « Ajoute une courbe du ROAS sur 90 jours », « Passe le tableau
-              Google en pleine largeur », « Que dire des perfs de ce compte ? »
+              Exemples : « Ajoute les 8 meilleures créas avec dépense, leads et CPL sous chaque visuel »,
+              « Remplace la colonne ROAS par le coût par lead », « Tableau par ensemble de publicités »,
+              « Crée une page Meta ».
             </p>
             <p>
               Joignez des images, Excel, CSV, PDF ou Word avec le trombone, en les collant ou en les déposant :

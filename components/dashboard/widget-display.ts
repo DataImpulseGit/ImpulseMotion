@@ -5,7 +5,8 @@
  * turns an outage into a zero on the client's screen.
  */
 
-import { errorKindLabel, PACING_STATUS_LABEL } from "@/components/portfolio/format";
+import { FIGURE_INFO, type FigureId, type Figures } from "@/lib/ad-figures";
+import { errorKindLabel, fmtMoney, fmtNumber, fmtPct, fmtRoas, PACING_STATUS_LABEL } from "@/components/portfolio/format";
 
 /** Flags any resolver may attach to its payload. */
 export interface WidgetFlags {
@@ -51,6 +52,10 @@ export interface PlatformTableData extends WidgetFlags {
   compareKind?: string | null;
   /** segment_table: the segment's name heads the first column, the custom metric the conversions. */
   firstColumn?: string;
+  /** segment_table: second grouping, and the columns chosen (absent = the usual ones). */
+  secondColumn?: string;
+  columns?: Array<{ key: string; label: string; unit: "number" | "money" | "percent"; goodUp: boolean | null }>;
+  hiddenRows?: number;
   conversionLabel?: string | null;
 }
 
@@ -67,6 +72,10 @@ export interface TableData extends WidgetFlags {
   /** The account the rows come from, as the platform names it. */
   accountId?: string;
   rows: Array<Record<string, unknown>>;
+  /** Columns the consultant chose, in order (absent = the usual ones). */
+  columns?: FigureId[];
+  labels?: Record<string, string>;
+  conversionLabel?: string;
 }
 
 export interface TopCreativesData extends WidgetFlags {
@@ -74,7 +83,31 @@ export interface TopCreativesData extends WidgetFlags {
     adId: string; name: string; imageUrl: string | null;
     spend: number; ctr: number; hookRate: number; roas: number;
     estimated: boolean; unavailable?: boolean;
+    /** The chosen figures (config `metrics`); null = cannot be computed. */
+    figures?: Figures;
   }>;
+  metrics?: FigureId[];
+  labels?: Record<string, string>;
+  conversionLabel?: string;
+}
+
+/** Header of a chosen figure: the consultant's own label, else the action counted (« Leads », « Coût / Leads »). */
+export function figureLabel(id: FigureId, d: { labels?: Record<string, string>; conversionLabel?: string }): string {
+  if (d.labels?.[id]) return d.labels[id];
+  if (d.conversionLabel && id === "conversions") return d.conversionLabel;
+  if (d.conversionLabel && id === "cpa") return `Coût / ${d.conversionLabel.toLowerCase()}`;
+  return FIGURE_INFO[id].label;
+}
+
+export function fmtFigure(id: FigureId, v: number | null | undefined, currency?: string): string {
+  if (v === null || v === undefined) return "—";
+  switch (FIGURE_INFO[id].unit) {
+    case "money": return fmtMoney(v, currency, { digits: 0 });
+    case "cents": return fmtMoney(v, currency, { digits: 2 });
+    case "percent": return fmtPct(v, 2);
+    case "ratio": return id === "roas" ? fmtRoas(v) : fmtNumber(v, 1);
+    default: return fmtNumber(v, Number.isInteger(v) ? 0 : 1);
+  }
 }
 
 export interface PacingData extends WidgetFlags {

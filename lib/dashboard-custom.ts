@@ -485,3 +485,83 @@ export function metricPlatforms(id: string, defs: DashboardDefinitions): DefPlat
   for (const m of defs.metrics) if (ids.includes(m.id)) for (const t of m.terms) out.add(t.platform);
   return [...out];
 }
+
+// ---------------------------------------------------------------------------
+// Segment table with chosen columns
+// ---------------------------------------------------------------------------
+
+/** A grouping by id: a segment of the dashboard, or a built-in one; null when unknown. */
+export function groupingOf(id: string, defs: DashboardDefinitions): { name: string; keyOf: (row: CustomRow) => string } | null {
+  const segment = defs.segments.find((s) => s.id === id);
+  if (segment) return { name: segment.name, keyOf: (row) => segmentValue(segment, row.platform, { campaign: row.campaign, adGroup: row.adGroup, ad: row.ad }, row.account) };
+  return isBuiltinSegment(id) ? BUILTIN_SEGMENTS[id] : null;
+}
+
+export interface SegmentColumn { key: string; label: string; unit: CustomUnit; goodUp: boolean | null }
+
+const CONVERSION_COLUMNS: Record<string, Omit<SegmentColumn, "key">> = {
+  conversions: { label: "Conv.", unit: "number", goodUp: true },
+  cpa: { label: "CPA", unit: "money", goodUp: false },
+  cr: { label: "Taux de conv.", unit: "percent", goodUp: true },
+};
+
+export function segmentColumn(id: string, defs: DashboardDefinitions, metricName: string | null): SegmentColumn | null {
+  if (id in CONVERSION_COLUMNS) return { key: id, ...CONVERSION_COLUMNS[id], ...(id === "conversions" && metricName ? { label: metricName } : {}) };
+  const f = customValue(id, defs, {})?.field;
+  if (!f) return null;
+  const costPer = f.kind === "ratio" && (f.unit === "money");
+  return { key: id, label: f.name, unit: f.unit, goodUp: id === "cost" ? null : !costPer };
+}
+
+/** Lines (one per group, or per pair of groups) and their total; every ratio is computed on sums. */
+export function segmentLines(current: CustomRow[], previous: CustomRow[] | null, o: {
+  defs: DashboardDefinitions; where?: RowWhere[]; metric: MetricDef | null;
+  first: (r: CustomRow) => string; second: ((r: CustomRow) => string) | null;
+  columns: string[]; minSpend: number; limit: number;
+}): { rows: Array<Record<string, unknown>>; hiddenRows?: number } {
+  const keyOf = (r: CustomRow) => JSON.stringify(o.second ? [o.first(r), o.second(r)] : [o.first(r)]);
+  const group = (rows: CustomRow[]) => {
+    const out = new Map<string, CustomRow[]>();
+    for (const r of rows) { const k = keyOf(r); const l = out.get(k); if (l) l.push(r); else out.set(k, [r]); }
+    return out;
+  };
+  const valuesOf = (rows: CustomRow[]): Record<string, number | null> => {
+    const t = customTotals(rows, o.defs);
+    const conversions = rows.reduce((n, r) => n + (o.metric ? metricValue(o.metric, r) : r.conversions), 0);
+    return Object.fromEntries(o.columns.map((id) => {
+      if (id === "conversions") return [id, conversions];
+      if (id === "cpa") return [id, conversions > 0 ? t.cost / conversions : null];
+      if (id === "cr") return [id, t.clicks > 0 ? (conversions / t.clicks) * 100 : null];
+      const ratio = o.defs.ratios.find((r) => r.id === id);
+      if (ratio && !t[ratio.denominator]) return [id, null];
+      return [id, customValue(id, o.defs, t)?.value ?? null];
+    }));
+  };
+  const line = (rows: CustomRow[], before: CustomRow[] | null) => {
+    const now = valuesOf(rows);
+    const prev = before?.length ? valuesOf(before) : null;
+    const out: Record<string, unknown> = {};
+    for (const id of o.columns) {
+      const v = now[id];
+      const p = prev?.[id] ?? null;
+      out[id] = v === null ? null : Math.round(v * 100) / 100;
+      out[`${id}DeltaPct`] = v !== null && p !== null && p > 0 ? Math.round(((v - p) / p) * 1000) / 10 : null;
+    }
+    return out;
+  };
+  const costOf = (rows: CustomRow[]) => rows.reduce((n, r) => n + r.cost, 0);
+  const cur = filterRows(current, o.where, o.defs);
+  const prevRows = previous ? filterRows(previous, o.where, o.defs) : null;
+  const prev = prevRows ? group(prevRows) : null;
+  // Two groupings: the lines of a same first value stay together, the most spending first.
+  const firstCost = new Map<string, number>();
+  for (const r of cur) { const k = o.first(r); firstCost.set(k, (firstCost.get(k) ?? 0) + r.cost); }
+  const all = [...group(cur)].map(([key, rows]) => ({ key, names: JSON.parse(key) as string[], rows, cost: costOf(rows) }))
+    .filter((l) => l.cost >= o.minSpend)
+    .sort((a, b) => (o.second ? (firstCost.get(b.names[0]) ?? 0) - (firstCost.get(a.names[0]) ?? 0) || a.names[0].localeCompare(b.names[0]) : 0) || b.cost - a.cost);
+  const shown = o.limit > 0 ? all.slice(0, o.limit) : all;
+  const rows = shown.map((l) => ({ platform: l.names[0], ...(o.second ? { second: l.names[1] } : {}), ...line(l.rows, prev?.get(l.key) ?? null) }));
+  // The total always counts every line, hidden ones included.
+  if (all.length > 1) rows.push({ platform: "Total", ...(o.second ? { second: "" } : {}), ...line(cur, prevRows) });
+  return { rows, ...(all.length > shown.length ? { hiddenRows: all.length - shown.length } : {}) };
+}

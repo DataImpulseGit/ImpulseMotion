@@ -3,13 +3,15 @@
  *   GET → { definitions, fields } (fields = what a custom KPI can show)
  *   PUT → { definitions } replaces them; the body is parsed tolerantly and the
  *         cleaned result is what is stored and returned.
+ *   PATCH → { segments?, metrics?, ratios?, metaWindows?, metaClicks? } adds or
+ *         replaces by id (copilot); refused as a whole when anything is unreadable.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireStaff } from "@/lib/auth-helpers";
 import { denyIfDashboardOutOfScope } from "@/lib/dashboard-auth";
-import { parseDefinitions } from "@/lib/dashboard-definitions";
+import { mergeDefinitions, parseDefinitions } from "@/lib/dashboard-definitions";
 import { customFields } from "@/lib/dashboard-custom";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -45,6 +47,22 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   const definitions = parseDefinitions(input);
   const existing = await prisma.dashboard.findUnique({ where: { id }, select: { id: true } });
   if (!existing) return NextResponse.json({ error: "not found" }, { status: 404 });
+  await prisma.dashboard.update({ where: { id }, data: { definitions: JSON.stringify(definitions) } });
+  return NextResponse.json({ definitions, fields: customFields(definitions) }, { headers: NO_STORE });
+}
+
+export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const g = await guardFor(id);
+  if ("error" in g) return g.error;
+  const raw = await req.text();
+  if (raw.length > MAX_BYTES) return NextResponse.json({ error: "Définitions trop volumineuses" }, { status: 413 });
+  let patch: unknown;
+  try { patch = JSON.parse(raw); } catch { return NextResponse.json({ error: "JSON invalide" }, { status: 400 }); }
+  const row = await prisma.dashboard.findUnique({ where: { id }, select: { definitions: true } });
+  if (!row) return NextResponse.json({ error: "not found" }, { status: 404 });
+  const { definitions, problems } = mergeDefinitions(parseDefinitions(row.definitions), patch);
+  if (problems.length) return NextResponse.json({ error: problems.join(" ; ") }, { status: 400 });
   await prisma.dashboard.update({ where: { id }, data: { definitions: JSON.stringify(definitions) } });
   return NextResponse.json({ definitions, fields: customFields(definitions) }, { headers: NO_STORE });
 }

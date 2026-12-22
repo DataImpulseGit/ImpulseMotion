@@ -24,7 +24,7 @@ import {
 } from "@/components/portfolio/crm-shared";
 import type { CrmAttributionData, CrmFunnelData } from "@/components/portfolio/crm-types";
 import {
-  emptyMessage, kpiValueClass, pacingPlatformsLabel, pacingView, partialNote, sourceLabel,
+  emptyMessage, figureLabel, fmtFigure, kpiValueClass, pacingPlatformsLabel, pacingView, partialNote, sourceLabel,
   type AlertsData, type DemographicsData, type MetaActionsData, type FunnelData, type GeoDeviceData, type KpiData,
   type PacingData, type PlatformTableData, type TableData, type TimeseriesData, type TopCreativesData,
 } from "@/components/dashboard/widget-display";
@@ -180,29 +180,30 @@ function DeltaCell({ deltaPct, goodUp }: { deltaPct: number | null; goodUp: bool
 function PlatformTableWidget({ widget }: { widget: ResolvedWidget }) {
   const d = widget.data as PlatformTableData;
   if (!d.rows?.length) return <div className="text-sm text-ui-muted py-4">{emptyMessage(d)}</div>;
+  const columns: Array<Omit<(typeof PLATFORM_COLUMNS)[number], "fmt"> & { fmt: (v: number | null, currency?: string) => string }> = d.columns
+    ? d.columns.map((c) => ({ ...c, fmt: (v, cur) => (v === null ? "—" : c.unit === "money" ? fmtMoney(v, cur, { digits: c.key === "cost" || Math.abs(v) >= 1000 ? 0 : 2 }) : c.unit === "percent" ? fmtPct(v, 2) : fmtNumber(v, Number.isInteger(v) ? 0 : 1)) }))
+    : PLATFORM_COLUMNS.map((c) => ({ ...c, label: c.key === "conversions" && d.conversionLabel ? d.conversionLabel : c.label, fmt: (v, cur) => c.fmt(v ?? 0, cur) }));
   return (
     <div className="overflow-x-auto -mx-1">
-      <table className="w-full text-sm min-w-[640px]">
+      <table className={`w-full text-sm ${columns.length > 5 ? "min-w-[640px]" : ""}`}>
         <thead>
           <tr className="text-ui-muted text-xs border-b border-ui-line">
             <th className="py-2 px-1 font-medium text-left">{d.firstColumn ?? "Platform"}</th>
-            {PLATFORM_COLUMNS.map((c) => (
-              <th key={c.key} className="py-2 px-1 font-medium text-right" title={c.key === "conversions" && d.conversionLabel ? d.conversionLabel : undefined}>
-                {c.key === "conversions" && d.conversionLabel ? d.conversionLabel : c.label}
-              </th>
-            ))}
+            {d.secondColumn && <th className="py-2 px-1 font-medium text-left">{d.secondColumn}</th>}
+            {columns.map((c) => <th key={c.key} className="py-2 px-1 font-medium text-right" title={c.label}>{c.label}</th>)}
           </tr>
         </thead>
         <tbody>
           {d.rows.map((row) => (
             <tr
-              key={String(row.platform)}
+              key={`${String(row.platform)}|${String(row.second ?? "")}`}
               className={`border-b border-ui-line ${row.platform === "Total" ? "bg-ui-raised font-medium" : ""}`}
             >
               <td className="py-2 px-1 text-left text-ui-fg">{String(row.platform)}</td>
-              {PLATFORM_COLUMNS.map((c) => (
-                <td key={c.key} className="py-2 px-1 text-right text-ui-fg2 tabular-nums align-top">
-                  {c.fmt(Number(row[c.key] ?? 0), (row.currency as string | undefined) ?? d.currency)}
+              {d.secondColumn && <td className="py-2 px-1 text-left text-ui-fg2">{String(row.second ?? "")}</td>}
+              {columns.map((c) => (
+                <td key={c.key} className="py-2 px-1 text-right text-ui-fg2 tabular-nums align-top whitespace-nowrap">
+                  {c.fmt(row[c.key] === null || row[c.key] === undefined ? null : Number(row[c.key]), (row.currency as string | undefined) ?? d.currency)}
                   <DeltaCell deltaPct={row[`${c.key}DeltaPct`] as number | null} goodUp={c.goodUp} />
                 </td>
               ))}
@@ -266,7 +267,12 @@ function TableWidget({ widget }: { widget: ResolvedWidget }) {
   const spendCol = (label: string) => ({ key: "spend", label, fmt: (v: unknown) => fmtMoney(Number(v), d.currency, { digits: 0 }) });
   const clicksCol = { key: "clicks", label: "Clics", fmt: (v: unknown) => fmtNumber(Number(v)) };
   const cols: Array<{ key: string; label: string; fmt?: (v: unknown) => string; cellClass?: (row: Record<string, unknown>) => string }> =
-    d.kind === "campaigns"
+    d.columns
+      ? [{ key: "name", label: "Campagne" }, ...d.columns.map((id) => ({
+          key: id as string, label: figureLabel(id, d), fmt: (v: unknown) => fmtFigure(id, v as number | null, d.currency),
+          ...(id === "roas" ? { cellClass: (row: Record<string, unknown>) => (row.roas === null ? "" : roasTone(Number(row.roas))) } : {}),
+        }))]
+      : d.kind === "campaigns"
       ? [
           { key: "name", label: "Campagne" },
           spendCol("Dépenses"),
@@ -335,9 +341,45 @@ function TableWidget({ widget }: { widget: ResolvedWidget }) {
   );
 }
 
+/** Smallest width of a card by size: as many per line as the widget's width allows. */
+const CREATIVE_CARD_WIDTH: Record<string, number> = { small: 140, medium: 200, large: 300 };
+
+/** Creatives with the chosen figures, labelled, under each visual. */
+function CreativeCards({ d, metrics, size }: { d: TopCreativesData; metrics: NonNullable<TopCreativesData["metrics"]>; size: string }) {
+  const text = size === "small" ? "text-[11px]" : "text-xs";
+  return (
+    <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${CREATIVE_CARD_WIDTH[size] ?? 200}px), 1fr))` }}>
+      {d.creatives.map((c) => (
+        <figure key={c.adId} className="bg-ui-bg border border-ui-line rounded-xl overflow-hidden">
+          <div className="aspect-[4/5] bg-ui-card">
+            {c.imageUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={`/api/media/proxy-image?url=${encodeURIComponent(c.imageUrl)}&upgrade=1`} alt={c.name} className="w-full h-full object-cover" loading="lazy" />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center text-ui-muted text-xs">Visuel indisponible</div>
+            )}
+          </div>
+          <figcaption className="p-2.5">
+            <div className={`${text} text-ui-fg2 truncate`} title={c.name}>{c.name}</div>
+            <dl className="mt-1.5 space-y-0.5">
+              {metrics.map((m) => (
+                <div key={m} className={`flex items-baseline justify-between gap-2 ${text}`}>
+                  <dt className="text-ui-muted truncate" title={figureLabel(m, d)}>{figureLabel(m, d)}</dt>
+                  <dd className={`tabular-nums font-medium shrink-0 ${m === "roas" && c.figures?.roas != null ? roasTone(c.figures.roas) : "text-ui-fg"}`}>{fmtFigure(m, c.figures?.[m], d.currency)}{c.estimated && (m === "roas" || m === "revenue") ? "*" : ""}</dd>
+                </div>
+              ))}
+            </dl>
+          </figcaption>
+        </figure>
+      ))}
+    </div>
+  );
+}
+
 function TopCreativesWidget({ widget }: { widget: ResolvedWidget }) {
   const d = widget.data as TopCreativesData;
   if (!d.creatives?.length) return <div className="text-sm text-ui-muted py-4">{emptyMessage(d, "Pas de créas actives sur la période")}</div>;
+  if (d.metrics?.length) return <CreativeCards d={d} metrics={d.metrics} size={String(widget.config.size ?? "medium")} />;
   return (
     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
       {d.creatives.map((c) => (

@@ -17,7 +17,7 @@ import { cached, cachedWithMeta, ttlForRange } from "@/lib/kpi-cache";
 import { ga4Date, getDashboardGa4Property, runGa4Report, type Ga4Property } from "@/lib/ga4";
 import { parseDefinitions, segmentFields, type DashboardDefinitions } from "@/lib/dashboard-definitions";
 import {
-  aggregateBy, aggregateBySegment, BUILTIN_SEGMENTS, isBuiltinSegment, filterRows, levelNeeded, ownPeriod, weeksOf, weekStart, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, tiktokCustomDays, tiktokCustomRows, weeksRange,
+  aggregateBy, aggregateBySegment, groupingOf, segmentColumn, segmentLines, BUILTIN_SEGMENTS, isBuiltinSegment, filterRows, levelNeeded, ownPeriod, weeksOf, weekStart, customSeries, customTotals, customValue, googleCustomDays, googleCustomRows, metaCustomDays, metaCustomRows, metricPlatforms, tiktokCustomDays, tiktokCustomRows, weeksRange,
   type CustomDay, type CustomField, type CustomRow, type CustomUnit, type RowWhere,
 } from "@/lib/dashboard-custom";
 import { GA4_TABLE_METRICS, ga4Display, type Ga4DimensionId, type Ga4KpiData, type Ga4MetricId, type Ga4TableData, type Ga4TimeseriesData } from "@/lib/ga4-metrics";
@@ -29,6 +29,7 @@ import {
   getCampaignInsightsPaged,
   getAccountBreakdownInsightsPaged,
   computeRevenue,
+  computeHoldRate,
   computeHookRate,
   computeVideoDropoff,
   computeThreeSecRate,
@@ -43,6 +44,7 @@ import {
   type HookMode,
   type MetaBreakdownInsight,
 } from "@/lib/meta-api";
+import { baseFigures, chooseLines, roundFigure, type FigureId, type Figures, type LineChoice } from "@/lib/ad-figures";
 import { createHash } from "node:crypto";
 import { readHookMode } from "@/lib/hook-mode";
 import { fetchLargeThumbnails, fetchVideoFrames, type VideoFrame } from "@/lib/ads-warehouse/meta";
@@ -811,10 +813,28 @@ async function fetchMetaCampaignRows(ctx: ResolveContext, accountId: string) {
   return link ? { ...res, data: { ...res.data, data: res.data.data.map(linkClickRow) } } : res;
 }
 
+/** The lines a table keeps, in its order, with the chosen columns (none chosen = the row as it always was). */
+function tableRows(cfg: Record<string, unknown>, limit: number, lines: Array<{ row: Record<string, unknown>; figures: Figures }>): Array<Record<string, unknown>> {
+  const columns = Array.isArray(cfg.columns) ? (cfg.columns as FigureId[]) : null;
+  return chooseLines(lines.map((l) => ({ ...l, names: [String(l.row.name)] })), cfg as LineChoice)
+    .slice(0, limit)
+    .map((l) => (columns ? { ...l.row, ...Object.fromEntries(columns.map((c) => [c, roundFigure(l.figures[c])])) } : l.row));
+}
+
+/** What the header of a table with chosen columns needs. */
+async function columnsHead(cfg: Record<string, unknown>, ctx: ResolveContext, source: string): Promise<Record<string, unknown>> {
+  if (!Array.isArray(cfg.columns)) return {};
+  return {
+    columns: cfg.columns, labels: cfg.labels ?? {},
+    ...(source === "meta" ? { conversionLabel: conversionEventLabel(ctx.conversionEvent, await customNamesOf(ctx, [ctx.conversionEvent])) } : {}),
+  };
+}
+
 async function resolveTable(cfg: Record<string, unknown>, ctx: ResolveContext) {
   const kind = String(cfg.kind);
   const source = String(cfg.source ?? "google");
   const limit = Number(cfg.limit ?? 10);
+  const head = await columnsHead(cfg, ctx, source);
 
   if (source === "tiktok") {
     const ids = ctx.binding.tiktokAdvertiserIds;
@@ -826,13 +846,17 @@ async function resolveTable(cfg: Record<string, unknown>, ctx: ResolveContext) {
       source,
       ...(ctx.binding.tiktokCurrency ? { currency: ctx.binding.tiktokCurrency } : {}),
       ...tiktokWarnings(ctx),
-      rows: rows.slice(0, limit).map((r) => ({
-        name: r.name,
-        spend: Math.round(r.spend),
-        clicks: Math.round(r.clicks),
-        conversions: Math.round(r.conversions * 10) / 10,
-        roas: Math.round(tiktokMetric(r, "roas") * 100) / 100,
-      })),
+      ...head,
+      rows: tableRows(cfg, limit, rows.map((r) => ({
+        row: {
+          name: r.name,
+          spend: Math.round(r.spend),
+          clicks: Math.round(r.clicks),
+          conversions: Math.round(r.conversions * 10) / 10,
+          roas: Math.round(tiktokMetric(r, "roas") * 100) / 100,
+        },
+        figures: baseFigures({ spend: r.spend, impressions: r.impressions, clicks: r.clicks, conversions: r.conversions, revenue: tiktokRevenueUnavailable(r) ? null : tiktokMetric(r, "revenue") }),
+      }))),
     };
   }
 
@@ -847,22 +871,25 @@ async function resolveTable(cfg: Record<string, unknown>, ctx: ResolveContext) {
       truncated: paged.truncated,
       fetchedAt,
       ...(currency ? { currency } : {}),
-      rows: [...paged.data]
+      ...head,
+      rows: tableRows(cfg, limit, [...paged.data]
         .sort((a, b) => toNum(b.spend) - toNum(a.spend))
-        .slice(0, limit)
         .map((r, i) => {
           const spend = toNum(r.spend);
           const rev = computeRevenue(r, ctx.aov, ctx.conversionEvent);
           const purchases = purchasesFor(r, ctx.conversionEvent);
           return {
-            id: r.campaign_id ? String(r.campaign_id) : undefined,
-            name: String(r.campaign_name ?? `Campagne ${i + 1}`),
-            spend: Math.round(spend),
-            clicks: Math.round(toNum(r.clicks)),
-            conversions: Math.round(purchases * 10) / 10,
-            roas: spend > 0 ? Math.round((rev.revenue / spend) * 100) / 100 : 0,
+            row: {
+              id: r.campaign_id ? String(r.campaign_id) : undefined,
+              name: String(r.campaign_name ?? `Campagne ${i + 1}`),
+              spend: Math.round(spend),
+              clicks: Math.round(toNum(r.clicks)),
+              conversions: Math.round(purchases * 10) / 10,
+              roas: spend > 0 ? Math.round((rev.revenue / spend) * 100) / 100 : 0,
+            },
+            figures: baseFigures({ spend, impressions: toNum(r.impressions), clicks: toNum(r.clicks), conversions: purchases, revenue: rev.unavailable ? null : rev.revenue }),
           };
-        }),
+        })),
     };
   }
 
@@ -874,62 +901,75 @@ async function resolveTable(cfg: Record<string, unknown>, ctx: ResolveContext) {
       source,
       accountId: ctx.binding.googleCustomerId,
       ...(ctx.currency ? { currency: ctx.currency } : {}),
-      rows: rows.slice(0, limit).map((row, i) => {
+      ...head,
+      rows: tableRows(cfg, limit, rows.map((row, i) => {
         const c = (row.campaign as Record<string, unknown>) ?? row;
         const m = (row.metrics as Record<string, unknown>) ?? row;
         const spend = costFrom(m);
         const revenue = toNum(m.conversionsValue ?? m.conversions_value ?? m.revenue);
+        const conversions = toNum(m.conversions ?? m.allConversions);
         return {
-          id: c.id !== undefined && c.id !== null ? String(c.id) : undefined,
-          name: String(c.name ?? c.campaign_name ?? `Campagne ${i + 1}`),
-          spend: Math.round(spend),
-          clicks: Math.round(toNum(m.clicks)),
-          conversions: Math.round(toNum(m.conversions ?? m.allConversions) * 10) / 10,
-          roas: spend > 0 ? Math.round((revenue / spend) * 100) / 100 : 0,
+          row: {
+            id: c.id !== undefined && c.id !== null ? String(c.id) : undefined,
+            name: String(c.name ?? c.campaign_name ?? `Campagne ${i + 1}`),
+            spend: Math.round(spend),
+            clicks: Math.round(toNum(m.clicks)),
+            conversions: Math.round(conversions * 10) / 10,
+            roas: spend > 0 ? Math.round((revenue / spend) * 100) / 100 : 0,
+          },
+          figures: baseFigures({ spend, impressions: toNum(m.impressions), clicks: toNum(m.clicks), conversions, revenue }),
         };
-      }),
+      })),
     };
   }
 
   const rows = await fetchGoogleGaqlRows(
     ctx.binding.googleCustomerId,
     kind as "keywords" | "search_terms",
-    ctx.since, ctx.until, limit,
+    // Filtered or sorted here: read more lines than the table shows.
+    ctx.since, ctx.until, cfg.include || cfg.exclude || cfg.minSpend || cfg.sort ? 500 : limit,
   );
+  const termFigures = (m: Record<string, unknown>) => baseFigures({ spend: costFrom(m), impressions: toNum(m.impressions), clicks: toNum(m.clicks), conversions: toNum(m.conversions), revenue: null });
   if (kind === "keywords") {
     return {
       kind,
       source,
       ...(ctx.currency ? { currency: ctx.currency } : {}),
-      rows: rows.slice(0, limit).map((row) => {
+      rows: tableRows(cfg, limit, rows.map((row) => {
         const crit = ((row.adGroupCriterion ?? row.ad_group_criterion) as Record<string, unknown>) ?? {};
         const kw = (crit.keyword as Record<string, unknown>) ?? {};
         const m = (row.metrics as Record<string, unknown>) ?? row;
         return {
-          name: String(kw.text ?? row.keyword ?? "—"),
-          matchType: String(kw.matchType ?? kw.match_type ?? ""),
-          spend: Math.round(costFrom(m)),
-          clicks: Math.round(toNum(m.clicks)),
-          conversions: Math.round(toNum(m.conversions) * 10) / 10,
-          ctr: Math.round(toNum(m.ctr) * 10000) / 100,
+          row: {
+            name: String(kw.text ?? row.keyword ?? "—"),
+            matchType: String(kw.matchType ?? kw.match_type ?? ""),
+            spend: Math.round(costFrom(m)),
+            clicks: Math.round(toNum(m.clicks)),
+            conversions: Math.round(toNum(m.conversions) * 10) / 10,
+            ctr: Math.round(toNum(m.ctr) * 10000) / 100,
+          },
+          figures: termFigures(m),
         };
-      }),
+      })),
     };
   }
   return {
     kind,
     source,
     ...(ctx.currency ? { currency: ctx.currency } : {}),
-    rows: rows.slice(0, limit).map((row) => {
+    rows: tableRows(cfg, limit, rows.map((row) => {
       const st = ((row.searchTermView ?? row.search_term_view) as Record<string, unknown>) ?? {};
       const m = (row.metrics as Record<string, unknown>) ?? row;
       return {
-        name: String(st.searchTerm ?? st.search_term ?? row.search_term ?? "—"),
-        spend: Math.round(costFrom(m)),
-        clicks: Math.round(toNum(m.clicks)),
-        conversions: Math.round(toNum(m.conversions) * 10) / 10,
+        row: {
+          name: String(st.searchTerm ?? st.search_term ?? row.search_term ?? "—"),
+          spend: Math.round(costFrom(m)),
+          clicks: Math.round(toNum(m.clicks)),
+          conversions: Math.round(toNum(m.conversions) * 10) / 10,
+        },
+        figures: termFigures(m),
       };
-    }),
+    })),
   };
 }
 
@@ -1000,7 +1040,27 @@ async function resolveTopCreatives(cfg: Record<string, unknown>, ctx: ResolveCon
   const { data: payload, fetchedAt } = await loadAdInsights(ctx, accountId);
 
   const currency = payload.insights.find((i) => i.account_currency)?.account_currency ?? ctx.currency ?? undefined;
-  const top = [...payload.insights].sort((a, b) => toNum(b.spend) - toNum(a.spend)).slice(0, limit);
+  const metrics = Array.isArray(cfg.metrics) ? (cfg.metrics as FigureId[]) : null;
+  const link = await readsLinkClicks(ctx);
+  const lines = [...payload.insights].sort((a, b) => toNum(b.spend) - toNum(a.spend)).map((raw) => {
+    const insight = link ? linkClickRow(raw) : raw;
+    const rev = computeRevenue(insight, ctx.aov, ctx.conversionEvent);
+    const video = computeThreeSecRate(insight) > 0;
+    return {
+      insight,
+      names: [insight.campaign_name ?? "", insight.adset_name ?? "", insight.ad_name ?? ""],
+      figures: {
+        ...baseFigures({ spend: toNum(insight.spend), impressions: toNum(insight.impressions), clicks: toNum(insight.clicks), conversions: purchasesFor(insight, ctx.conversionEvent), revenue: rev.unavailable ? null : rev.revenue }),
+        hook: video ? computeHookRate(insight, ctx.hookMode) : null,
+        hold: video ? computeHoldRate(insight) : null,
+        reach: insight.reach === undefined ? null : toNum(insight.reach),
+        frequency: insight.frequency === undefined ? null : toNum(insight.frequency),
+      } as Figures,
+    };
+  });
+  const chosen = chooseLines(lines, cfg as LineChoice).slice(0, limit);
+  const figuresOf = new Map(chosen.map((l) => [l.insight.ad_id, l.figures]));
+  const top = chosen.map((l) => l.insight);
   // A visual that cannot be read never hides the figures.
   const adsById = await loadAdsFor(ctx.token, accountId, top.map((i) => i.ad_id)).catch(() => new Map<string, MetaAd>());
   const images = await sharpAdImages(ctx.token, top.map((i) => adsById.get(i.ad_id)));
@@ -1017,9 +1077,13 @@ async function resolveTopCreatives(cfg: Record<string, unknown>, ctx: ResolveCon
       cpa: computeCpa(i, ctx.conversionEvent),
       estimated: rev.estimated,
       ...(rev.unavailable ? { unavailable: true } : {}),
+      ...(metrics ? { figures: Object.fromEntries(metrics.map((m) => [m, roundFigure(figuresOf.get(i.ad_id)?.[m])])) } : {}),
     };
   });
-  return { creatives, truncated: payload.truncated, fetchedAt, ...(currency ? { currency } : {}) };
+  return {
+    creatives, truncated: payload.truncated, fetchedAt, ...(currency ? { currency } : {}),
+    ...(metrics ? { metrics, labels: cfg.labels ?? {}, conversionLabel: conversionEventLabel(ctx.conversionEvent, await customNamesOf(ctx, [ctx.conversionEvent])) } : {}),
+  };
 }
 
 /** Test ads whose creative is read (format, visual): beyond, a test keeps its figures without them. */
@@ -1906,6 +1970,7 @@ async function resolveSegmentTable(cfg: Record<string, unknown>, ctx: ResolveCon
   const where = whereOf(cfg);
   // A filter on ad group or ad names needs that level too.
   for (const w of where ?? []) { const l = levelNeeded(w.by, defs); if (l.adGroup) { opts.googleAdGroups = true; opts.metaAds = true; } }
+  if (Array.isArray(cfg.columns) || cfg.thenBy || cfg.minSpend) return resolveChosenColumns(cfg, ctx, defs, { opts, where, metric, platforms });
   const group = (rows: CustomRow[]) => { const kept = filterRows(rows, where, defs); return segment ? aggregateBySegment(kept, segment, metric) : aggregateBy(kept, builtin!.keyOf, metric); };
   const limit = Number(cfg.limit ?? 0);
   const own = ownPeriod(cfg.period, ctx.until);
@@ -1935,6 +2000,48 @@ async function resolveSegmentTable(cfg: Record<string, unknown>, ctx: ResolveCon
     ...(current.currency ? { currency: current.currency } : {}),
     ...(current.errors.length ? { partial: true, errors: current.errors } : {}),
   };
+}
+
+/** A segment table with chosen columns, a second grouping or a minimum spend. */
+async function resolveChosenColumns(
+  cfg: Record<string, unknown>, ctx: ResolveContext, defs: DashboardDefinitions,
+  o: { opts: Parameters<typeof loadCustomRows>[3]; where: RowWhere[] | undefined; metric: DashboardDefinitions["metrics"][number] | null; platforms?: string[] },
+) {
+  const first = grouping(String(cfg.segment), defs);
+  const second = cfg.thenBy ? grouping(String(cfg.thenBy), defs) : null;
+  if (cfg.thenBy) { const l = levelNeeded(String(cfg.thenBy), defs); if (l.adGroup || l.ad) { o.opts.googleAdGroups = true; o.opts.metaAds = true; } }
+  const ids = Array.isArray(cfg.columns) ? cfg.columns.map(String) : ["cost", "impressions", "ctr", "clicks", "cpc", "cr", "conversions", "cpa"];
+  const labels = (cfg.labels ?? {}) as Record<string, string>;
+  const columns = ids.map((id) => {
+    const c = segmentColumn(id, defs, o.metric?.name ?? null);
+    if (!c) throw issue(`Colonne « ${id} » introuvable : ni une mesure, ni une métrique ou un ratio des définitions de ce dashboard`);
+    return { ...c, label: labels[id] ?? c.label };
+  });
+  const own = ownPeriod(cfg.period, ctx.until);
+  const period = own ?? { since: ctx.since, until: ctx.until };
+  const current = await loadCustomRows(ctx, period.since, period.until, o.opts);
+  let previous: CustomLoad | null = null;
+  if (ctx.compare && !own) {
+    try { previous = await loadCustomRows(ctx, ctx.compare.since, ctx.compare.until, o.opts); } catch { /* comparison is optional */ }
+  }
+  const table = segmentLines(current.rows, previous?.rows ?? null, {
+    defs, where: o.where, metric: o.metric, first: first.keyOf, second: second?.keyOf ?? null, columns: ids,
+    minSpend: Number(cfg.minSpend ?? 0), limit: Number(cfg.limit ?? 0),
+  });
+  return {
+    ...table, columns,
+    firstColumn: first.name, ...(second ? { secondColumn: second.name } : {}),
+    conversionLabel: o.metric?.name ?? null,
+    compareKind: ctx.compare?.kind ?? null,
+    ...(current.currency ? { currency: current.currency } : {}),
+    ...(current.errors.length ? { partial: true, errors: current.errors } : {}),
+  };
+}
+
+function grouping(id: string, defs: DashboardDefinitions) {
+  const g = groupingOf(id, defs);
+  if (!g) throw issue(`Segment « ${id} » introuvable dans les définitions de ce dashboard`);
+  return g;
 }
 
 /** Account-level days of every bound platform the definitions can read, with each day's events. */

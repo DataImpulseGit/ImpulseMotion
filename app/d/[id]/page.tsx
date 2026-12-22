@@ -651,6 +651,8 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
           sheetsShareEmail={SHEETS_SHARE_EMAIL}
           dashboardId={payload.dashboard.id}
           widgets={widgets}
+          range={range}
+          pageId={activePageId}
           onApplied={load}
           onClose={() => setShowCopilot(false)}
         />

@@ -13,11 +13,12 @@ import { GripVertical } from "lucide-react";
 import { Card } from "@/components/ui/surface";
 import { WidgetFrame } from "@/components/dashboard/renderers";
 import {
-  WIDGET_TYPES, WIDGET_TYPE_INFO, KPI_METRICS, SERIES_METRICS, TABLE_KINDS, WIDGET_WIDTHS, METRIC_LABELS, CUSTOM_SERIES_WEEKS, CUSTOM_PLATFORMS,
+  WIDGET_TYPES, WIDGET_TYPE_INFO, KPI_METRICS, SERIES_METRICS, TABLE_KINDS, WIDGET_WIDTHS, METRIC_LABELS, CUSTOM_SERIES_WEEKS, CREATIVES_MAX, CUSTOM_PLATFORMS,
   DEMOGRAPHICS_METRICS, GEO_DEVICE_DIMENSIONS, CONVERSION_WIDGET_TYPES, META_ACTIONS_MAX,
   type ResolvedWidget, type WidgetType,
 } from "@/lib/dashboard-types";
 import { GA4_DIMENSIONS, GA4_DIMENSION_INFO, GA4_METRICS, GA4_METRIC_INFO, isGa4Dimension, isGa4Metric, isGa4WidgetType } from "@/lib/ga4-metrics";
+import { CREATIVE_FIGURE_IDS, FIGURE_INFO, type FigureId } from "@/lib/ad-figures";
 import { CONVERSION_PRESETS } from "@/lib/meta-actions";
 
 const inputCls =
@@ -42,11 +43,16 @@ interface WidgetFormState {
   actions: string[];
   /** ab_tests: texte cherché dans le nom des campagnes / ensembles de test */
   match: string;
+  /** top_creatives: KPI sous chaque visuel, taille, tri */
+  figures: FigureId[];
+  size: string;
+  sort: string;
 }
 
 const emptyForm: WidgetFormState = {
   type: "kpi", title: "", width: "half", metric: "spend", source: "meta",
   kind: "campaigns", limit: 10, markdown: "", conversionEvent: "", actions: [], match: "labo",
+  figures: ["spend", "conversions", "cpa", "ctr"], size: "medium", sort: "spend",
 };
 
 const isConversionType = (t: WidgetType) => (CONVERSION_WIDGET_TYPES as readonly string[]).includes(t);
@@ -90,7 +96,7 @@ function typedConfig(f: WidgetFormState): Record<string, unknown> {
       // TikTok n'a que des campagnes (ni mots-clés ni termes de recherche).
       return { kind: source === "tiktok" ? "campaigns" : f.kind, source, limit: f.limit };
     }
-    case "top_creatives": return { limit: f.limit };
+    case "top_creatives": return { limit: f.limit, metrics: f.figures, size: f.size, sort: f.sort };
     // learnings are not sent: PATCH merges configs, so the ones already written stay.
     case "ab_tests": return { match: f.match.trim() || "labo", limit: Math.min(Math.max(f.limit || 12, 1), 30) };
     case "platform_table":
@@ -122,6 +128,9 @@ function widgetToForm(w: ResolvedWidget): WidgetFormState {
     conversionEvent: w.type === "segment_table" ? String(c.metric ?? "") : typeof c.conversionEvent === "string" ? c.conversionEvent : "",
     actions: Array.isArray(c.actions) ? c.actions.map(String) : [],
     match: String(c.match ?? "labo"),
+    figures: Array.isArray(c.metrics) ? (c.metrics as FigureId[]) : [],
+    size: String(c.size ?? "medium"),
+    sort: String(c.sort ?? "spend"),
   };
 }
 
@@ -497,7 +506,7 @@ export function WidgetForm({
         )}
         {(form.type === "table" || form.type === "top_creatives" || form.type === "alerts" || form.type === CRM_ATTRIBUTION) && (
           <input
-            type="number" min={1} max={form.type === "table" ? 30 : form.type === "alerts" ? 20 : form.type === CRM_ATTRIBUTION ? 50 : 10}
+            type="number" min={1} max={form.type === "table" ? 30 : form.type === "alerts" ? 20 : form.type === CRM_ATTRIBUTION ? 50 : CREATIVES_MAX}
             value={form.limit}
             onChange={(e) => set({ limit: Number(e.target.value) })}
             className={inputCls + " w-20"}
@@ -508,6 +517,27 @@ export function WidgetForm({
           <span className="text-[11px] text-ui-muted self-center">Nécessite une source HubSpot connectée (fiche client → Sources de données).</span>
         )}
       </div>
+      {form.type === "top_creatives" && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mt-3 text-xs text-ui-fg2">
+          <span className="text-ui-muted">KPI sous chaque visuel (8 au plus) :</span>
+          {CREATIVE_FIGURE_IDS.map((id) => (
+            <label key={id} className="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={form.figures.includes(id)} disabled={!form.figures.includes(id) && form.figures.length >= 8} onChange={(e) => set({ figures: e.target.checked ? [...form.figures, id] : form.figures.filter((x) => x !== id) })} className="accent-ui-accent" />
+              {FIGURE_INFO[id].label}
+            </label>
+          ))}
+          <label className="flex items-center gap-1.5">Visuels
+            <select value={form.size} onChange={(e) => set({ size: e.target.value })} className={inputCls}>
+              <option value="small">Petits</option><option value="medium">Moyens</option><option value="large">Grands</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-1.5">Trier par
+            <select value={form.sort} onChange={(e) => set({ sort: e.target.value })} className={inputCls}>
+              {CREATIVE_FIGURE_IDS.map((id) => <option key={id} value={id}>{FIGURE_INFO[id].label}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
       {form.type === "meta_actions" && (
         <ActionsChecklist selected={form.actions} onChange={(v) => set({ actions: v })} catalog={catalog} error={actionsError} />
       )}

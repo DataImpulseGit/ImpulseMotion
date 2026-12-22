@@ -9,6 +9,7 @@ import { requireStaff } from "@/lib/auth-helpers";
 import { denyIfDashboardOutOfScope } from "@/lib/dashboard-auth";
 import { RELAY_URLS } from "@/lib/relay-server";
 import { relayHeaders } from "@/lib/relay-headers";
+import { copilotSessionKey } from "@/lib/dashboard-copilot";
 import { workspaceIdFor } from "@/lib/relay-workspace";
 
 const NAME_RE = /^[A-Za-z0-9._ \-()]{1,120}$/;
@@ -30,7 +31,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
   if (!data || data.length > MAX_B64_CHARS) return NextResponse.json({ error: "Fichier vide ou trop lourd (3 Mo max)" }, { status: 413 });
 
-  const ws = workspaceIdFor(`copilot:${id}:${guard.session.userId}`);
+  const ws = workspaceIdFor(copilotSessionKey(id, guard.session.userId));
   let lastError = "relay indisponible";
   for (const url of RELAY_URLS) {
     try {

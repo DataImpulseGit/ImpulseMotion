@@ -12,8 +12,9 @@ import { denyIfDashboardOutOfScope } from "@/lib/dashboard-auth";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireStaff } from "@/lib/auth-helpers";
-import { buildCopilotSystemPrompt, buildCopilotTurnContext, relayTakesTurnContext } from "@/lib/dashboard-copilot";
-import { resolveBinding } from "@/lib/dashboard-widgets";
+import { buildCopilotSystemPrompt, buildCopilotTurnContext, copilotSessionKey, parseCopilotView, relayTakesTurnContext } from "@/lib/dashboard-copilot";
+import { parseDefinitions } from "@/lib/dashboard-definitions";
+import { listDashboardConversionCatalog, resolveBinding } from "@/lib/dashboard-widgets";
 import { RELAY_URLS } from "@/lib/relay-server";
 import { relayHeaders } from "@/lib/relay-headers";
 import { CLIENT_DATA_SERVER, SANDBOX_SERVER, STAFF_MCP_SERVERS } from "@/lib/mcp-whitelist";
@@ -31,6 +32,7 @@ import { recordAiUsage } from "@/lib/ai-usage";
 export const maxDuration = 300;
 const COPILOT_BUDGET_MS = 280_000;
 const COPILOT_MAX_TURNS = 40;
+const CATALOG_WAIT_MS = 5_000;
 
 const MODELS = new Set<RelayModel>(["sonnet", "opus", "fable"]);
 const EFFORTS = new Set<RelayEffort>(["low", "medium", "high"]);
@@ -145,9 +147,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // Merchant Center accounts attached to this client (staff surface: the server is always open to staff).
   const merchantAccounts = (await db.dashboardSource.findMany({ where: { dashboardId: dashboard.id, kind: "merchant", status: { not: "disabled" } }, select: { externalId: true, label: true }, orderBy: { createdAt: "asc" } }))
     .map((r) => ({ id: r.externalId, name: r.label }));
+  // What the accounts count as conversions, to write exact metrics. Never waited for long: the tools can find it too.
+  const conversions = await Promise.race([
+    listDashboardConversionCatalog(dashboard).catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), CATALOG_WAIT_MS)),
+  ]);
   // The dashboard as it is now. It travels in `turnContext` when the relay
   // takes it, in the system prompt otherwise (a relay not restarted yet).
-  const state = buildCopilotTurnContext({ ...dashboard, tiktokAdvertiserIds: tiktokIds, merchantAccounts, widgets: dashboard.widgets, pages: dashboard.pages });
+  const state = buildCopilotTurnContext({ ...dashboard, tiktokAdvertiserIds: tiktokIds, merchantAccounts, widgets: dashboard.widgets, pages: dashboard.pages, definitions: parseDefinitions(dashboard.definitions), conversions, view: parseCopilotView(body.view) });
   const systemPromptFor = (inlineState: string | null) => buildCopilotSystemPrompt(
     dashboard,
     dashboard.user.name ?? dashboard.user.email ?? "client",
@@ -178,7 +185,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     // This prompt says itself when HQ may be consulted (on request only): the
     // relay must not add its own HQ block, which says the opposite.
     hqGuidance: "caller",
-    sessionKey: `copilot:${dashboard.id}:${guard.session.userId}`,
+    sessionKey: copilotSessionKey(dashboard.id, guard.session.userId),
     model,
     effort,
     account: typeof body.account === "string" && ACCOUNT_RE.test(body.account) && body.account !== "auto" ? body.account : undefined,

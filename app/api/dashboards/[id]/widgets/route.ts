@@ -1,6 +1,8 @@
 /**
+ * GET  /api/dashboards/[id]/widgets          → staff: every widget of every page, without its figures
  * POST /api/dashboards/[id]/widgets          → staff: add a widget
- *   Body: { type, title?, width?, config?, position? }
+ *   Body: { type, title?, width?, config?, position?, after? }
+ *   after = the widget of the same page it goes right below, or "start"
  * PUT  /api/dashboards/[id]/widgets          → staff: reorder
  *   Body: { order: string[] }  (widget ids, new order)
  */
@@ -12,6 +14,17 @@ import { DEFAULT_PAGE_ID } from "@/lib/dashboard-types";
 import { prisma } from "@/lib/prisma";
 import { requireStaff } from "@/lib/auth-helpers";
 import { validateWidgetConfig, validateWidgetWidth } from "@/lib/dashboard-widgets";
+
+export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const guard = await requireStaff();
+  if ("error" in guard) return guard.error;
+  const { id } = await params;
+  const denied = await denyIfDashboardOutOfScope(guard.session, id);
+  if (denied) return denied;
+  const rows = await prisma.dashboardWidget.findMany({ where: { dashboardId: id }, orderBy: { position: "asc" }, select: { id: true, type: true, title: true, pageId: true, config: true } });
+  const widgets = rows.map((w) => { let config = {}; try { config = JSON.parse(w.config || "{}"); } catch { /* keep {} */ } return { ...w, config }; });
+  return NextResponse.json({ widgets }, { headers: { "Cache-Control": "no-store" } });
+}
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const guard = await requireStaff();
@@ -61,6 +74,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       config: JSON.stringify(config),
     },
   });
+  if (typeof body.after === "string" && body.after) {
+    // Placed among the widgets of its page, which are renumbered in the same order.
+    const others = await prisma.dashboardWidget.findMany({ where: { dashboardId: id, pageId, id: { not: widget.id } }, orderBy: [{ position: "asc" }, { createdAt: "asc" }], select: { id: true } });
+    const ids = others.map((w) => w.id);
+    const at = body.after === "start" ? 0 : ids.indexOf(body.after) + 1;
+    if (body.after === "start" || at > 0) {
+      ids.splice(at, 0, widget.id);
+      await prisma.$transaction(ids.map((wid, i) => prisma.dashboardWidget.update({ where: { id: wid }, data: { position: i } })));
+    }
+  }
   return NextResponse.json({ widget });
 }
 

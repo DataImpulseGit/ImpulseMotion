@@ -691,3 +691,39 @@ function convertFunnelFields(fields: FunnelField[]): FunnelConversion {
 
   return { definitions: parseDefinitions({ segments, metrics, ratios }), skipped, partial };
 }
+
+/**
+ * Adds or replaces (same id) segments, metrics and ratios — what the copilot
+ * proposes. `parseDefinitions` drops what it does not understand; here every
+ * loss is an error, so that « appliqué » never hides a rule thrown away.
+ * The linked accounts (extraAccounts) cannot be changed this way.
+ */
+export function mergeDefinitions(existing: DashboardDefinitions, patch: unknown): { definitions: DashboardDefinitions; problems: string[] } {
+  const p = isObj(patch) ? patch : {};
+  const problems: string[] = [];
+  const lists = ["segments", "metrics", "ratios"] as const;
+  const wanted = Object.fromEntries(lists.map((k) => [k, arr(p[k]).filter(isObj)])) as Record<(typeof lists)[number], Array<Record<string, unknown>>>;
+  const merged: Record<string, unknown> = { ...existing };
+  for (const k of lists) {
+    for (const d of wanted[k]) if (typeof d.id !== "string" || slug(d.id) !== d.id) problems.push(`${k} : id requis en minuscules, chiffres et _ (« ${String(d.id ?? d.name ?? "?")} »)`);
+    const ids = new Set(wanted[k].map((d) => d.id));
+    merged[k] = [...(existing[k] as Array<{ id: string }>).filter((d) => !ids.has(d.id)), ...wanted[k]];
+  }
+  if (p.metaWindows !== undefined) merged.metaWindows = p.metaWindows;
+  if (p.metaClicks !== undefined) merged.metaClicks = p.metaClicks;
+  if (!lists.some((k) => wanted[k].length) && p.metaWindows === undefined && p.metaClicks === undefined) problems.push("rien à définir : segments, metrics, ratios, metaWindows ou metaClicks");
+  const definitions = parseDefinitions(merged);
+  const tests = (rules: unknown): number => arr(rules).filter(isObj).reduce((n, r) => n + 1 + arr(r.when).filter(isObj).reduce((m, c) => m + 1 + arr(c.any).length, 0), 0);
+  for (const s of wanted.segments) {
+    const got = definitions.segments.find((x) => x.id === s.id);
+    if (!got) problems.push(`segment « ${String(s.id)} » refusé (nom manquant, ou ${MAX.segments} segments au plus)`);
+    else if (!got.rules.length || tests(got.rules) !== tests(s.rules)) problems.push(`segment « ${got.name} » : règle illisible. Forme : { platform?, when: [{ field: ${NAME_FIELDS.join("|")}, any: [{ op: ${TEXT_OPS.join("|")}, value }] }], value }`);
+  }
+  for (const m of wanted.metrics) {
+    const got = definitions.metrics.find((x) => x.id === m.id);
+    if (!got || got.terms.length !== arr(m.terms).length) problems.push(`métrique « ${String(m.name ?? m.id)} » : terme illisible. Forme : { platform, kind: ${TERM_KINDS.join("|")}, key }`);
+  }
+  for (const r of wanted.ratios) if (!definitions.ratios.some((x) => x.id === r.id)) problems.push(`ratio « ${String(r.name ?? r.id)} » : numerator et denominator doivent être cost, clicks, impressions ou l'id d'une métrique définie`);
+  for (const k of lists) for (const old of existing[k] as Array<{ id: string; name: string }>) if (!(definitions[k] as Array<{ id: string }>).some((d) => d.id === old.id)) problems.push(`« ${old.name} » serait perdu`);
+  return { definitions, problems };
+}
