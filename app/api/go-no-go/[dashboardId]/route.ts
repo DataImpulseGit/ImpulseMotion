@@ -1,7 +1,8 @@
 /**
  * GET  /api/go-no-go/[dashboardId] — the board (creatives, verdicts, history).
  * POST /api/go-no-go/[dashboardId] — one action:
- *   { action: "verdict", itemId, verdict: "ok"|"revoir"|"non"|"", comment? }   client or staff
+ *   { action: "verdict", itemId, verdict: "ok"|"revoir"|"non"|"", comment?, stage? }   consultant in charge, then client
+ *   { action: "recall", itemId }                                                consultant in charge: takes it back from the client
  *   { action: "comment", itemId | null, comment }                               client or staff (null = general)
  *   { action: "done", eventId, done }                                           staff: comment « intégré »
  *   { action: "fixed", itemId, note? }                                          staff: « corrigée, à revalider »
@@ -15,7 +16,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/auth";
 import {
-  GonogoError, loadBoard, setVerdict, addComment, setCommentDone, updateItem, deleteItem, createItem,
+  GonogoError, loadBoard, setVerdict, recallItem, addComment, setCommentDone, updateItem, deleteItem, createItem,
   newFileName, signedUploadUrl, ingestMedia, gonogoAccess, type GonogoUser, type MediaSource,
 } from "@/lib/gonogo";
 
@@ -48,7 +49,8 @@ export async function POST(req: NextRequest, { params }: Ctx) {
   const str = (v: unknown) => (typeof v === "string" ? v : "");
   try {
     switch (b?.action) {
-      case "verdict": await setVerdict(user, dashboardId, str(b.itemId), str(b.verdict), str(b.comment)); break;
+      case "verdict": await setVerdict(user, dashboardId, str(b.itemId), str(b.verdict), str(b.comment), str(b.stage)); break;
+      case "recall": await recallItem(user, dashboardId, str(b.itemId)); break;
       case "comment": await addComment(user, dashboardId, b.itemId ? str(b.itemId) : null, str(b.comment)); break;
       case "done": await setCommentDone(user, dashboardId, str(b.eventId), b.done !== false); break;
       case "fixed": await updateItem(user, dashboardId, str(b.itemId), {}, { markFixed: true, note: str(b.note) }); break;

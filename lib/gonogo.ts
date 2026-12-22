@@ -1,11 +1,16 @@
 /**
  * Créas Go / No go — the client approves the creatives before they go live.
  *
- * One board per client (Dashboard). The staff put creatives there (from the
- * app, or from their own Claude through the ImpulseMotion MCP server,
- * app/api/mcp); the client and the staff give a verdict — Validée / À revoir /
- * No go — and comment; the staff mark a comment « intégré » and a creative
- * « corrigée, à revalider ».
+ * One board per client (Dashboard), in two steps. The staff put creatives
+ * there (from the app, or from their own Claude through the ImpulseMotion MCP
+ * server, app/api/mcp):
+ *   1. stage « internal »: a consultant in charge of the client (ClientFollower)
+ *      or an admin says Validée / À revoir / No go. The client sees nothing.
+ *   2. Validée → stage « client »: the client gives their own verdict.
+ * A new visual or « corrigée » always goes back to step 1; the client then reads
+ * « en cours de correction », without the visual. What is said in step 1
+ * (CreaReviewEvent.internal) is never shown to the client.
+ * Each step tells the right person on Slack: lib/gonogo-notify.ts.
  *
  * Who gets in:
  *   - staff (admin, consultant): any client in their account scope (lib/scope);
@@ -72,6 +77,26 @@ export async function gonogoAccess(user: GonogoUser, dashboardId: string) {
   return { dashboard, canManage: false };
 }
 
+/** The consultants in charge of the client. */
+export async function reviewersOf(dashboardId: string): Promise<Array<{ userId: string; name: string }>> {
+  const rows = await prisma.clientFollower.findMany({
+    where: { dashboardId, user: { role: { in: ["admin", "consultant"] } } },
+    select: { userId: true, user: { select: { name: true, email: true } } },
+    orderBy: { createdAt: "asc" },
+  });
+  return rows.map((r) => ({ userId: r.userId, name: r.user.name || r.user.email || "—" }));
+}
+
+/** Who sends a creative to the client: a consultant in charge, or a real admin (the role in base, consultants carry « admin » in session). */
+export async function canApprove(user: GonogoUser, dashboardId: string): Promise<boolean> {
+  if (!isStaffRole(user.role)) return false;
+  const [u, f] = await Promise.all([
+    prisma.user.findUnique({ where: { id: user.userId }, select: { role: true } }),
+    prisma.clientFollower.findUnique({ where: { dashboardId_userId: { dashboardId, userId: user.userId } }, select: { id: true } }),
+  ]);
+  return u?.role === "admin" || (!!f && u?.role === "consultant");
+}
+
 /** Number of Go / No go spaces opened to a client (client chrome nav). */
 export function countClientGonogo(userId: string): Promise<number> {
   return prisma.dashboardMember.count({ where: { userId, creaReview: true } });
@@ -96,15 +121,21 @@ export async function listGonogoBoards(user: GonogoUser) {
     });
     dashboards = rows.map((r) => r.dashboard);
   }
+  const staff = isStaffRole(user.role);
+  const toReview = !staff ? [] : await prisma.creaReviewItem.groupBy({
+    by: ["dashboardId"],
+    where: { dashboardId: { in: dashboards.map((d) => d.id) }, deletedAt: null, stage: "internal", internalVerdict: null },
+    _count: { _all: true },
+  });
   const counts = await prisma.creaReviewItem.groupBy({
     by: ["dashboardId", "verdict"],
-    where: { dashboardId: { in: dashboards.map((d) => d.id) }, deletedAt: null },
+    where: { stage: "client", dashboardId: { in: dashboards.map((d) => d.id) }, deletedAt: null },
     _count: { _all: true },
   });
   return dashboards.map((d) => {
     const mine = counts.filter((c) => c.dashboardId === d.id);
     const n = (v: string | null) => mine.filter((c) => c.verdict === v).reduce((s, c) => s + c._count._all, 0);
-    return { id: d.id, name: d.name, total: mine.reduce((s, c) => s + c._count._all, 0), pending: n(null), ok: n("ok"), revoir: n("revoir"), non: n("non") };
+    return { id: d.id, name: d.name, total: mine.reduce((s, c) => s + c._count._all, 0), pending: n(null), ok: n("ok"), revoir: n("revoir"), non: n("non"), toReview: toReview.find((t) => t.dashboardId === d.id)?._count._all ?? 0 };
   });
 }
 
@@ -158,9 +189,12 @@ export async function liveStates(dashboard: { metaAccountId: string | null; goog
 
 export async function loadBoard(user: GonogoUser, dashboardId: string) {
   const { dashboard, canManage } = await gonogoAccess(user, dashboardId);
-  const [items, events] = await Promise.all([
-    prisma.creaReviewItem.findMany({ where: { dashboardId, deletedAt: null }, orderBy: [{ month: "desc" }, { position: "asc" }, { createdAt: "asc" }] }),
-    prisma.creaReviewEvent.findMany({ where: { dashboardId, kind: { in: ["verdict", "comment", "fixed"] } }, orderBy: { createdAt: "desc" }, take: 3000 }),
+  // The client: only what the consultant let through, and nothing said before that.
+  const [items, events, reviewers, approve] = await Promise.all([
+    prisma.creaReviewItem.findMany({ where: { dashboardId, deletedAt: null, ...(canManage ? {} : { OR: [{ stage: "client" }, { sharedAt: { not: null } }] }) }, orderBy: [{ month: "desc" }, { position: "asc" }, { createdAt: "asc" }] }),
+    prisma.creaReviewEvent.findMany({ where: { dashboardId, kind: { in: ["verdict", "comment", "fixed"] }, ...(canManage ? {} : { internal: false }) }, orderBy: { createdAt: "desc" }, take: 3000 }),
+    canManage ? reviewersOf(dashboardId) : [],
+    canManage && canApprove(user, dashboardId),
   ]);
   const live = await liveStates(dashboard, items.map((i) => i.code)).catch(() => new Map<string, LiveState>());
   const byItem = new Map<string, typeof events>();
@@ -168,15 +202,20 @@ export async function loadBoard(user: GonogoUser, dashboardId: string) {
     const k = e.itemId ?? "general";
     byItem.set(k, [...(byItem.get(k) ?? []), e]);
   }
-  const ev = (e: (typeof events)[number]) => ({ id: e.id, kind: e.kind, verdict: e.verdict, comment: e.comment, done: e.done, at: e.createdAt.toISOString(), by: e.userName, byStaff: isStaffRole(e.userRole) });
+  const ev = (e: (typeof events)[number]) => ({ id: e.id, kind: e.kind, verdict: e.verdict, comment: e.comment, done: e.done, at: e.createdAt.toISOString(), by: e.userName, byStaff: isStaffRole(e.userRole), internal: e.internal });
   return {
     dashboard: { id: dashboard.id, name: dashboard.name },
     canManage,
+    canApprove: approve,
+    reviewers: reviewers.map((r) => r.name),
     general: (byItem.get("general") ?? []).map(ev),
     items: items.map((i) => ({
       id: i.id, code: i.code, wave: i.wave, month: i.month, title: i.title, concept: i.concept, angle: i.angle,
       inspiLabel: i.inspiLabel, inspiLinks: parseLinks(i.inspiLinksJson),
-      media: parseMedia(i.mediaJson).map((m) => ({ ...m, url: `/api/go-no-go/${dashboardId}/media/${m.file}` })),
+      stage: i.stage === "client" ? "client" as const : "internal" as const,
+      internalVerdict: canManage ? i.internalVerdict as Verdict | null : null,
+      internalBy: canManage ? i.internalByName : "", internalAt: canManage ? i.internalAt?.toISOString() ?? null : null,
+      media: (canManage || i.stage === "client" ? parseMedia(i.mediaJson) : []).map((m) => ({ ...m, url: `/api/go-no-go/${dashboardId}/media/${m.file}` })),
       verdict: i.verdict as Verdict | null, verdictAt: i.verdictAt?.toISOString() ?? null, verdictBy: i.verdictByName,
       teamStatus: i.teamStatus, live: live.get(i.code.trim().toLowerCase()) ?? null,
       createdBy: i.createdByName, createdAt: i.createdAt.toISOString(),
@@ -191,32 +230,62 @@ export type BoardItem = Board["items"][number];
 
 const who = (u: GonogoUser) => clean(u.name, 120) || clean(u.email, 120) || "—";
 
-async function itemOf(dashboardId: string, itemId: string) {
+/** The creative, if this person may act on it: a client never on one that is with the consultant. */
+async function itemOf(user: GonogoUser, dashboardId: string, itemId: string) {
   const item = await prisma.creaReviewItem.findFirst({ where: { id: itemId, dashboardId, deletedAt: null } });
-  if (!item) throw new GonogoError("créa introuvable", 404);
+  if (!item || (!isStaffRole(user.role) && item.stage !== "client" && !item.sharedAt)) throw new GonogoError("créa introuvable", 404);
+  if (!isStaffRole(user.role) && item.stage !== "client") throw new GonogoError("cette créa est en cours de correction", 409);
   return item;
 }
 
-/** A verdict (and its comment) from the client or the staff. Empty verdict = withdrawn. */
-export async function setVerdict(user: GonogoUser, dashboardId: string, itemId: string, verdict: string, comment?: string) {
+/**
+ * A verdict (and its comment) on the step the creative is in: the consultant's
+ * (« ok » sends it to the client), then the client's. Empty verdict = withdrawn.
+ * `stage` = the step the page was showing: refused when it changed meanwhile.
+ */
+export async function setVerdict(user: GonogoUser, dashboardId: string, itemId: string, verdict: string, comment?: string, stage?: string) {
   await gonogoAccess(user, dashboardId);
-  await itemOf(dashboardId, itemId);
+  const item = await itemOf(user, dashboardId, itemId);
+  if (stage && stage !== item.stage) throw new GonogoError("cette créa vient de changer d'étape : rechargez la page", 409);
   const v = VERDICTS.includes(verdict as Verdict) ? (verdict as Verdict) : null;
   if (verdict && !v) throw new GonogoError("verdict : ok, revoir ou non");
   const text = clean(comment, 3000);
+  if (item.stage !== "client") {
+    if (!(await canApprove(user, dashboardId))) throw new GonogoError("seul un consultant en charge de ce client (ou un admin) peut donner cet avis", 403);
+    const now = new Date();
+    await prisma.$transaction([
+      prisma.creaReviewItem.update({
+        where: { id: itemId },
+        data: {
+          internalVerdict: v, internalAt: v ? now : null, internalByName: v ? who(user) : "", ...(v ? { teamStatus: null } : {}),
+          ...(v === "ok" ? { stage: "client", sharedAt: item.sharedAt ?? now, teamStatus: item.sharedAt ? "fix" : null, verdict: null, verdictAt: null, verdictByName: "" } : {}),
+        },
+      }),
+      prisma.creaReviewEvent.create({ data: { dashboardId, itemId, userId: user.userId, userName: who(user), userRole: user.role ?? "", kind: "verdict", verdict: v, comment: text, internal: true } }),
+    ]);
+    return;
+  }
   await prisma.$transaction([
     prisma.creaReviewItem.update({ where: { id: itemId }, data: { verdict: v, verdictAt: v ? new Date() : null, verdictByName: v ? who(user) : "", ...(v ? { teamStatus: null } : {}) } }),
     prisma.creaReviewEvent.create({ data: { dashboardId, itemId, userId: user.userId, userName: who(user), userRole: user.role ?? "", kind: "verdict", verdict: v, comment: text } }),
   ]);
 }
 
+/** The consultant takes back a creative sent to the client by mistake. */
+export async function recallItem(user: GonogoUser, dashboardId: string, itemId: string) {
+  await requireManage(user, dashboardId);
+  if (!(await canApprove(user, dashboardId))) throw new GonogoError("seul un consultant en charge de ce client (ou un admin) peut la reprendre", 403);
+  await itemOf(user, dashboardId, itemId);
+  await prisma.creaReviewItem.update({ where: { id: itemId }, data: { stage: "internal", internalVerdict: null, internalAt: null, internalByName: "" } });
+}
+
 /** A comment on a creative, or on the whole board (itemId null). */
 export async function addComment(user: GonogoUser, dashboardId: string, itemId: string | null, comment: string) {
   await gonogoAccess(user, dashboardId);
-  if (itemId) await itemOf(dashboardId, itemId);
+  const item = itemId ? await itemOf(user, dashboardId, itemId) : null;
   const text = clean(comment, 3000);
   if (!text) throw new GonogoError("commentaire vide");
-  await prisma.creaReviewEvent.create({ data: { dashboardId, itemId, userId: user.userId, userName: who(user), userRole: user.role ?? "", kind: "comment", comment: text } });
+  await prisma.creaReviewEvent.create({ data: { dashboardId, itemId, userId: user.userId, userName: who(user), userRole: user.role ?? "", kind: "comment", comment: text, internal: !!item && item.stage !== "client" } });
 }
 
 async function requireManage(user: GonogoUser, dashboardId: string) {
@@ -273,35 +342,37 @@ export async function createItem(user: GonogoUser, dashboardId: string, input: I
       source,
     },
   });
-  await prisma.creaReviewEvent.create({ data: { dashboardId, itemId: item.id, userId: user.userId, userName: who(user), userRole: user.role ?? "", kind: "created" } });
+  await prisma.creaReviewEvent.create({ data: { dashboardId, itemId: item.id, userId: user.userId, userName: who(user), userRole: user.role ?? "", kind: "created", internal: true } });
   return item;
 }
 
 /**
- * Staff edit. `media` replaces the list when given, `addMedia` appends;
- * markFixed = « corrigée, à revalider » (the verdict is reset to wait for the client).
+ * Staff edit. `media` replaces the list when given, `addMedia` appends.
+ * markFixed = « corrigée, à revalider ». That, or any new visual, sends the
+ * creative back to the consultant: the client never gets an unchecked visual.
  */
 export async function updateItem(user: GonogoUser, dashboardId: string, itemId: string, input: ItemInput, opts: { media?: MediaRef[]; addMedia?: MediaRef[]; markFixed?: boolean; note?: string } = {}) {
   await requireManage(user, dashboardId);
-  const item = await itemOf(dashboardId, itemId);
+  const item = await itemOf(user, dashboardId, itemId);
+  const toReview = !!(opts.markFixed || opts.media || opts.addMedia?.length);
   const data: Record<string, unknown> = fields(input, true);
-  if (opts.media || opts.addMedia) {
+  if (opts.media || opts.addMedia?.length) {
     const list = [...(opts.media ?? parseMedia(item.mediaJson)), ...(opts.addMedia ?? [])].slice(0, 12);
     if (!list.length) throw new GonogoError("au moins un visuel");
     data.mediaJson = JSON.stringify(list);
   }
-  if (opts.markFixed) Object.assign(data, { teamStatus: "fix", verdict: null, verdictAt: null, verdictByName: "" });
+  if (toReview) Object.assign(data, { stage: "internal", internalVerdict: null, internalAt: null, internalByName: "", teamStatus: "fix", verdict: null, verdictAt: null, verdictByName: "" });
   const updated = await prisma.creaReviewItem.update({ where: { id: itemId }, data });
   const note = clean(opts.note, 3000);
-  if (opts.markFixed || note) {
-    await prisma.creaReviewEvent.create({ data: { dashboardId, itemId, userId: user.userId, userName: who(user), userRole: user.role ?? "", kind: opts.markFixed ? "fixed" : "comment", comment: note } });
+  if (toReview || note) {
+    await prisma.creaReviewEvent.create({ data: { dashboardId, itemId, userId: user.userId, userName: who(user), userRole: user.role ?? "", kind: toReview ? "fixed" : "comment", comment: note, internal: toReview || item.stage !== "client" } });
   }
   return updated;
 }
 
 export async function deleteItem(user: GonogoUser, dashboardId: string, itemId: string) {
   await requireManage(user, dashboardId);
-  await itemOf(dashboardId, itemId);
+  await itemOf(user, dashboardId, itemId);
   await prisma.creaReviewItem.update({ where: { id: itemId }, data: { deletedAt: new Date() } });
 }
 

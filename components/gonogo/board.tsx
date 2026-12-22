@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ClientLogo } from "@/components/gonogo/client-logo";
 import type { Board, BoardItem, Verdict } from "@/lib/gonogo";
 
 const VERDICT_LABEL: Record<Verdict, string> = { ok: "Validée", revoir: "À revoir", non: "No go" };
@@ -26,6 +27,8 @@ const fmt = (iso: string) => new Intl.DateTimeFormat("fr-FR", { day: "2-digit", 
 
 type Tab = "all" | "pending" | "revoir" | "non" | "ok" | "tolaunch" | "live";
 type Status = "pending" | "fix" | Verdict;
+/** The two steps of a creative: the consultant in charge, then the client. */
+type View = "internal" | "client";
 const statusOf = (i: BoardItem): Status => (i.verdict ? i.verdict : i.teamStatus === "fix" ? "fix" : "pending");
 
 export function GonogoBoard({ initial }: { initial: Board }) {
@@ -39,6 +42,13 @@ export function GonogoBoard({ initial }: { initial: Board }) {
   const [showAdd, setShowAdd] = useState(false);
   const [showClaude, setShowClaude] = useState(false);
   const id = board.dashboard.id;
+  const [view, setView] = useState<View>(() => (initial.canManage && initial.items.some((i) => i.stage === "internal") ? "internal" : "client"));
+  const internal = board.canManage && view === "internal";
+  // In the consultant's step, the verdict shown is the consultant's. A client also keeps the ones being corrected.
+  const steps = {
+    internal: board.items.filter((i) => i.stage === "internal").map((i) => ({ ...i, verdict: i.internalVerdict, verdictBy: i.internalBy, verdictAt: i.internalAt })),
+    client: board.canManage ? board.items.filter((i) => i.stage === "client") : board.items,
+  };
 
   const reload = useCallback(async () => {
     const res = await fetch(`/api/go-no-go/${id}`, { cache: "no-store" });
@@ -63,9 +73,9 @@ export function GonogoBoard({ initial }: { initial: Board }) {
   }, [id, reload]);
 
   const inMonth = (i: BoardItem) => month === "all" || i.month === month;
-  const scoped = board.items.filter(inMonth);
+  const scoped = steps[internal ? "internal" : "client"].filter(inMonth);
   const count = (f: (i: BoardItem) => boolean) => scoped.filter(f).length;
-  const TABS: Array<[Tab, string, (i: BoardItem) => boolean]> = [
+  const ALL_TABS: Array<[Tab, string, (i: BoardItem) => boolean]> = [
     ["all", "Toutes", () => true],
     ["pending", "En attente", (i) => statusOf(i) === "pending" || statusOf(i) === "fix"],
     ["revoir", "À revoir", (i) => i.verdict === "revoir"],
@@ -74,13 +84,16 @@ export function GonogoBoard({ initial }: { initial: Board }) {
     ["tolaunch", "À lancer", (i) => i.verdict === "ok" && !i.live],
     ["live", "En ligne", (i) => !!i.live],
   ];
-  const filter = TABS.find((t) => t[0] === tab)![2];
+  // A creative validated by the consultant has left that step.
+  const TABS = internal ? ALL_TABS.filter(([k]) => k !== "ok" && k !== "tolaunch" && k !== "live") : ALL_TABS;
+  const filter = (TABS.find((t) => t[0] === tab) ?? TABS[0])[2];
   const shown = scoped.filter(filter);
   const waves = [...new Set(shown.map((i) => i.wave || "Sans vague"))];
 
   return (
     <div className="px-4 sm:px-6 pb-24">
       <div className="sticky top-0 z-10 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 bg-ui-bg/95 backdrop-blur border-b border-ui-line flex flex-wrap items-center gap-3">
+        <ClientLogo dashboardId={id} name={board.dashboard.name} size={36} />
         <h1 className="text-lg font-medium text-ui-fg mr-2">Créas Go / No go · <span className="text-ui-accent-ink">{board.dashboard.name}</span></h1>
         <label className="text-xs text-ui-fg2 flex items-center gap-2">
           Mois
@@ -104,6 +117,18 @@ export function GonogoBoard({ initial }: { initial: Board }) {
       {showClaude && board.canManage && <ClaudeHelp clientName={board.dashboard.name} />}
       {showAdd && board.canManage && <AddCreative dashboardId={id} defaultMonth={month === "all" ? undefined : month} waves={[...new Set(board.items.map((i) => i.wave).filter(Boolean))]} onDone={async () => { setShowAdd(false); await reload(); }} onError={setError} />}
 
+      {board.canManage && (
+        <div className="pt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div role="group" aria-label="Étape" className="inline-flex rounded-lg border border-ui-line overflow-hidden">
+            {([["internal", "1. Go / No go consultant"], ["client", "2. Go / No go client"]] as Array<[View, string]>).map(([k, l]) => (
+              <button key={k} type="button" aria-pressed={view === k} onClick={() => { setView(k); setTab("all"); }} className={`px-4 py-2 text-[13px] font-medium transition-colors ${view === k ? "bg-ui-accent text-ui-on-accent" : "text-ui-fg2 hover:text-ui-fg"}`}>{l} ({steps[k].filter(inMonth).length})</button>
+            ))}
+          </div>
+          <span className={`text-xs ${board.reviewers.length ? "text-ui-muted" : "text-amber-500"}`}>
+            {board.reviewers.length ? `En charge : ${board.reviewers.join(", ")}` : "Aucun consultant en charge : personne n'est prévenu sur Slack. Un admin peut en cocher un dans Utilisateurs et accès."}
+          </span>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2 pt-4">
         {TABS.map(([k, l, f]) => (
           <button key={k} type="button" onClick={() => setTab(k)} className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition-colors ${tab === k ? "bg-ui-accent border-ui-accent text-ui-on-accent" : "border-ui-line text-ui-fg2 hover:text-ui-fg"}`}>
@@ -112,7 +137,8 @@ export function GonogoBoard({ initial }: { initial: Board }) {
         ))}
       </div>
       <p className="pt-3 text-sm text-ui-fg2 max-w-3xl leading-relaxed">
-        Pour chaque créa : choisissez « Validée », « À revoir » ou « No go », ajoutez un commentaire si besoin. Tout s&apos;enregistre seul : l&apos;avis dès le clic, le commentaire dès que vous sortez du champ. Cliquez sur un visuel pour l&apos;agrandir ; l&apos;historique des commentaires est sous chaque créa.
+        {internal && <>Le client ne voit pas encore ces créas. « Valider » envoie la créa sur son tableau ; « À revoir » ou « No go » prévient la personne qui l&apos;a déposée. </>}
+        {!internal && <>Pour chaque créa : choisissez « Validée », « À revoir » ou « No go », ajoutez un commentaire si besoin. Tout s&apos;enregistre seul : l&apos;avis dès le clic, le commentaire dès que vous sortez du champ. Cliquez sur un visuel pour l&apos;agrandir ; l&apos;historique des commentaires est sous chaque créa.</>}
       </p>
 
       {waves.map((w) => (
@@ -120,7 +146,7 @@ export function GonogoBoard({ initial }: { initial: Board }) {
           <h2 className="text-[13px] font-semibold uppercase tracking-wide text-ui-accent-ink">{w}</h2>
           <div className="grid gap-4 mt-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(330px, 1fr))" }}>
             {shown.filter((i) => (i.wave || "Sans vague") === w).map((i) => (
-              <Card key={i.id} item={i} canManage={board.canManage} act={act} onOpen={setLightbox} />
+              <Card key={i.id} item={i} canManage={board.canManage} canApprove={board.canApprove} act={act} onOpen={setLightbox} />
             ))}
           </div>
         </section>
@@ -157,16 +183,19 @@ function Badge({ tone, children, title }: { tone: "ok" | "fix" | "revoir" | "non
   return <span title={title} className={`text-[11px] font-medium rounded-full px-2.5 py-0.5 ${cls}`}>{children}</span>;
 }
 
-function Card({ item, canManage, act, onOpen }: { item: BoardItem; canManage: boolean; act: (b: Record<string, unknown>) => Promise<Record<string, unknown> | null>; onOpen: (m: { url: string; kind: "image" | "video" }) => void }) {
+function Card({ item, canManage, canApprove, act, onOpen }: { item: BoardItem; canManage: boolean; canApprove: boolean; act: (b: Record<string, unknown>) => Promise<Record<string, unknown> | null>; onOpen: (m: { url: string; kind: "image" | "video" }) => void }) {
   const [comment, setComment] = useState("");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const st = statusOf(item);
+  const internal = canManage && item.stage === "internal";
+  /** Client side: taken back by the team, the visual comes back once corrected. */
+  const reworking = !canManage && item.stage === "internal";
   const open = item.history.filter((h) => h.comment && !h.done && !h.byStaff).length;
 
   async function verdict(v: Verdict) {
     setBusy(true); setMsg("Enregistrement…");
-    const r = await act({ action: "verdict", itemId: item.id, verdict: item.verdict === v ? "" : v });
+    const r = await act({ action: "verdict", itemId: item.id, verdict: item.verdict === v ? "" : v, stage: item.stage });
     setBusy(false); setMsg(r ? "Enregistré ✔" : "");
   }
   async function saveComment() {
@@ -180,6 +209,7 @@ function Card({ item, canManage, act, onOpen }: { item: BoardItem; canManage: bo
   return (
     <div className={`rounded-xl border-2 bg-ui-card overflow-hidden flex flex-col ${item.verdict ? CARD_BORDER[item.verdict] : "border-transparent"}`}>
       <div className="flex gap-2 p-2.5 bg-ui-raised overflow-x-auto justify-center items-start">
+        {reworking && <p className="h-[230px] flex items-center text-sm text-ui-fg2">Nouvelle version en préparation</p>}
         {item.media.map((m) => (
           <figure key={m.file} className="m-0 flex-none">
             {m.kind === "video"
@@ -195,9 +225,10 @@ function Card({ item, canManage, act, onOpen }: { item: BoardItem; canManage: bo
           <span>{item.title}</span>
         </div>
         <div className="flex flex-wrap gap-1.5">
-          {st === "pending" && <Badge tone="pending">En attente</Badge>}
-          {st === "fix" && <Badge tone="fix">Corrigée, à revalider</Badge>}
-          {item.verdict && <Badge tone={item.verdict} title={item.verdictBy ? `par ${item.verdictBy}${item.verdictAt ? `, ${fmt(item.verdictAt)}` : ""}` : undefined}>{VERDICT_LABEL[item.verdict]}</Badge>}
+          {reworking && <Badge tone="fix">En cours de correction</Badge>}
+          {!reworking && st === "pending" && <Badge tone="pending">{internal ? "À valider par le consultant" : "En attente"}</Badge>}
+          {!reworking && st === "fix" && <Badge tone="fix">Corrigée, à revalider</Badge>}
+          {!reworking && item.verdict && <Badge tone={item.verdict} title={item.verdictBy ? `par ${item.verdictBy}${item.verdictAt ? `, ${fmt(item.verdictAt)}` : ""}` : undefined}>{VERDICT_LABEL[item.verdict]}</Badge>}
           {item.live && <Badge tone={item.live.status} title={item.live.detail}>{item.live.status === "live" ? "En ligne" : "En ligne, en pause"}</Badge>}
           {canManage && open > 0 && <Badge tone="revoir">{open} commentaire{open > 1 ? "s" : ""} à traiter</Badge>}
         </div>
@@ -213,19 +244,20 @@ function Card({ item, canManage, act, onOpen }: { item: BoardItem; canManage: bo
             {item.inspiLinks.slice(1).map((u, k) => <span key={u}> · <a href={u} target="_blank" rel="noopener noreferrer" className="text-ui-accent-ink font-medium">exemple {k + 2}</a></span>)}
           </div>
         )}
-        <div className="flex gap-1.5">
+        {!reworking && (!internal || canApprove) && <div className="flex gap-1.5">
           {(Object.keys(VERDICT_LABEL) as Verdict[]).map((v) => (
             <button key={v} type="button" disabled={busy} onClick={() => verdict(v)} className={`flex-1 rounded-lg border px-2 py-1.5 text-[13px] transition-colors ${item.verdict === v ? VERDICT_SEL[v] : "border-ui-line text-ui-fg hover:border-ui-line-strong"}`}>
-              {VERDICT_LABEL[v]}
+              {internal && v === "ok" ? "Valider → client" : VERDICT_LABEL[v]}
             </button>
           ))}
-        </div>
-        <textarea value={comment} onChange={(e) => { setComment(e.target.value); setMsg(""); }} onBlur={saveComment} placeholder="Votre commentaire…" className="w-full min-h-[64px] rounded-lg border border-ui-line bg-ui-bg p-2 text-[13px] text-ui-fg resize-y focus:outline-none focus:border-ui-accent" />
+        </div>}
+        {!reworking && <textarea value={comment} onChange={(e) => { setComment(e.target.value); setMsg(""); }} onBlur={saveComment} placeholder={internal ? "Votre retour (le client ne le voit pas)…" : "Votre commentaire…"} className="w-full min-h-[64px] rounded-lg border border-ui-line bg-ui-bg p-2 text-[13px] text-ui-fg resize-y focus:outline-none focus:border-ui-accent" />}
         <div className="flex items-center gap-3 text-xs text-ui-muted min-h-4">
           <span>{msg}</span>
           {canManage && (
             <span className="ml-auto flex gap-3">
-              <button type="button" className="underline hover:text-ui-fg" onClick={() => { const note = prompt("Corrigée, à revalider. Un mot pour le client (facultatif) :") ?? null; if (note !== null) void act({ action: "fixed", itemId: item.id, note }); }}>Corrigée, à revalider</button>
+              {canApprove && !internal && !item.verdict && <button type="button" className="underline hover:text-ui-fg" onClick={() => { if (confirm(`Reprendre « ${item.title} » ? Le client ne verra plus le visuel tant qu'elle n'est pas revalidée.`)) void act({ action: "recall", itemId: item.id }); }}>Reprendre</button>}
+              <button type="button" className="underline hover:text-ui-fg" onClick={() => { const note = prompt("La créa repasse devant le consultant, puis chez le client. Un mot pour le consultant (facultatif) :") ?? null; if (note !== null) void act({ action: "fixed", itemId: item.id, note }); }}>Corrigée, à revalider</button>
               <button type="button" className="underline hover:text-rose-500" onClick={() => { if (confirm(`Retirer « ${item.title} » du tableau du client ?`)) void act({ action: "delete", itemId: item.id }); }}>Retirer</button>
             </span>
           )}
@@ -248,6 +280,7 @@ function History({ item, canManage, act }: { item: BoardItem; canManage: boolean
             <div className="flex flex-wrap gap-2 text-[11px] text-ui-muted">
               <span>{fmt(h.at)}</span>
               <span>{h.by}{h.byStaff ? " (équipe)" : ""}</span>
+              {h.internal && <span className="text-ui-fg2">interne</span>}
               {h.kind === "fixed" && <span className="text-violet-500">corrigée, à revalider</span>}
               {h.kind === "verdict" && <span>{h.verdict ? VERDICT_LABEL[h.verdict as Verdict] : "avis retiré"}</span>}
               {h.comment && !h.byStaff && (canManage
@@ -408,7 +441,7 @@ function AddCreative({ dashboardId, defaultMonth, waves, onDone, onError }: { da
         </div>
       )}
       <div className="flex justify-end">
-        <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg text-sm font-medium bg-ui-accent text-ui-on-accent disabled:opacity-50">{busy ? "Envoi…" : "Mettre sur le Go / No go"}</button>
+        <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg text-sm font-medium bg-ui-accent text-ui-on-accent disabled:opacity-50">{busy ? "Envoi…" : "Envoyer au consultant"}</button>
       </div>
     </form>
   );
@@ -426,7 +459,7 @@ function ClaudeHelp({ clientName }: { clientName: string }) {
       <p>Claude Code : <code className="px-2 py-1 rounded bg-ui-bg text-ui-fg select-all">claude mcp add --transport http impulsemotion {url}</code></p>
       <p>2. Connectez-vous avec votre compte ImpulseMotion et cliquez « Autoriser ».</p>
       <p>3. Demandez par exemple : « Mets ces 3 créas sur le Go / No go de {clientName}, vague Résolutions 2027 » en joignant les liens Drive (partagés avec data@impulse-analytics.com), ou depuis Claude Code les fichiers de votre dossier.</p>
-      <p className="text-xs text-ui-muted">Claude lit aussi les retours du client (« quels sont les retours à traiter sur {clientName} ? ») et remet les créas corrigées « à revalider ».</p>
+      <p className="text-xs text-ui-muted">Le consultant en charge est prévenu sur Slack et valide avant que le client voie la créa. Claude lit aussi les retours (« quels sont les retours à traiter sur {clientName} ? ») et remet les créas corrigées « à revalider ».</p>
     </div>
   );
 }

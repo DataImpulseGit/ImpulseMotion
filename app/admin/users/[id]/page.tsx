@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, use } from "react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { Card, Pill } from "@/components/ui/surface";
+import { ClientFollows } from "@/components/admin/client-follows";
 
 type AdAccount = { id: string; platform: string; accountId: string; label: string | null };
 type User = {
@@ -307,6 +308,8 @@ export default function UserDetailPage({ params }: { params: Promise<{ id: strin
           </Card>
         </section>
       )}
+
+      {user.role !== "client" && <ClientFollows userId={id} />}
 
       {user.role === "client" && (
       <section>

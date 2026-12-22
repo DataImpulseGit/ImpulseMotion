@@ -36,6 +36,7 @@ model User {
   designFiles          DesignFile[]
   moBoards             MoBoard[]
   moTurns              MoTurn[]
+  followedClients      ClientFollower[]
   /// Slack member the private alerts are sent to (lib/client-alerts/slack-dm.ts):
   /// found by e-mail through n8n, `slackEmail` when it differs from `email`.
   slackUserId          String?
@@ -251,6 +252,8 @@ model Dashboard {
   sources          DashboardSource[]
   bot              ClientBot?
   creaReviewItems  CreaReviewItem[]
+  followers        ClientFollower[]
+  logo             ClientLogo?
   personaDraft     PersonaDraft?
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   designFiles      DesignFile[]
@@ -2032,6 +2035,14 @@ model CreaReviewItem {
   verdictByName String    @default("")
   /// Team badge: « fix » = corrected, to validate again (cleared by the next verdict).
   teamStatus    String?
+  /// internal = waiting for the consultant in charge, unseen by the client; client = on the client's board.
+  stage         String    @default("internal")
+  /// The consultant's verdict before the client: ok | revoir | non (null = to review).
+  internalVerdict String?
+  internalAt    DateTime?
+  internalByName String   @default("")
+  /// First time the client could see it. Back in « internal » after that, the client reads « en cours de correction ».
+  sharedAt      DateTime?
   position      Int       @default(0)
   createdById   String
   createdByName String    @default("")
@@ -2061,10 +2072,38 @@ model CreaReviewEvent {
   /// The team took the comment into account (« intégré »).
   done        Boolean         @default(false)
   doneAt      DateTime?
+  /// Said between the team and the consultant: never shown to the client.
+  internal    Boolean         @default(false)
+  /// Told on Slack (lib/gonogo-notify.ts).
+  notifiedAt  DateTime?
   createdAt   DateTime        @default(now())
 
   @@index([dashboardId, createdAt])
   @@index([itemId, createdAt])
+}
+
+/// Staff member in charge of a client: approves its creatives before the client sees them (lib/gonogo.ts)
+/// and receives its private Slack messages (lib/gonogo-notify.ts).
+/// Says nothing about access: the staff see every client (lib/roles.ts).
+model ClientFollower {
+  id          String    @id @default(cuid())
+  dashboardId String
+  userId      String
+  createdAt   DateTime  @default(now())
+  dashboard   Dashboard @relation(fields: [dashboardId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([dashboardId, userId])
+  @@index([userId])
+}
+
+/// Logo of a client, copied from its Facebook Page (lib/client-logo.ts). data null = none found.
+model ClientLogo {
+  dashboardId String    @id
+  mime        String    @default("")
+  data        Bytes?
+  checkedAt   DateTime  @default(now())
+  dashboard   Dashboard @relation(fields: [dashboardId], references: [id], onDelete: Cascade)
 }
 
 /// OAuth clients of the ImpulseMotion MCP server (dynamic registration: Claude, Claude Code…).

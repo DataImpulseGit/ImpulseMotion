@@ -1,0 +1,9 @@
+[Unit]
+Description=ImpulseMotion — réponses Go / No go vers Slack, toutes les minutes
+
+[Timer]
+OnCalendar=*:*
+AccuracySec=10
+
+[Install]
+WantedBy=timers.target

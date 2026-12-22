@@ -1,0 +1,11 @@
+# Slack messages of the clients' Go / No go answers.
+# Install: cp deploy/impulsemotion-gonogo-notify.{service,timer} /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now impulsemotion-gonogo-notify.timer
+[Unit]
+Description=ImpulseMotion — réponses Go / No go vers Slack
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/root/ImpulseMotion/.env.local
+ExecStart=/root/ImpulseMotion/deploy/impulsemotion-gonogo-notify.sh
+TimeoutStartSec=150

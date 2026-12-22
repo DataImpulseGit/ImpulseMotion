@@ -12,16 +12,16 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import { CORS_HEADERS, publicOrigin, verifyAccessToken } from "@/lib/mcp-server-auth";
 import {
-  GonogoError, VERDICT_LABEL, addComment, createItem, currentMonth, deleteItem, gonogoAccess, ingestMedia, listGonogoBoards,
+  GonogoError, VERDICT_LABEL, addComment, createItem, currentMonth, deleteItem, gonogoAccess, ingestMedia, listGonogoBoards, reviewersOf,
   loadBoard, newFileName, setCommentDone, signedReadUrl, signedUploadUrl, updateItem, type GonogoUser, type MediaSource,
 } from "@/lib/gonogo";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
-const INSTRUCTIONS = `ImpulseMotion — Créas Go / No go. Tu déposes des créas publicitaires sur le tableau de validation d'un client ; le client répond Validée / À revoir / No go et commente.
+const INSTRUCTIONS = `ImpulseMotion — Créas Go / No go. Tu déposes des créas publicitaires sur le tableau de validation d'un client ; chaque créa passe D'ABORD devant le consultant en charge du client (prévenu sur Slack), qui répond Validée / À revoir / No go ; validée, elle part seule sur le tableau du client, qui répond à son tour. Le consultant seul valide, dans ImpulseMotion : tu ne peux pas le faire.
 Étapes : 1) gonogo_clients pour trouver le client ; 2) pour chaque fichier, soit un lien (url : Google Drive partagé avec data@impulse-analytics.com, ou lien https public), soit gonogo_upload_link puis curl -T <fichier> "<upload_url>" (jusqu'à 45 Mo, images PNG/JPEG/WebP, vidéos MP4/MOV), soit data_base64 pour une petite image ; 3) gonogo_add_creative avec un titre, le code de la créa (repris dans le nom de la pub pour afficher « Live sur Meta »), la vague, le mois, et un visuel par format (label « 4:5 », « 9:16 »…).
-Retours : gonogo_list (status=revoir pour les retours à traiter), puis gonogo_update_creative (nouveaux visuels + mark_fixed=true → « corrigée, à revalider ») et gonogo_mark_comment_done. Ne jamais supprimer une créa sans que la personne le demande.`;
+Retours : gonogo_list (status=revoir ou non pour les retours à traiter ; step dit si l'avis vient du consultant ou du client), puis gonogo_update_creative (nouveaux visuels + mark_fixed=true → « corrigée, à revalider », elle repasse devant le consultant) et gonogo_mark_comment_done. Ne jamais supprimer une créa sans que la personne le demande.`;
 
 type Ctx = { user: GonogoUser };
 
@@ -70,12 +70,12 @@ function buildServer(ctx: Ctx): McpServer {
   }, run(async ({ query }: { query?: string }) => {
     const boards = await listGonogoBoards(ctx.user);
     const q = (query ?? "").toLowerCase().trim();
-    return { clients: boards.filter((b) => !q || b.name.toLowerCase().includes(q)).map((b) => ({ id: b.id, name: b.name, creatives: b.total, pending: b.pending, validated: b.ok, to_review: b.revoir, no_go: b.non })) };
+    return { clients: boards.filter((b) => !q || b.name.toLowerCase().includes(q)).map((b) => ({ id: b.id, name: b.name, with_consultant: b.toReview, creatives: b.total, pending: b.pending, validated: b.ok, to_review: b.revoir, no_go: b.non })) };
   }));
 
   server.registerTool("gonogo_list", {
-    title: "Créas et retours du client",
-    description: "Les créas du tableau d'un client avec le verdict du client (Validée / À revoir / No go), ses commentaires (id, « intégré » ou « à traiter ») et un lien de prévisualisation de chaque visuel (2 h).",
+    title: "Créas et retours",
+    description: "Les créas d'un client avec leur étape (step : consultant = attend le consultant, invisible du client ; client = sur le tableau du client), le verdict de cette étape (Validée / À revoir / No go), les commentaires (id, « intégré » ou « à traiter ») et un lien de prévisualisation de chaque visuel (2 h).",
     inputSchema: {
       client: z.string().describe("Id ou nom du client"),
       month: z.string().optional().describe("AAAA-MM ; sans : tous les mois"),
@@ -86,19 +86,23 @@ function buildServer(ctx: Ctx): McpServer {
     const id = await resolveClient(ctx.user, client);
     const board = await loadBoard(ctx.user, id);
     const st = status ?? "all";
-    const items = board.items.filter((i) => (!month || i.month === month) && (
+    // The verdict that counts is the one of the step the creative is in.
+    const all = board.items.map((i) => (i.stage === "client" ? i : { ...i, verdict: i.internalVerdict, verdictBy: i.internalBy }));
+    const items = all.filter((i) => (!month || i.month === month) && (
       st === "all" ? true : st === "pending" ? !i.verdict && i.teamStatus !== "fix" : st === "fix" ? i.teamStatus === "fix"
-        : st === "open_comments" ? i.history.some((h) => h.comment && !h.done && !h.byStaff) : i.verdict === st));
+        : st === "open_comments" ? i.history.some((h) => h.comment && !h.done && (!h.byStaff || h.internal)) : i.verdict === st));
     return {
       client: board.dashboard,
+      reviewers: board.reviewers,
       count: items.length,
       general_comments: board.general.map((g) => ({ id: g.id, at: g.at, by: g.by, comment: g.comment, done: g.done })),
       creatives: items.map((i) => ({
         id: i.id, code: i.code, title: i.title, wave: i.wave, month: i.month, concept: i.concept, angle: i.angle,
+        step: i.stage === "client" ? "client" : "consultant",
         verdict: i.verdict ? VERDICT_LABEL[i.verdict] : i.teamStatus === "fix" ? "Corrigée, à revalider" : "En attente",
         verdict_by: i.verdictBy || undefined, live: i.live ?? undefined,
         media: i.media.map((m) => ({ label: m.label, kind: m.kind, preview_url: signedReadUrl(m.file, 2 * 3600) })),
-        comments: i.history.filter((h) => h.comment).map((h) => ({ id: h.id, at: h.at, by: h.by, from_team: h.byStaff, verdict: h.verdict ? VERDICT_LABEL[h.verdict as keyof typeof VERDICT_LABEL] : undefined, comment: h.comment, status: h.done ? "intégré" : "à traiter" })),
+        comments: i.history.filter((h) => h.comment).map((h) => ({ id: h.id, at: h.at, by: h.by, from_team: h.byStaff, seen_by_client: !h.internal, verdict: h.verdict ? VERDICT_LABEL[h.verdict as keyof typeof VERDICT_LABEL] : undefined, comment: h.comment, status: h.done ? "intégré" : "à traiter" })),
       })),
     };
   }));
@@ -121,7 +125,7 @@ function buildServer(ctx: Ctx): McpServer {
 
   server.registerTool("gonogo_add_creative", {
     title: "Déposer une créa sur le Go / No go",
-    description: "Ajoute une créa au tableau Go / No go du client, avec un ou plusieurs visuels (un par format). Elle apparaît tout de suite au client « En attente ».",
+    description: "Dépose une créa, avec un ou plusieurs visuels (un par format). Elle attend d'abord l'avis du consultant en charge du client, prévenu sur Slack ; le client ne la voit qu'une fois validée par lui.",
     inputSchema: {
       client: z.string().describe("Id ou nom du client"),
       title: z.string().describe("Titre de la créa, ex. « Nuit Paisible · les réveils à 3 h »"),
@@ -141,12 +145,17 @@ function buildServer(ctx: Ctx): McpServer {
     const media = [];
     for (const [i, m] of a.media.entries()) media.push(await ingestMedia(m, `Visuel ${i + 1}`));
     const item = await createItem(ctx.user, id, { title: a.title, code: a.code, wave: a.wave, month: a.month, concept: a.concept, angle: a.angle, inspiLabel: a.inspi_label, inspiLinks: a.inspi_links }, media, "mcp");
-    return { ok: true, creative_id: item.id, client: access.dashboard.name, month: item.month, media: media.map((m) => ({ label: m.label, kind: m.kind })) };
+    const reviewers = (await reviewersOf(id)).map((r) => r.name);
+    return {
+      status: "En attente du consultant (pas encore visible du client)", reviewers,
+      ...(reviewers.length ? {} : { warning: "Aucun consultant en charge de ce client : personne n'est prévenu. Un admin doit en cocher un dans Utilisateurs et accès." }),
+      ok: true, creative_id: item.id, client: access.dashboard.name, month: item.month, media: media.map((m) => ({ label: m.label, kind: m.kind })),
+    };
   }));
 
   server.registerTool("gonogo_update_creative", {
     title: "Corriger une créa",
-    description: "Modifie une créa : textes, visuels (replace_media remplace tout, add_media ajoute), et mark_fixed=true pour la remettre au client « Corrigée, à revalider » (son verdict repart à zéro). note = message laissé dans l'historique.",
+    description: "Modifie une créa : textes, visuels (replace_media remplace tout, add_media ajoute), et mark_fixed=true pour la remettre « Corrigée, à revalider ». Avec mark_fixed ou un nouveau visuel, elle repasse devant le consultant avant de revenir au client. note = message pour le consultant.",
     inputSchema: {
       client: z.string(),
       creative_id: z.string(),
@@ -168,12 +177,12 @@ function buildServer(ctx: Ctx): McpServer {
     const item = await updateItem(ctx.user, id, a.creative_id,
       { title: a.title, code: a.code, wave: a.wave, month: a.month, concept: a.concept, angle: a.angle, inspiLabel: a.inspi_label, inspiLinks: a.inspi_links },
       { media: await ingest(a.replace_media), addMedia: await ingest(a.add_media), markFixed: a.mark_fixed, note: a.note });
-    return { ok: true, creative_id: item.id, status: a.mark_fixed ? "Corrigée, à revalider" : item.verdict ?? "En attente" };
+    return { ok: true, creative_id: item.id, status: item.stage === "client" ? "Sur le tableau du client" : "Chez le consultant (pas visible du client)" };
   }));
 
   server.registerTool("gonogo_mark_comment_done", {
     title: "Commentaire intégré",
-    description: "Marque un commentaire du client comme « intégré » (done=false le remet « à traiter »). L'id vient de gonogo_list.",
+    description: "Marque un commentaire (client ou consultant) comme « intégré » (done=false le remet « à traiter »). L'id vient de gonogo_list.",
     inputSchema: { client: z.string(), comment_id: z.string(), done: z.boolean().optional() },
   }, run(async ({ client, comment_id, done }: { client: string; comment_id: string; done?: boolean }) => {
     const id = await resolveClient(ctx.user, client);
@@ -183,7 +192,7 @@ function buildServer(ctx: Ctx): McpServer {
 
   server.registerTool("gonogo_comment", {
     title: "Répondre / commenter",
-    description: "Ajoute un commentaire de l'équipe sur une créa (ou sur tout le tableau sans creative_id), visible par le client.",
+    description: "Ajoute un commentaire de l'équipe sur une créa. Créa encore chez le consultant : le client ne le voit pas. Créa chez le client, ou commentaire général (sans creative_id) : visible par le client.",
     inputSchema: { client: z.string(), creative_id: z.string().optional(), comment: z.string() },
   }, run(async ({ client, creative_id, comment }: { client: string; creative_id?: string; comment: string }) => {
     const id = await resolveClient(ctx.user, client);
