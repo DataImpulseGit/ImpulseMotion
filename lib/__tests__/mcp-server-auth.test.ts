@@ -1,9 +1,15 @@
 import { describe, it, expect, vi } from "vitest";
 import { createHash } from "node:crypto";
 
-vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+const db = vi.hoisted(() => ({ role: "consultant" }));
+vi.mock("@/lib/prisma", () => ({
+  prisma: {
+    mcpServerToken: { findUnique: async () => ({ kind: "access", userId: "u1", revokedAt: null, expiresAt: new Date(Date.now() + 60_000) }) },
+    user: { findUnique: async () => ({ id: "u1", role: db.role, name: "N", email: "n@x.fr" }) },
+  },
+}));
 
-import { pkceMatches, redirectUriAllowed, authorizationServerMetadata, protectedResourceMetadata, publicOrigin } from "@/lib/mcp-server-auth";
+import { pkceMatches, redirectUriAllowed, authorizationServerMetadata, protectedResourceMetadata, publicOrigin, verifyAccessToken } from "@/lib/mcp-server-auth";
 
 describe("OAuth du serveur MCP", () => {
   it("PKCE S256", () => {
@@ -29,5 +35,12 @@ describe("OAuth du serveur MCP", () => {
   it("origine publique derrière Vercel", () => {
     const req = new Request("http://internal/x", { headers: { "x-forwarded-host": "impulsemotion.ai", "x-forwarded-proto": "https" } });
     expect(publicOrigin(req)).toBe("https://impulsemotion.ai");
+  });
+  it("un consultant voit tous les clients comme sur le site, un client est refusé", async () => {
+    const bearer = `Bearer imat_${"a".repeat(43)}`;
+    db.role = "consultant";
+    expect(await verifyAccessToken(bearer)).toMatchObject({ userId: "u1", role: "admin" });
+    db.role = "client";
+    expect(await verifyAccessToken(bearer)).toBeNull();
   });
 });

@@ -17,6 +17,7 @@
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { prisma } from "@/lib/prisma";
+import { effectiveRole } from "@/lib/roles";
 
 export const ACCESS_TTL_S = 3600;
 const CODE_TTL_MS = 10 * 60 * 1000;
@@ -189,7 +190,8 @@ export async function verifyAccessToken(bearer: string | null) {
   const row = await prisma.mcpServerToken.findUnique({ where: { tokenHash: sha(m[1]) } });
   if (!row || row.kind !== "access" || row.revokedAt || row.expiresAt < new Date()) return null;
   const u = await staffUser(row.userId);
-  return u ? { userId: u.id, role: u.role, name: u.name, email: u.email } : null;
+  // The role as applied, like the site's session: a consultant sees every client.
+  return u ? { userId: u.id, role: effectiveRole(u.role), name: u.name, email: u.email } : null;
 }
 
 export const CORS_HEADERS = {
