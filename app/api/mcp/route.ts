@@ -148,7 +148,7 @@ function buildServer(ctx: Ctx): McpServer {
     const reviewers = (await reviewersOf(id)).map((r) => r.name);
     return {
       status: "En attente du consultant (pas encore visible du client)", reviewers,
-      ...(reviewers.length ? {} : { warning: "Aucun consultant en charge de ce client : personne n'est prévenu. Un admin doit en cocher un dans Utilisateurs et accès." }),
+      ...(reviewers.length ? {} : { warning: "Aucun consultant en charge de ce client : personne n'est prévenu. Un admin doit en choisir un dans le menu du client, « Accès client »." }),
       ok: true, creative_id: item.id, client: access.dashboard.name, month: item.month, media: media.map((m) => ({ label: m.label, kind: m.kind })),
     };
   }));

@@ -10,7 +10,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
-import { InviteList } from "@/components/dashboard/members-manager";
+import { InviteList } from "@/components/dashboard/invite-list";
 import { TemplatePicker, type CopySource, type StartingPoint } from "@/components/dashboard/template-picker";
 
 interface InviteResult { email: string; role: string; created: boolean; tempPassword?: string; error?: string }

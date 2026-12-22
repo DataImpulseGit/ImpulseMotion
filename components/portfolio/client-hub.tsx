@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle, BarChart3, Bot, ExternalLink, FileText, FolderOpen, Gauge, Images, Loader2, PenTool, Plus, RefreshCw, Repeat, Sparkles,
-  ThumbsUp,
+  ThumbsUp, Users,
 } from "lucide-react";
 import { Section } from "@/components/ui/surface";
 import type { DesignListItem } from "@/lib/design/model";
@@ -83,6 +83,7 @@ export function ClientHub({ clientId, metaAccountId, isAdmin }: { clientId: stri
 
   const link = "flex items-center gap-2.5 rounded-lg border border-ui-line bg-ui-card hover:bg-ui-raised hover:border-ui-line-strong px-3 py-2.5 text-sm text-ui-fg transition-colors";
   const links: Array<{ href: string; label: string; hint: string; icon: React.ReactNode }> = [
+    { href: `/portfolio/${clientId}/acces`, label: "Accès client", hint: "qui se connecte et ce qu'il voit", icon: <Users className="w-4 h-4 text-ui-accent-ink" /> },
     { href: `/d/${clientId}`, label: "Dashboard client", hint: "KPIs, widgets, pages", icon: <BarChart3 className="w-4 h-4 text-ui-accent-ink" /> },
     { href: `/analyse?client=${clientId}`, label: "Analyse Ads", hint: "créas Meta, Google, TikTok", icon: <Sparkles className="w-4 h-4 text-ui-accent-ink" /> },
     { href: `/reports?dashboardId=${clientId}`, label: "Rapports IA", hint: "rapports et personas", icon: <FileText className="w-4 h-4 text-ui-accent-ink" /> },

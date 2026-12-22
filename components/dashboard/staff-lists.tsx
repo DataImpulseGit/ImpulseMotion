@@ -5,7 +5,6 @@ import { getAccountScope, clientDashboardWhere, dashboardWhere } from "@/lib/sco
 import { groupDashboardsByAccount } from "@/lib/portfolio";
 import { TIKTOK_ACCOUNT_SOURCES_SELECT } from "@/lib/tiktok-dashboard";
 import { CreateDashboardForm } from "@/components/dashboard/create-form";
-import { DashboardMembersManager } from "@/components/dashboard/members-manager";
 import { NewConsultantDashboard } from "@/components/dashboard/new-consultant-dashboard";
 
 /**
@@ -18,6 +17,11 @@ import { NewConsultantDashboard } from "@/components/dashboard/new-consultant-da
  * same accounts, never opened to a client (Dashboard.kind).
  */
 
+function accessSummary(members: Array<{ user: { email: string | null; name: string | null; role: string } }>): string {
+  const names = members.filter((m) => m.user.role === "client").map((m) => m.user.name ?? m.user.email ?? "—");
+  return names.length ? `Ouvert à ${names.join(", ")}` : "Aucun accès client";
+}
+
 /** Client dashboards of the viewer's scope: one per client, with who it is opened to. */
 export async function ClientDashboardsList({ session, embedded = false }: { session: Session; embedded?: boolean }) {
   const scope = await getAccountScope(session);
@@ -28,10 +32,9 @@ export async function ClientDashboardsList({ session, embedded = false }: { sess
       user: { select: { id: true, email: true, name: true } },
       _count: { select: { widgets: true } },
       members: {
-        select: { id: true, userId: true, dashboardHidden: true, creaReview: true, user: { select: { id: true, email: true, name: true, role: true } } },
+        select: { userId: true, user: { select: { email: true, name: true, role: true } } },
         orderBy: { createdAt: "asc" },
       },
-      bot: { select: { enabled: true, name: true, accesses: { select: { userId: true } } } },
       sources: TIKTOK_ACCOUNT_SOURCES_SELECT,
     },
     orderBy: [{ name: "asc" }, { createdAt: "asc" }],
@@ -52,7 +55,7 @@ export async function ClientDashboardsList({ session, embedded = false }: { sess
         <div>
           {!embedded && <h1 className="text-2xl font-medium text-ui-fg">Dashboards client</h1>}
           <p className={`text-sm text-ui-muted ${embedded ? "" : "mt-1"}`}>
-            Un dashboard par client. Toute l&apos;équipe les voit et peut les modifier (widgets, pages, copilote IA) ; un client ne voit que ceux qu&apos;un admin lui a ouverts.
+            Un dashboard par client. Toute l&apos;équipe les voit et peut les modifier (widgets, pages, copilote IA) ; un client ne voit que ceux qui lui sont ouverts dans « Accès client ».
           </p>
         </div>
         {isAdmin && <CreateDashboardForm />}
@@ -77,11 +80,10 @@ export async function ClientDashboardsList({ session, embedded = false }: { sess
               </div>
               <span className="text-ui-muted text-sm">→</span>
             </Link>
-            <DashboardMembersManager
-              dashboardId={d.id}
-              initialMembers={d.members.map((m) => ({ id: m.id, userId: m.userId, dashboardHidden: m.dashboardHidden, user: m.user }))}
-              bot={d.bot ? { enabled: d.bot.enabled, name: d.bot.name, accessUserIds: d.bot.accesses.map((a) => a.userId) } : null}
-            />
+            <div className="mt-3 pt-3 border-t border-ui-line flex items-center justify-between gap-3">
+              <p className="text-xs text-ui-muted min-w-0 truncate">{accessSummary(d.members)}</p>
+              <Link href={`/portfolio/${d.id}/acces`} className="shrink-0 text-xs font-medium px-3 py-1.5 rounded-lg bg-ui-accent-soft text-ui-accent-ink border border-ui-accent">Accès client</Link>
+            </div>
           </div>
         ))}
         {dashboards.length === 0 && (

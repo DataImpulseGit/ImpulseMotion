@@ -17,6 +17,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { PilotLinksContext, WidgetBody, WidgetFrame } from "@/components/dashboard/renderers";
+import { ClientTabs } from "@/components/portfolio/client-tabs";
 import { DefinitionsEditor } from "@/components/dashboard/definitions-editor";
 import { WidgetForm, DashboardSettingsForm, EditControls, InlineWidgetEditor, SortableWidgetFrame } from "@/components/dashboard/editor";
 import { CopilotPanel } from "@/components/dashboard/copilot";
@@ -352,6 +353,7 @@ export default function DashboardPage({ params }: { params: Promise<{ id: string
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-8 py-8 space-y-6">
+      {isStaff && payload && !isConsultantKind && <ClientTabs clientId={id} />}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-3xl font-normal leading-tight text-ui-fg flex items-center gap-3">

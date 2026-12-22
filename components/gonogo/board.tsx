@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { ClientLogo } from "@/components/gonogo/client-logo";
 import type { Board, BoardItem, Verdict } from "@/lib/gonogo";
 
@@ -125,7 +126,7 @@ export function GonogoBoard({ initial }: { initial: Board }) {
             ))}
           </div>
           <span className={`text-xs ${board.reviewers.length ? "text-ui-muted" : "text-amber-500"}`}>
-            {board.reviewers.length ? `En charge : ${board.reviewers.join(", ")}` : "Aucun consultant en charge : personne n'est prévenu sur Slack. Un admin peut en cocher un dans Utilisateurs et accès."}
+            {board.reviewers.length ? `En charge : ${board.reviewers.join(", ")}` : <>Aucun consultant en charge : personne n&apos;est prévenu sur Slack. <Link href={`/portfolio/${id}/acces`} className="underline">Choisir dans Accès client</Link></>}
           </span>
         </div>
       )}

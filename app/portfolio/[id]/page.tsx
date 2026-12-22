@@ -12,6 +12,7 @@ import { errorKindLabel, fmtMetric, fmtMoney, fmtNumber, fmtRoas } from "@/compo
 import { Freshness, KpiUnavailable } from "@/components/portfolio/freshness";
 import { SourcesPanel } from "@/components/portfolio/sources-panel";
 import { ClientHub } from "@/components/portfolio/client-hub";
+import { ClientTabs } from "@/components/portfolio/client-tabs";
 import { CrmAttributionCard } from "@/components/portfolio/crm-attribution-card";
 import type { CrmAttributionData } from "@/components/portfolio/crm-types";
 import { validateRange } from "@/lib/date-ranges";
@@ -264,6 +265,7 @@ export default function ClientSheetPage() {
           <Link href={`/reports?new=1&dashboardId=${c.id}`} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-ui-accent hover:brightness-110 text-ui-on-accent"><FileText className="w-3.5 h-3.5" /> Rapport IA</Link>
         </div>
       </div>
+      <ClientTabs clientId={c.id} />
       {rangeError && <div className="text-xs text-red-400 -mt-4">{rangeError}</div>}
 
       {/* Everything of this client in one place: surfaces, designs, Drive folder. */}

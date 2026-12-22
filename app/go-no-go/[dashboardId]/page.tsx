@@ -6,6 +6,7 @@
 import { redirect, notFound } from "next/navigation";
 import { auth } from "@/auth";
 import { GonogoError, loadBoard } from "@/lib/gonogo";
+import { ClientTabs } from "@/components/portfolio/client-tabs";
 import { GonogoBoard } from "@/components/gonogo/board";
 
 export const dynamic = "force-dynamic";
@@ -32,5 +33,10 @@ export default async function GonogoPage({ params }: Props) {
     if (e instanceof GonogoError && (e.status === 404 || e.status === 403)) notFound();
     throw e;
   }
-  return <GonogoBoard initial={board} />;
+  return (
+    <>
+      {board.canManage && <div className="px-4 sm:px-6"><ClientTabs clientId={dashboardId} /></div>}
+      <GonogoBoard initial={board} />
+    </>
+  );
 }

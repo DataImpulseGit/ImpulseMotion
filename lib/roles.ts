@@ -7,7 +7,8 @@
  *
  * What sets an admin apart is the CLIENT side, and only that:
  *   - the people: creating a login, changing a role, resetting a password;
- *   - what a client may see: the clients attached to a dashboard;
+ *   - who is in charge of a client (approves its creatives). Opening the dashboard or the
+ *     Go / No go to a client is for the whole staff: /portfolio/[id]/acces, lib/client-access.ts;
  *   - the private AI assistant of a client: its set-up and who may use it.
  *
  * Rather than touching every check, the session carries the role that is

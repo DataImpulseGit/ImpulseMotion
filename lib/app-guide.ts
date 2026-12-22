@@ -23,7 +23,7 @@ Espace interne
 - Mo (/mo) : assistant vocal. Maintenir la barre espace (ou l'orbe) et parler ; Mo répond à voix haute et pose des cartes (KPIs, tableau, courbe, créas, note) sur un tableau infini. L'orbe Mo en bas de chaque page (maintenir ou Alt+M) : poser une question ou dire « ouvre le cockpit de Naturalia » → la page s'ouvre.
 - AI Assistant (/ai) : console de discussion avec l'IA branchée sur les données : Meta Ads, Google Ads, TikTok Ads (en donnant l'identifiant du compte), Google Analytics, HQ (mémoire de l'agence), Notion, Google Workspace (Drive, Sheets, Docs, Gmail, Calendar), recherche web. Choix du modèle et du compte IA, historique des conversations, bouton « Mémoriser dans HQ ». C'est là qu'on pose une question sur les chiffres d'un client.
 Espace clients (ce que voient les clients)
-- Dashboards client (/d) : un dashboard par client, visibles par toute l'équipe. « Nouveau dashboard » → choisir le client dans la liste (ses comptes Meta et Google viennent avec) → créer. Ouvrir un dashboard : période et comparaison, widgets à déplacer et régler, pages, copilote IA du dashboard (accepte images et fichiers). Un client connecté ne voit que les dashboards qu'un admin lui a ouverts.
+- Dashboards client (/d) : un dashboard par client, visibles par toute l'équipe. « Nouveau dashboard » → choisir le client dans la liste (ses comptes Meta et Google viennent avec) → créer. Ouvrir un dashboard : période et comparaison, widgets à déplacer et régler, pages, copilote IA du dashboard (accepte images et fichiers). Un client ne voit que ce qui lui est ouvert dans « Accès client ».
 - Assistant IA (/bot) : les bots privés des clients, tels que le client les voit.
 Administration
 - Utilisateurs & accès (/admin) : créer une personne, changer son rôle, réinitialiser un mot de passe. Réservé aux admins.
@@ -37,7 +37,7 @@ Administration
 
 RACCOURCIS
 - Recherche de client partout : ⌘K (ou Ctrl+K), en haut de l'écran.
-- Accès : consultants et admins voient tous les comptes, tous les clients et tous les outils de l'IA, rien n'est à attribuer. Seuls les admins gèrent la partie client : logins, dashboards ouverts aux clients, assistant IA des clients. Un changement de rôle est pris en compte en moins d'une minute, sans se reconnecter.
+- Accès : consultants et admins voient tous les comptes, tous les clients et tous les outils de l'IA, rien n'est à attribuer. Chacun ouvre un dashboard ou le Go / No go à un client (fiche client, « Accès client ») ; seuls les admins gèrent rôles, assistant IA des clients et consultants en charge. Un changement de rôle est pris en compte en moins d'une minute, sans se reconnecter.
 
 OÙ FAIRE QUOI
 - Savoir quel client traiter aujourd'hui → Cockpit, Priorités du jour.
@@ -46,7 +46,7 @@ OÙ FAIRE QUOI
 - Comprendre pourquoi une performance baisse → AI Assistant pour la question, Analyse Ads pour les créas (modèles Fatigue, Les lourdes, Semaine vs semaine).
 - Trouver les meilleures créas ou les meilleurs textes → Analyse Ads : modèles Top créas, Top textes, Top hooks.
 - Être prévenu d'un problème → Alertes automatiques (rien à régler, relier le canal Slack) ; seuil précis → Alertes.
-- Donner à un client l'accès à son dashboard ou à l'assistant IA → c'est un admin qui le fait : Dashboards clients, « Gérer les accès » sur le dashboard.
+- Donner à un client l'accès à son dashboard ou à l'assistant IA ou aux créas Go / No go → Clients, ouvrir le client, « Accès client » (assistant IA : admin).
 - Un client n'apparaît pas dans une liste → Alertes automatiques, « Actualiser les comptes » relit les comptes Meta et Google Ads.
 - Lire un document Notion, un Google Sheet, la mémoire HQ → AI Assistant.
 - Un compte Meta affiché « META NON RELIÉ » dans le Cockpit → le compte n'est pas partagé avec l'agence : le signaler à un admin.`;
