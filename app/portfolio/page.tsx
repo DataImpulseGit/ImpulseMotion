@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { AlertCircle, ArrowDown, ArrowUp, ArrowUpDown, FileText, Loader2, Bot, Sparkles, BarChart3, LayoutDashboard, Gauge } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, ArrowUpDown, FileText, Loader2, Bot, Sparkles, BarChart3, LayoutDashboard, Gauge, Target } from "lucide-react";
 import type { ClientRef } from "@/lib/clients/registry";
 import { Card, Kpi, PageHeader, Pill } from "@/components/ui/surface";
 import { DeltaBadge, PacingBar } from "@/components/portfolio/kpi-delta";
@@ -73,6 +73,9 @@ function ClientListPage({ onShowKpis }: { onShowKpis: () => void }) {
             <button type="button" onClick={onShowKpis} className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-ui-line bg-ui-card text-ui-fg2 hover:text-ui-fg hover:border-ui-accent text-sm" title="Charger les KPIs des 30 derniers jours pour tous les clients (jusqu'à 1 à 2 min)">
               <BarChart3 className="w-4 h-4" /> Chiffres 30 j
             </button>
+            <Link href="/portfolio/budgets" className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-ui-line bg-ui-card text-ui-fg2 hover:text-ui-fg hover:border-ui-accent text-sm">
+              <Target className="w-4 h-4" /> Alertes budget
+            </Link>
             <Link href="/reports?new=1" className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-ui-accent hover:brightness-110 text-ui-on-accent text-sm font-medium">
               <FileText className="w-4 h-4" /> Rapport IA
             </Link>
@@ -223,6 +226,9 @@ function PortfolioKpiPage({ onBack }: { onBack: () => void }) {
         action={
           <div className="flex items-center gap-2">
             <button type="button" onClick={onBack} className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-ui-line bg-ui-card text-ui-fg2 hover:text-ui-fg text-sm">Liste simple</button>
+            <Link href="/portfolio/budgets" className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-ui-line bg-ui-card text-ui-fg2 hover:text-ui-fg hover:border-ui-accent text-sm">
+              <Target className="w-4 h-4" /> Alertes budget
+            </Link>
             <Link href="/reports?new=1" className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-ui-accent hover:brightness-110 text-ui-on-accent text-sm font-medium">
               <FileText className="w-4 h-4" /> Rapport IA
             </Link>

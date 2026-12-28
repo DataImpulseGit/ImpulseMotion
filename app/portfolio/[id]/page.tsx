@@ -12,6 +12,7 @@ import { errorKindLabel, fmtMetric, fmtMoney, fmtNumber, fmtRoas } from "@/compo
 import { Freshness, KpiUnavailable } from "@/components/portfolio/freshness";
 import { SourcesPanel } from "@/components/portfolio/sources-panel";
 import { ClientHub } from "@/components/portfolio/client-hub";
+import { BudgetAlertCard } from "@/components/portfolio/budget-alerts";
 import { ClientTabs } from "@/components/portfolio/client-tabs";
 import { CrmAttributionCard } from "@/components/portfolio/crm-attribution-card";
 import type { CrmAttributionData } from "@/components/portfolio/crm-types";
@@ -414,13 +415,14 @@ export default function ClientSheetPage() {
 
         <div className="space-y-4">
           <Section title="Suivi du budget mensuel" bodyClassName="p-4">
-            {pacing ? <PacingBar pacing={pacing} /> : (
+            {pacing && <div className="mb-4"><PacingBar pacing={pacing} /></div>}
+            <BudgetAlertCard clientId={c.id} empty={pacing ? null : (
               <p className="text-xs text-ui-muted">
                 {sheet.errors.pacing?.includes("Aucun budget") || !sheet.errors.pacing
                   ? <>Aucun budget mensuel configuré. Saisissez-le dans le champ « Budget mensuel » ci-dessus.</>
                   : <>Pacing indisponible — {sheet.errors.pacing}</>}
               </p>
-            )}
+            )} />
           </Section>
           {funnel && (
             <Section title="Entonnoir" bodyClassName="p-4">

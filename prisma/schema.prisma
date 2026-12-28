@@ -37,6 +37,7 @@ model User {
   moBoards             MoBoard[]
   moTurns              MoTurn[]
   followedClients      ClientFollower[]
+  budgetAlerts         BudgetAlert[]
   /// Slack member the private alerts are sent to (lib/client-alerts/slack-dm.ts):
   /// found by e-mail through n8n, `slackEmail` when it differs from `email`.
   slackUserId          String?
@@ -2095,6 +2096,23 @@ model ClientFollower {
 
   @@unique([dashboardId, userId])
   @@index([userId])
+}
+
+/// « Me prévenir sur Slack quand le budget du mois est dépassé » (lib/budget-alerts.ts): one row = one
+/// staff member who asked for it on one client of the budget sheet. Private message, once a month.
+model BudgetAlert {
+  id         String   @id @default(cuid())
+  userId     String
+  /// Client of the budget sheet (CockpitAccount.clientKey)
+  clientKey  String
+  /// Month (YYYY-MM) and budget of the last message: a budget raised since, then exceeded again, is told again.
+  sentMonth  String?
+  sentBudget Float?
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, clientKey])
+  @@index([clientKey])
 }
 
 /// Logo of a client, copied from its Facebook Page (lib/client-logo.ts). data null = none found.
