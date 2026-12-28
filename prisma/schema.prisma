@@ -2098,8 +2098,8 @@ model ClientFollower {
   @@index([userId])
 }
 
-/// « Me prévenir sur Slack quand le budget du mois est dépassé » (lib/budget-alerts.ts): one row = one
-/// staff member who asked for it on one client of the budget sheet. Private message, once a month.
+/// Who gets the Slack message when the monthly budget of a client is exceeded (lib/budget-alerts.ts): one row =
+/// one staff member chosen for one client of the budget sheet, by themselves or by a colleague. Private message, once a month.
 model BudgetAlert {
   id         String   @id @default(cuid())
   userId     String

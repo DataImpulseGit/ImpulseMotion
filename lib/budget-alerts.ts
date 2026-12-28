@@ -1,6 +1,6 @@
 /**
- * « Me prévenir sur Slack quand le budget est dépassé » — a private message to
- * each staff member who asked for it on a client (BudgetAlert).
+ * Monthly budget of a client exceeded — a private Slack message to each staff
+ * member chosen for that client (BudgetAlert). Any staff member chooses.
  *
  * Budget: the agency's Google Sheet, month by month (lib/cockpit/sheet.ts).
  * Accounts: the ones the cockpit attaches to that client (CockpitAccount).
@@ -127,24 +127,30 @@ export interface BudgetRow {
   name: string;
   /** names of the sheet lines added together */
   sheetNames: string[];
-  enabled: boolean;
+  /** ids of the people who get the message */
+  recipients: string[];
   /** null when no budget can be compared this month */
   status: BudgetStatus | null;
   limit: AlertLimit | null;
   accounts: Array<{ plat: CockpitPlatform; name: string }>;
 }
-export interface BudgetView { month: string; monthLabel: string; asOf: string | null; rows: BudgetRow[] }
+/** slackUnknown: Slack was asked and knows nobody with this address. */
+export interface BudgetPerson { id: string; name: string; slackUnknown: boolean }
+export interface BudgetView { month: string; monthLabel: string; asOf: string | null; me: string; people: BudgetPerson[]; rows: BudgetRow[] }
+
+const STAFF = { role: { in: ["admin", "consultant"] } };
 
 const sheetCached = (refresh = false) => cached("budget-alerts:sheet", fetchBudgetSheet, { ttlMs: 10 * 60_000, refresh });
 const plain = (id: string) => id.replace(/^act_/, "").replace(/-/g, "");
 
 export async function loadBudgetView(userId: string, scope: AccountScope, dashboardId?: string): Promise<BudgetView> {
   const { key: month } = budgetMonth();
-  const [lines, accounts, overrides, mine, snapshot, fx, dashboard] = await Promise.all([
+  const [lines, accounts, overrides, chosen, staff, snapshot, fx, dashboard] = await Promise.all([
     sheetCached(),
     prisma.cockpitAccount.findMany({ where: { enabled: true } }),
     prisma.cockpitClient.findMany(),
-    prisma.budgetAlert.findMany({ where: { userId }, select: { clientKey: true } }),
+    prisma.budgetAlert.findMany({ where: { user: STAFF }, orderBy: { createdAt: "asc" }, select: { clientKey: true, userId: true } }),
+    prisma.user.findMany({ where: STAFF, orderBy: { name: "asc" }, select: { id: true, name: true, email: true, slackUserId: true, slackCheckedAt: true } }),
     prisma.cockpitSnapshot.findFirst({ orderBy: { createdAt: "desc" }, select: { createdAt: true, dataJson: true } }),
     loadFx(),
     dashboardId ? prisma.dashboard.findUnique({ where: { id: dashboardId }, select: { metaAccountId: true, googleCustomerId: true } }) : null,
@@ -166,7 +172,6 @@ export async function loadBudgetView(userId: string, scope: AccountScope, dashbo
   } catch { /* unreadable snapshot: budgets are shown without the spend */ }
 
   const override = new Map(overrides.map((o) => [o.key, o]));
-  const on = new Set(mine.map((m) => m.clientKey));
   let only: string | null = null;
   if (dashboardId) {
     const ids = [["meta", dashboard?.metaAccountId], ["google", dashboard?.googleCustomerId]] as const;
@@ -185,13 +190,14 @@ export async function loadBudgetView(userId: string, scope: AccountScope, dashbo
     });
     const status = budgetStatus(c, spends, fx.rates);
     rows.push({
-      key: c.key, name: override.get(c.key)?.name ?? c.name, sheetNames: c.sheetNames, enabled: on.has(c.key),
+      key: c.key, name: override.get(c.key)?.name ?? c.name, sheetNames: c.sheetNames, recipients: chosen.filter((r) => r.clientKey === c.key).map((r) => r.userId),
       status: status.platforms.length || status.withoutAccount.length ? status : null,
       limit: alertLimit(c, status),
       accounts: own.map((a) => ({ plat: asPlatform(a.platform)!, name: a.name })),
     });
   }
-  return { month, monthLabel: monthLabel(month), asOf, rows };
+  const people = staff.map((p) => ({ id: p.id, name: p.name?.trim() || p.email || "—", slackUnknown: !p.slackUserId && !!p.slackCheckedAt }));
+  return { month, monthLabel: monthLabel(month), asOf, me: userId, people, rows };
 }
 
 export async function setBudgetAlert(userId: string, clientKey: string, enabled: boolean): Promise<void> {
@@ -222,7 +228,7 @@ export function alreadyTold(sub: { sentMonth: string | null; sentBudget: number 
 export async function runBudgetAlerts(opts: { now?: Date; dryRun?: boolean; clientKeys?: string[]; deadline?: number } = {}) {
   const { key: month, range } = budgetMonth(opts.now);
   // A dry run names its clients, whoever asked for them: nothing is read from nor written to the alerts.
-  const subs = opts.dryRun ? [] : await prisma.budgetAlert.findMany({ where: { user: { role: { in: ["admin", "consultant"] } } } });
+  const subs = opts.dryRun ? [] : await prisma.budgetAlert.findMany({ where: { user: STAFF } });
   const keys = opts.dryRun ? opts.clientKeys ?? [] : [...new Set(subs.map((s) => s.clientKey))];
   const out = { month, checked: 0, over: [] as string[], sent: 0, skipped: [] as string[], failed: [] as string[], messages: [] as string[] };
   if (!keys.length) return out;

@@ -1,23 +1,24 @@
 "use client";
 
 /**
- * Monthly budget of a client (agency sheet) and the « Me prévenir sur Slack »
- * switch of the person signed in: one client on its sheet (BudgetAlertCard),
- * all of them on /portfolio/budgets (BudgetAlertList).
+ * Monthly budget of a client (agency sheet) and who gets the private Slack
+ * message when it is exceeded: one client at the top of its sheet
+ * (BudgetAlertCard), all of them on /portfolio/budgets (BudgetAlertList).
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2 } from "lucide-react";
-import { Card, Pill } from "@/components/ui/surface";
+import Link from "next/link";
+import { Bell, Loader2, X } from "lucide-react";
+import { Card, Pill, Section } from "@/components/ui/surface";
 import { fmtMoney } from "@/components/portfolio/format";
-import type { BudgetRow, BudgetView } from "@/lib/budget-alerts";
+import type { BudgetPerson, BudgetRow, BudgetView } from "@/lib/budget-alerts";
 
 const PLAT = { meta: "Meta", google: "Google", tiktok: "TikTok" } as const;
 
 function useBudgets(dashboardId?: string) {
   const [view, setView] = useState<BudgetView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ key: string; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
@@ -29,31 +30,60 @@ function useBudgets(dashboardId?: string) {
     return () => { cancelled = true; };
   }, [dashboardId]);
 
-  const toggle = useCallback(async (row: BudgetRow) => {
+  const setRecipient = useCallback(async (row: BudgetRow, userId: string, enabled: boolean) => {
     setBusy(row.key);
     setNotice(null);
     try {
-      const res = await fetch("/api/budget-alerts", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: row.key, enabled: !row.enabled }) });
+      const res = await fetch("/api/budget-alerts", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: row.key, userId, enabled }) });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error ?? `HTTP ${res.status}`);
-      setView((v) => v && { ...v, rows: v.rows.map((r) => (r.key === row.key ? { ...r, enabled: !row.enabled } : r)) });
-      if (j.warning) setNotice(j.warning);
+      setView((v) => v && {
+        ...v,
+        people: enabled && typeof j.slackUnknown === "boolean" ? v.people.map((p) => (p.id === userId ? { ...p, slackUnknown: j.slackUnknown } : p)) : v.people,
+        rows: v.rows.map((r) => (r.key === row.key ? { ...r, recipients: [...r.recipients.filter((id) => id !== userId), ...(enabled ? [userId] : [])] } : r)),
+      });
+      if (j.warning) setNotice({ key: row.key, text: j.warning });
     } catch (e) {
-      setNotice(`Enregistrement impossible : ${e instanceof Error ? e.message : "erreur"}`);
+      setNotice({ key: row.key, text: `Enregistrement impossible : ${e instanceof Error ? e.message : "erreur"}` });
     } finally {
       setBusy(null);
     }
   }, []);
 
-  return { view, error, notice, busy, toggle };
+  return { view, error, notice, busy, setRecipient };
 }
 
-function Switch({ row, busy, onToggle }: { row: BudgetRow; busy: boolean; onToggle: () => void }) {
+type Budgets = ReturnType<typeof useBudgets>;
+
+/** The people chosen, each removable, and a list to add one. */
+function Recipients({ row, view, busy, notice, setRecipient }: { row: BudgetRow; view: BudgetView } & Pick<Budgets, "busy" | "notice" | "setRecipient">) {
+  const saving = busy === row.key;
+  const blocked = row.limit?.level === "blocked";
+  const chosen = row.recipients.flatMap((id) => view.people.find((p) => p.id === id) ?? []);
+  const others = view.people.filter((p) => !row.recipients.includes(p.id));
+  const label = (p: BudgetPerson) => (p.id === view.me ? `${p.name} (moi)` : p.name);
   return (
-    <button type="button" role="switch" aria-checked={row.enabled} aria-label={`Me prévenir sur Slack si le budget de ${row.name} est dépassé`} disabled={busy || (row.limit?.level === "blocked" && !row.enabled)} onClick={onToggle}
-      className={`relative w-9 h-5 rounded-full shrink-0 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${row.enabled ? "bg-ui-accent" : "bg-ui-line-strong"}`}>
-      <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${row.enabled ? "translate-x-4" : ""}`} />
-    </button>
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 flex-wrap">
+        {chosen.map((p) => (
+          <span key={p.id} className="inline-flex items-center gap-1.5 h-8 pl-3 pr-1 rounded-full bg-ui-accent-soft text-ui-accent-ink text-sm">
+            {label(p)}
+            {p.slackUnknown && <span className="text-xs text-ui-warn">introuvable sur Slack</span>}
+            <button type="button" disabled={saving} onClick={() => void setRecipient(row, p.id, false)} aria-label={`Ne plus prévenir ${p.name} pour ${row.name}`} className="w-6 h-6 inline-flex items-center justify-center rounded-full hover:bg-ui-raised disabled:opacity-50"><X className="w-3.5 h-3.5" /></button>
+          </span>
+        ))}
+        {!chosen.length && !blocked && <span className="text-sm text-ui-muted">Personne n&apos;est prévenu</span>}
+        {!blocked && others.length > 0 && (
+          <select value="" disabled={saving} onChange={(e) => { if (e.target.value) void setRecipient(row, e.target.value, true); }} aria-label={`Ajouter une personne à prévenir pour ${row.name}`}
+            className="h-8 px-2 rounded-lg border border-ui-line bg-ui-card text-sm text-ui-fg disabled:opacity-50">
+            <option value="">+ Ajouter une personne</option>
+            {[...others].sort((a, b) => Number(b.id === view.me) - Number(a.id === view.me)).map((p) => <option key={p.id} value={p.id}>{label(p)}</option>)}
+          </select>
+        )}
+        {saving && <Loader2 className="w-4 h-4 animate-spin text-ui-muted" />}
+      </div>
+      {notice?.key === row.key && <p role="status" className="text-xs text-ui-warn">{notice.text}</p>}
+    </div>
   );
 }
 
@@ -85,29 +115,32 @@ function BudgetFigures({ row }: { row: BudgetRow }) {
 
 const asOfLabel = (view: BudgetView) => view.asOf ? `Dépense jusqu'à la veille, relevée le ${new Date(view.asOf).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : "Dépense du mois pas encore relevée";
 
-export function BudgetAlertCard({ clientId, empty }: { clientId: string; empty?: React.ReactNode }) {
-  const { view, error, notice, busy, toggle } = useBudgets(clientId);
-  if (error) return <>{empty}<p className="text-xs text-ui-muted mt-2">Budget de la feuille indisponible : {error}</p></>;
-  if (!view) return <Loader2 className="w-4 h-4 animate-spin text-ui-muted" />;
-  const row = view.rows[0];
-  if (!row) return <>{empty}</>;
+export function BudgetAlertCard({ clientId }: { clientId: string }) {
+  const { view, error, ...actions } = useBudgets(clientId);
+  const row = view?.rows[0];
   return (
-    <div className="space-y-3">
-      <div>
-        <div className="text-xs text-ui-muted mb-1.5" title={`Lignes de la feuille : ${row.sheetNames.join(", ")}`}>Budget de {view.monthLabel} (feuille de l&apos;agence)</div>
-        <BudgetFigures row={row} />
-      </div>
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-sm text-ui-fg">Me prévenir sur Slack si le budget est dépassé</span>
-        <Switch row={row} busy={busy === row.key} onToggle={() => void toggle(row)} />
-      </div>
-      {notice && <p role="status" className="text-xs text-ui-warn">{notice}</p>}
-    </div>
+    <Section title="Alerte budget Slack" icon={<Bell className="w-4 h-4 text-ui-accent-ink" />} action={<Link href="/portfolio/budgets" className="text-xs text-ui-accent-ink hover:text-ui-fg">Tous les clients →</Link>} bodyClassName="p-4">
+      {error ? <p className="text-sm text-ui-muted">Budget de la feuille indisponible : {error}</p>
+        : !view ? <Loader2 className="w-4 h-4 animate-spin text-ui-muted" />
+        : !row ? <p className="text-sm text-ui-muted">Alerte impossible : ce client n&apos;a pas de ligne ce mois-ci dans la feuille des budgets, ou ses comptes n&apos;y sont pas rattachés.</p>
+        : (
+          <div className="grid gap-x-8 gap-y-4 md:grid-cols-2">
+            <div className="space-y-2">
+              <h3 className="text-sm font-medium text-ui-fg">Qui prévenir en message privé si le budget est dépassé ?</h3>
+              <Recipients row={row} view={view} {...actions} />
+            </div>
+            <div className="space-y-2">
+              <h3 className="text-sm font-medium text-ui-fg" title={`Lignes de la feuille : ${row.sheetNames.join(", ")}`}>Budget de {view.monthLabel}</h3>
+              <BudgetFigures row={row} />
+            </div>
+          </div>
+        )}
+    </Section>
   );
 }
 
 export function BudgetAlertList() {
-  const { view, error, notice, busy, toggle } = useBudgets();
+  const { view, error, ...actions } = useBudgets();
   const [q, setQ] = useState("");
   const rows = useMemo(() => {
     const rank = (r: BudgetRow) => (r.limit?.level === "blocked" ? 2 : r.limit?.level === "waiting" ? 3 : r.status?.over ? 0 : 1);
@@ -125,18 +158,17 @@ export function BudgetAlertList() {
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un client" aria-label="Chercher un client" className="px-3 py-2 rounded-lg border border-ui-line bg-ui-card text-sm text-ui-fg w-full sm:w-64" />
         <span className="text-xs text-ui-muted">Budget de {view.monthLabel}. {asOfLabel(view)}</span>
       </div>
-      {notice && <p role="status" className="text-sm text-ui-warn">{notice}</p>}
       <Card className="divide-y divide-ui-line">
         {rows.map((r) => (
-          <div key={r.key} className="px-4 py-3 grid gap-x-6 gap-y-2 grid-cols-[1fr_auto] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] items-center">
+          <div key={r.key} className="px-4 py-3 grid gap-x-6 gap-y-3 md:grid-cols-3 items-center">
             <div className="min-w-0">
               <div className="text-sm font-medium text-ui-fg truncate">{r.name}</div>
               <div className="text-[11px] text-ui-muted truncate" title={r.accounts.map((a) => `${PLAT[a.plat]} : ${a.name}`).join("\n")}>
                 {r.sheetNames.length > 1 ? `${r.sheetNames.join(" + ")} · ` : ""}{r.accounts.length ? r.accounts.map((a) => a.name).join(", ") : "aucun compte relié"}
               </div>
             </div>
-            <div className="col-span-2 sm:col-span-1 order-3 sm:order-none"><BudgetFigures row={r} /></div>
-            <Switch row={r} busy={busy === r.key} onToggle={() => void toggle(r)} />
+            <BudgetFigures row={r} />
+            <Recipients row={r} view={view} {...actions} />
           </div>
         ))}
         {!rows.length && <p className="px-4 py-6 text-sm text-ui-muted">Aucun client trouvé.</p>}

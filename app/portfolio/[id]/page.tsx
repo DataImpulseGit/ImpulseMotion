@@ -220,13 +220,21 @@ export default function ClientSheetPage() {
   }
 
   if (error && !sheet) return (
-    <div className="p-6 space-y-3">
+    <div className="p-6 space-y-3 max-w-7xl mx-auto">
       <Link href="/portfolio" className="text-sm text-ui-fg2 hover:text-ui-fg inline-flex items-center gap-1"><ArrowLeft className="w-4 h-4" /> Clients</Link>
       <div className="text-red-400 text-sm">{error}</div>
       <button type="button" onClick={() => load(false)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-ui-accent hover:brightness-110 text-ui-on-accent">Réessayer</button>
+      <BudgetAlertCard clientId={id} />
     </div>
   );
-  if (!sheet) return <div className="p-6 flex items-center gap-2 text-ui-muted text-sm"><Loader2 className="w-4 h-4 animate-spin" /> Chargement de la fiche client…</div>;
+  // The figures may take a minute: the budget alert does not wait for them.
+  if (!sheet) return (
+    <div className="p-6 space-y-6 max-w-7xl mx-auto">
+      <ClientTabs clientId={id} />
+      <BudgetAlertCard clientId={id} />
+      <div className="flex items-center gap-2 text-ui-muted text-sm"><Loader2 className="w-4 h-4 animate-spin" /> Chargement des chiffres du client…</div>
+    </div>
+  );
 
   const c = sheet.client;
   const d = sheet.data;
@@ -268,6 +276,8 @@ export default function ClientSheetPage() {
       </div>
       <ClientTabs clientId={c.id} />
       {rangeError && <div className="text-xs text-red-400 -mt-4">{rangeError}</div>}
+
+      <BudgetAlertCard clientId={c.id} />
 
       {/* Everything of this client in one place: surfaces, designs, Drive folder. */}
       <ClientHub clientId={c.id} metaAccountId={c.metaAccountId} isAdmin={session?.baseRole === "admin"} />
@@ -415,14 +425,13 @@ export default function ClientSheetPage() {
 
         <div className="space-y-4">
           <Section title="Suivi du budget mensuel" bodyClassName="p-4">
-            {pacing && <div className="mb-4"><PacingBar pacing={pacing} /></div>}
-            <BudgetAlertCard clientId={c.id} empty={pacing ? null : (
+            {pacing ? <PacingBar pacing={pacing} /> : (
               <p className="text-xs text-ui-muted">
                 {sheet.errors.pacing?.includes("Aucun budget") || !sheet.errors.pacing
                   ? <>Aucun budget mensuel configuré. Saisissez-le dans le champ « Budget mensuel » ci-dessus.</>
                   : <>Pacing indisponible — {sheet.errors.pacing}</>}
               </p>
-            )} />
+            )}
           </Section>
           {funnel && (
             <Section title="Entonnoir" bodyClassName="p-4">
