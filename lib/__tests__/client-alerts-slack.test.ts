@@ -84,6 +84,8 @@ beforeEach(() => {
   vi.stubEnv("N8N_ALERT_WEBHOOK_URL", LEGACY);
   vi.stubEnv("N8N_DM_WEBHOOK_URL", "");
   vi.stubEnv("N8N_ALERT_WEBHOOK_SECRET", "secret-alertes");
+  // The n8n road; the direct one is in slack-direct.test.ts.
+  vi.stubEnv("SLACK_BOT_TOKEN", "");
   // Sending is open in these tests; the test-mode rule has its own cases.
   vi.stubEnv("CLIENT_ALERTS_SEND", "1");
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {

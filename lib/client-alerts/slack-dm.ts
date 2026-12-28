@@ -1,5 +1,9 @@
 /**
- * Client alerts — private Slack messages, through n8n (the app holds no Slack token).
+ * Client alerts — private Slack messages.
+ *
+ * With SLACK_BOT_TOKEN the app talks to Slack itself (scopes users:read, users:read.email, im:write,
+ * chat:write). Without it, everything goes through n8n as before. Never both for one message: a failure
+ * on one road is not tried again on the other, the message could arrive twice.
  *
  * One n8n workflow (server/n8n/client-alerts-dm.workflow.js), one webhook, two kinds of request:
  *   { kind: "lookup", email }            → the Slack member with this address, or null
@@ -7,7 +11,7 @@
  * Same shared secret as the other alerts (X-Alert-Secret).
  *
  * A private alert never lands in a channel: only member ids (U… / W…) are
- * accepted here, and the workflow checks it a second time.
+ * accepted here, and the conversation Slack opens must be a direct one (D…).
  */
 
 import { prisma } from "@/lib/prisma";
@@ -97,9 +101,75 @@ export function dmWebhook(): { url: string; secret: string } | null {
   return { url, secret: process.env.N8N_ALERT_WEBHOOK_SECRET?.trim() ?? "" };
 }
 
-/** The n8n webhook of the private messages is set. */
+/** The bot token of the Slack application: when set, n8n is not used for private messages. */
+function slackToken(): string | null {
+  return process.env.SLACK_BOT_TOKEN?.trim() || null;
+}
+
+/** Private messages have a road to Slack: the app's own token, else the n8n webhook. */
 export function dmConfigured(): boolean {
-  return dmWebhook() !== null;
+  return slackToken() !== null || dmWebhook() !== null;
+}
+
+/** What a failed `fetch` says: did it time out, and could the request have left? Never the error's own words, they may quote a header. */
+function fetchFailure(err: unknown): { timedOut: boolean; code: string; neverLeft: boolean } {
+  const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+  const code = String(((err as { cause?: { code?: unknown } } | null)?.cause?.code) ?? "");
+  return { timedOut, code, neverLeft: !timedOut && (NEVER_CONNECTED.has(code) || NO_TLS.test(code)) };
+}
+
+/** Slack's own failures: it may have done part of the work before answering. */
+const SLACK_BROKE = new Set(["internal_error", "fatal_error"]);
+
+/**
+ * One call to Slack's Web API. `posts`: this call is the one that delivers a message, so an answer
+ * that never came leaves a doubt; for the others nothing can have been delivered.
+ */
+async function slackApi(token: string, method: string, req: { query?: Record<string, string>; body?: Record<string, unknown>; posts?: boolean }): Promise<Record<string, unknown>> {
+  const url = `https://slack.com/api/${method}${req.query ? `?${new URLSearchParams(req.query)}` : ""}`;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: req.body ? "POST" : "GET",
+      headers: { Authorization: `Bearer ${token}`, ...(req.body ? { "Content-Type": "application/json; charset=utf-8" } : {}) },
+      ...(req.body ? { body: JSON.stringify(req.body) } : {}),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (err) {
+    const f = fetchFailure(err);
+    throw new SlackDmError(f.timedOut ? "Slack ne répond pas" : "Slack est injoignable", `${method} : ${f.timedOut ? "pas de réponse" : `injoignable${f.code ? ` (${f.code})` : ""}`}`, !!req.posts && !f.neverLeft);
+  }
+  const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (json && typeof json === "object" && json.ok === true && res.ok) return json;
+  const code = json && typeof json.error === "string" && json.error ? json.error : res.status === 429 ? "ratelimited" : null;
+  const needed = json && typeof json.needed === "string" && json.needed ? ` (${json.needed})` : "";
+  const refused = code ? !SLACK_BROKE.has(code) : res.status >= 400 && res.status < 500;
+  throw new SlackDmError(
+    code ? SLACK_WORDS[code] ?? "Slack a refusé l'envoi" : "Slack a donné une réponse inattendue",
+    `${method} : ${code ?? `HTTP ${res.status}`}${needed}`.slice(0, 200),
+    !!req.posts && !refused,
+  );
+}
+
+/** Same answers as the n8n workflow: a deactivated member is nobody. */
+async function lookupDirect(token: string, email: string): Promise<Record<string, unknown>> {
+  let json: Record<string, unknown>;
+  try {
+    json = await slackApi(token, "users.lookupByEmail", { query: { email } });
+  } catch (err) {
+    if (err instanceof SlackDmError && err.detail === "users.lookupByEmail : users_not_found") return { ok: true, user: null };
+    throw err;
+  }
+  const user = (json.user && typeof json.user === "object" ? json.user : {}) as { id?: unknown; name?: unknown; real_name?: unknown; deleted?: unknown; profile?: { real_name?: unknown } };
+  if (user.deleted === true) return { ok: true, user: null };
+  return { ok: true, user: { id: user.id, name: user.real_name || user.profile?.real_name || user.name || null } };
+}
+
+async function sendDirect(token: string, slackUserId: string, text: string): Promise<void> {
+  const opened = await slackApi(token, "conversations.open", { body: { users: slackUserId } });
+  const channel = (opened.channel as { id?: unknown } | null | undefined)?.id;
+  if (typeof channel !== "string" || !channel.startsWith("D")) throw new SlackDmError("Slack n'a pas ouvert de conversation privée avec ce compte", "conversations.open : pas une conversation privée");
+  await slackApi(token, "chat.postMessage", { body: { channel, text, mrkdwn: true, unfurl_links: false, unfurl_media: false }, posts: true });
 }
 
 async function call(body: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
@@ -114,11 +184,9 @@ async function call(body: Record<string, unknown>, timeoutMs: number): Promise<R
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
-    const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     // Never connected (refused, no such host, no route): nothing left. Anything else — no answer in
     // time, a connection cut once the request was on its way — says nothing of what the service did.
-    const code = String(((err as { cause?: { code?: unknown } } | null)?.cause?.code) ?? "");
-    const neverLeft = !timedOut && (NEVER_CONNECTED.has(code) || NO_TLS.test(code));
+    const { timedOut, code, neverLeft } = fetchFailure(err);
     throw new SlackDmError(timedOut ? `${SERVICE} ne répond pas` : `${SERVICE} est injoignable`, timedOut ? "n8n ne répond pas" : `n8n injoignable${code ? ` (${code})` : ""}`, !neverLeft);
   }
   const text = await res.text().catch(() => "");
@@ -146,7 +214,8 @@ async function call(body: Record<string, unknown>, timeoutMs: number): Promise<R
 export async function lookupSlackUser(email: string): Promise<{ id: string; name: string | null } | null> {
   const address = cleanEmail(email);
   if (!address) throw new Error("adresse e-mail invalide");
-  const res = await call({ kind: "lookup", email: address }, 15_000);
+  const token = slackToken();
+  const res = token ? await lookupDirect(token, address) : await call({ kind: "lookup", email: address }, 15_000);
   if (res.user === null) return null;
   const user = (res.user && typeof res.user === "object" ? res.user : {}) as Record<string, unknown>;
   // Anything else than a member id is a failure, never « nobody »: the person would be marked unknown for a day.
@@ -175,6 +244,8 @@ export async function sendSlackDm(slackUserId: string, text: string): Promise<vo
   if (!isSlackMemberId(slackUserId)) throw new Error("destinataire Slack invalide : un message privé ne part que vers un membre");
   const body = capDmText(text);
   if (!body) throw new Error("message vide");
+  const token = slackToken();
+  if (token) return sendDirect(token, slackUserId, body);
   await call({ kind: "dm", slackUserId, text: body }, 15_000);
 }
 

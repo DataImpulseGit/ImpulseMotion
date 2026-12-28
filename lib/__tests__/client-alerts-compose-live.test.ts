@@ -40,7 +40,7 @@ import type { AlertAccountRef, AlertDefinition } from "@/lib/client-alerts/types
 const LIVE = process.env.CLIENT_ALERTS_LIVE === "1";
 
 // No private message can leave from here, whatever the environment was loaded with.
-if (LIVE) for (const key of ["N8N_DM_WEBHOOK_URL", "N8N_ALERT_WEBHOOK_URL", "N8N_ALERT_WEBHOOK_SECRET", "CLIENT_ALERTS_SEND"]) delete process.env[key];
+if (LIVE) for (const key of ["SLACK_BOT_TOKEN", "N8N_DM_WEBHOOK_URL", "N8N_ALERT_WEBHOOK_URL", "N8N_ALERT_WEBHOOK_SECRET", "CLIENT_ALERTS_SEND"]) delete process.env[key];
 
 /**
  * The real database, read-only: every read goes through, every write is
