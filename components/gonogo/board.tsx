@@ -26,6 +26,10 @@ const MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet"
 const monthName = (m: string) => { const [y, n] = m.split("-"); return `${MONTHS[Number(n) - 1]?.replace(/^./, (c) => c.toUpperCase()) ?? m} ${y}`; };
 const fmt = (iso: string) => new Intl.DateTimeFormat("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Paris" }).format(new Date(iso)).replace(" ", " · ");
 
+const fmtDay = (iso: string) => new Intl.DateTimeFormat("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "Europe/Paris" }).format(new Date(iso));
+/** « site.fr/page » : the tracking parameters stay in the link, not on the card. */
+const shortUrl = (url: string) => { try { const u = new URL(url); return `${u.hostname.replace(/^www\./, "")}${u.pathname.replace(/\/$/, "")}`; } catch { return url; } };
+
 type Tab = "all" | "pending" | "revoir" | "non" | "ok" | "tolaunch" | "live";
 type Status = "pending" | "fix" | Verdict;
 /** The two steps of a creative: the consultant in charge, then the client. */
@@ -245,6 +249,7 @@ function Card({ item, canManage, canApprove, act, onOpen }: { item: BoardItem; c
             {item.inspiLinks.slice(1).map((u, k) => <span key={u}> · <a href={u} target="_blank" rel="noopener noreferrer" className="text-ui-accent-ink font-medium">exemple {k + 2}</a></span>)}
           </div>
         )}
+        {!reworking && <Destination item={item} canManage={canManage} act={act} />}
         {!reworking && (!internal || canApprove) && <div className="flex gap-1.5">
           {(Object.keys(VERDICT_LABEL) as Verdict[]).map((v) => (
             <button key={v} type="button" disabled={busy} onClick={() => verdict(v)} className={`flex-1 rounded-lg border px-2 py-1.5 text-[13px] transition-colors ${item.verdict === v ? VERDICT_SEL[v] : "border-ui-line text-ui-fg hover:border-ui-line-strong"}`}>
@@ -265,6 +270,47 @@ function Card({ item, canManage, canApprove, act, onOpen }: { item: BoardItem; c
         </div>
         <History item={item} canManage={canManage} act={act} />
       </div>
+    </div>
+  );
+}
+
+/** Where the ad leads and since when it is out: the address typed by the team, else the one of the live ad. */
+function Destination({ item, canManage, act }: { item: BoardItem; canManage: boolean; act: (b: Record<string, unknown>) => Promise<Record<string, unknown> | null> }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const url = item.destinationUrl || item.live?.landingUrl || "";
+  if (!canManage && !url && !item.live) return null;
+  const out = !item.live ? "Pas encore en ligne"
+    : `${item.live.launchedAt ? `Sortie le ${fmtDay(item.live.launchedAt)}` : "Sortie"}${item.live.status === "paused" ? " · en pause" : ""}`;
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    const r = await act({ action: "update", itemId: item.id, fields: { destinationUrl: draft ?? "" } });
+    setBusy(false);
+    if (r) setDraft(null);
+  }
+
+  return (
+    <div className="rounded-lg border border-ui-line bg-ui-bg px-2.5 py-2 text-xs flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-ui-muted">
+        <span className="font-medium text-ui-fg2">URL de destination</span>
+        <span className={`ml-auto ${item.live?.status === "live" ? "font-medium text-emerald-600 dark:text-emerald-400" : ""}`}>{out}</span>
+      </div>
+      {draft === null ? (
+        <div className="flex items-center gap-2 min-w-0">
+          {url
+            ? <a href={url} target="_blank" rel="noopener noreferrer" title={url} className="truncate min-w-0 text-ui-accent-ink font-medium hover:underline">{shortUrl(url)}</a>
+            : <span className="text-ui-muted">{canManage ? "À renseigner" : "Non renseignée"}</span>}
+          {canManage && <button type="button" onClick={() => setDraft(url)} className="ml-auto flex-none underline text-ui-muted hover:text-ui-fg">{url ? "Modifier" : "Ajouter"}</button>}
+        </div>
+      ) : (
+        <form onSubmit={save} className="flex items-center gap-2">
+          <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setDraft(null); }} inputMode="url" aria-label="URL de destination" placeholder="https://www.site.fr/page" className="flex-1 min-w-0 rounded-md border border-ui-line bg-ui-card px-2 py-1 text-ui-fg focus:outline-none focus:border-ui-accent" />
+          <button type="submit" disabled={busy} className="flex-none font-medium text-ui-accent-ink disabled:opacity-50">Enregistrer</button>
+          <button type="button" onClick={() => setDraft(null)} className="flex-none text-ui-muted hover:text-ui-fg">Annuler</button>
+        </form>
+      )}
     </div>
   );
 }
@@ -354,7 +400,7 @@ type Pending = { file: File; label: string; progress: number };
 
 function AddCreative({ dashboardId, defaultMonth, waves, onDone, onError }: { dashboardId: string; defaultMonth?: string; waves: string[]; onDone: () => Promise<void>; onError: (m: string | null) => void }) {
   const now = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7);
-  const [f, setF] = useState({ title: "", code: "", wave: waves[0] ?? "", month: defaultMonth ?? now, concept: "", angle: "", inspiLabel: "", inspiLink: "" });
+  const [f, setF] = useState({ title: "", code: "", wave: waves[0] ?? "", month: defaultMonth ?? now, concept: "", angle: "", inspiLabel: "", inspiLink: "", destinationUrl: "" });
   const [files, setFiles] = useState<Pending[]>([]);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -394,7 +440,7 @@ function AddCreative({ dashboardId, defaultMonth, waves, onDone, onError }: { da
       }
       const res = await fetch(`/api/go-no-go/${dashboardId}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "create", fields: { title: f.title, code: f.code, wave: f.wave, month: f.month, concept: f.concept, angle: f.angle, inspiLabel: f.inspiLabel, inspiLinks: f.inspiLink ? [f.inspiLink] : [] }, media }),
+        body: JSON.stringify({ action: "create", fields: { title: f.title, code: f.code, wave: f.wave, month: f.month, concept: f.concept, angle: f.angle, inspiLabel: f.inspiLabel, inspiLinks: f.inspiLink ? [f.inspiLink] : [], destinationUrl: f.destinationUrl }, media }),
       });
       const out = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(out.error ?? `Erreur ${res.status}`);
@@ -421,6 +467,7 @@ function AddCreative({ dashboardId, defaultMonth, waves, onDone, onError }: { da
         <input value={f.inspiLabel} onChange={set("inspiLabel")} placeholder="Inspi de base" className={field} />
         <input value={f.inspiLink} onChange={set("inspiLink")} placeholder="Lien de l'inspi (https)" className={field} />
       </div>
+      <input value={f.destinationUrl} onChange={set("destinationUrl")} inputMode="url" placeholder="URL de destination, visible par le client (facultatif)" title="Laissée vide, celle de la pub en ligne s'affiche toute seule, grâce au code" className={field} />
       <div
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => { e.preventDefault(); void pick(e.dataTransfer.files); }}

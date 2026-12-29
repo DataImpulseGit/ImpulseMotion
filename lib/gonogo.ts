@@ -151,7 +151,24 @@ function parseLinks(json: string): string[] {
   try { const v = JSON.parse(json); return Array.isArray(v) ? v.filter((u) => typeof u === "string" && /^https:\/\//.test(u)) : []; } catch { return []; }
 }
 
-export type LiveState = { status: "live" | "paused"; detail: string };
+/** launchedAt: first launch date the platforms report; landingUrl: the page most of these ads lead to (the active ones first). */
+export type LiveState = { status: "live" | "paused"; detail: string; launchedAt: string | null; landingUrl: string | null };
+
+/** A web address as someone types it (« www.site.fr/page »), or null when it is not one. */
+export function webUrl(v: unknown): string | null {
+  const raw = clean(v, 2000);
+  if (!raw || /\s/.test(raw)) return null;
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
+    return /^https?:$/.test(u.protocol) && !u.username && !u.password && /\.[a-z0-9-]{2,}$/i.test(u.hostname) ? u.href : null;
+  } catch { return null; }
+}
+
+function mostFrequent(list: string[]): string | null {
+  const n = new Map<string, number>();
+  for (const x of list) n.set(x, (n.get(x) ?? 0) + 1);
+  return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
 
 /**
  * « Live sur Meta » : an ad of the client's accounts whose name contains the
@@ -169,7 +186,7 @@ export async function liveStates(dashboard: { metaAccountId: string | null; goog
   if (!accounts.length) return out;
   const ads = await prisma.adCatalog.findMany({
     where: { OR: accounts, AND: [{ OR: wanted.map((c) => ({ name: { contains: c, mode: "insensitive" as const } })) }] },
-    select: { platform: true, name: true, status: true, campaignName: true },
+    select: { platform: true, name: true, status: true, campaignName: true, landingUrl: true, createdTime: true },
     take: 2000,
   });
   const PLATFORM: Record<string, string> = { meta: "Meta", google: "Google", tiktok: "TikTok" };
@@ -179,7 +196,11 @@ export async function liveStates(dashboard: { metaAccountId: string | null; goog
     if (!mine.length) continue;
     const active = mine.filter((a) => /^(ACTIVE|ENABLED|ENABLE|CAMPAIGN_STATUS_ENABLE|AD_STATUS_DELIVERY_OK)$/i.test(a.status ?? ""));
     const platforms = [...new Set(mine.map((a) => PLATFORM[a.platform] ?? a.platform))].join(" + ");
+    const landings = (l: typeof ads) => l.flatMap((a) => webUrl(a.landingUrl) ?? []);
+    const launches = mine.flatMap((a) => (a.createdTime ? [a.createdTime.getTime()] : []));
     out.set(code.toLowerCase(), {
+      launchedAt: launches.length ? new Date(Math.min(...launches)).toISOString() : null,
+      landingUrl: mostFrequent(landings(active)) ?? mostFrequent(landings(mine)),
       status: active.length ? "live" : "paused",
       detail: `${active.length}/${mine.length} pub(s) active(s) · ${platforms}${mine[0].campaignName ? ` · ${mine[0].campaignName}` : ""}`,
     });
@@ -212,6 +233,7 @@ export async function loadBoard(user: GonogoUser, dashboardId: string) {
     items: items.map((i) => ({
       id: i.id, code: i.code, wave: i.wave, month: i.month, title: i.title, concept: i.concept, angle: i.angle,
       inspiLabel: i.inspiLabel, inspiLinks: parseLinks(i.inspiLinksJson),
+      destinationUrl: canManage || i.stage === "client" ? i.destinationUrl : "",
       stage: i.stage === "client" ? "client" as const : "internal" as const,
       internalVerdict: canManage ? i.internalVerdict as Verdict | null : null,
       internalBy: canManage ? i.internalByName : "", internalAt: canManage ? i.internalAt?.toISOString() ?? null : null,
@@ -304,7 +326,7 @@ export async function setCommentDone(user: GonogoUser, dashboardId: string, even
 
 export type ItemInput = {
   title?: unknown; code?: unknown; wave?: unknown; month?: unknown; concept?: unknown; angle?: unknown;
-  inspiLabel?: unknown; inspiLinks?: unknown; position?: unknown;
+  inspiLabel?: unknown; inspiLinks?: unknown; destinationUrl?: unknown; position?: unknown;
 };
 
 function fields(input: ItemInput, partial: boolean) {
@@ -319,6 +341,12 @@ function fields(input: ItemInput, partial: boolean) {
   if (!partial || input.inspiLinks !== undefined) {
     const links = Array.isArray(input.inspiLinks) ? input.inspiLinks : [];
     out.inspiLinksJson = JSON.stringify(links.filter((u): u is string => typeof u === "string" && /^https:\/\/\S{4,1000}$/.test(u)).slice(0, 10));
+  }
+  if (!partial || input.destinationUrl !== undefined) {
+    const typed = clean(input.destinationUrl, 2001);
+    const url = typed ? webUrl(typed) : "";
+    if (url === null || typed.length > 2000) throw new GonogoError("URL de destination : une adresse de page web, ex. https://www.site.fr/page");
+    out.destinationUrl = url;
   }
   if (input.position !== undefined && Number.isFinite(Number(input.position))) out.position = Math.round(Number(input.position));
   if (!partial && !out.title) throw new GonogoError("title requis");

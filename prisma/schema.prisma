@@ -2028,6 +2028,8 @@ model CreaReviewItem {
   inspiLabel    String    @default("")
   /// JSON string[] of https links.
   inspiLinksJson String   @default("[]") @db.Text
+  /// Landing page typed by the team; empty = the one of the live ad (AdCatalog.landingUrl) is shown.
+  destinationUrl String   @default("") @db.Text
   /// JSON [{ file, kind: "image"|"video", label }] — files on the relay's disk (served by /api/go-no-go/<id>/media/<file>).
   mediaJson     String    @default("[]") @db.Text
   /// Last verdict: ok | revoir | non (null = not reviewed yet).

@@ -100,7 +100,7 @@ function buildServer(ctx: Ctx): McpServer {
         id: i.id, code: i.code, title: i.title, wave: i.wave, month: i.month, concept: i.concept, angle: i.angle,
         step: i.stage === "client" ? "client" : "consultant",
         verdict: i.verdict ? VERDICT_LABEL[i.verdict] : i.teamStatus === "fix" ? "Corrigée, à revalider" : "En attente",
-        verdict_by: i.verdictBy || undefined, live: i.live ?? undefined,
+        verdict_by: i.verdictBy || undefined, live: i.live ?? undefined, destination_url: i.destinationUrl || i.live?.landingUrl || undefined,
         media: i.media.map((m) => ({ label: m.label, kind: m.kind, preview_url: signedReadUrl(m.file, 2 * 3600) })),
         comments: i.history.filter((h) => h.comment).map((h) => ({ id: h.id, at: h.at, by: h.by, from_team: h.byStaff, seen_by_client: !h.internal, verdict: h.verdict ? VERDICT_LABEL[h.verdict as keyof typeof VERDICT_LABEL] : undefined, comment: h.comment, status: h.done ? "intégré" : "à traiter" })),
       })),
@@ -136,15 +136,16 @@ function buildServer(ctx: Ctx): McpServer {
       angle: z.string().optional(),
       inspi_label: z.string().optional().describe("Inspiration de départ (texte)"),
       inspi_links: z.array(z.string()).optional().describe("Liens https de l'inspiration"),
+      destination_url: z.string().optional().describe("Page où mène la pub, affichée au client ; sans : celle de la pub en ligne, retrouvée grâce au code"),
       media: z.array(mediaShape).min(1).max(12),
     },
-  }, run(async (a: { client: string; title: string; code?: string; wave?: string; month?: string; concept?: string; angle?: string; inspi_label?: string; inspi_links?: string[]; media: MediaSource[] }) => {
+  }, run(async (a: { client: string; title: string; code?: string; wave?: string; month?: string; concept?: string; angle?: string; inspi_label?: string; inspi_links?: string[]; destination_url?: string; media: MediaSource[] }) => {
     const id = await resolveClient(ctx.user, a.client);
     const access = await gonogoAccess(ctx.user, id);
     if (!access.canManage) throw new GonogoError("réservé à l'équipe", 403);
     const media = [];
     for (const [i, m] of a.media.entries()) media.push(await ingestMedia(m, `Visuel ${i + 1}`));
-    const item = await createItem(ctx.user, id, { title: a.title, code: a.code, wave: a.wave, month: a.month, concept: a.concept, angle: a.angle, inspiLabel: a.inspi_label, inspiLinks: a.inspi_links }, media, "mcp");
+    const item = await createItem(ctx.user, id, { title: a.title, code: a.code, wave: a.wave, month: a.month, concept: a.concept, angle: a.angle, inspiLabel: a.inspi_label, inspiLinks: a.inspi_links, destinationUrl: a.destination_url }, media, "mcp");
     const reviewers = (await reviewersOf(id)).map((r) => r.name);
     return {
       status: "En attente du consultant (pas encore visible du client)", reviewers,
@@ -161,12 +162,13 @@ function buildServer(ctx: Ctx): McpServer {
       creative_id: z.string(),
       title: z.string().optional(), code: z.string().optional(), wave: z.string().optional(), month: z.string().optional(),
       concept: z.string().optional(), angle: z.string().optional(), inspi_label: z.string().optional(), inspi_links: z.array(z.string()).optional(),
+      destination_url: z.string().optional().describe("Page où mène la pub, affichée au client ; vide pour la retirer"),
       replace_media: z.array(mediaShape).max(12).optional(),
       add_media: z.array(mediaShape).max(12).optional(),
       mark_fixed: z.boolean().optional(),
       note: z.string().optional(),
     },
-  }, run(async (a: { client: string; creative_id: string; title?: string; code?: string; wave?: string; month?: string; concept?: string; angle?: string; inspi_label?: string; inspi_links?: string[]; replace_media?: MediaSource[]; add_media?: MediaSource[]; mark_fixed?: boolean; note?: string }) => {
+  }, run(async (a: { client: string; creative_id: string; title?: string; code?: string; wave?: string; month?: string; concept?: string; angle?: string; inspi_label?: string; inspi_links?: string[]; destination_url?: string; replace_media?: MediaSource[]; add_media?: MediaSource[]; mark_fixed?: boolean; note?: string }) => {
     const id = await resolveClient(ctx.user, a.client);
     const ingest = async (list?: MediaSource[]) => {
       if (!list) return undefined;
@@ -175,7 +177,7 @@ function buildServer(ctx: Ctx): McpServer {
       return out;
     };
     const item = await updateItem(ctx.user, id, a.creative_id,
-      { title: a.title, code: a.code, wave: a.wave, month: a.month, concept: a.concept, angle: a.angle, inspiLabel: a.inspi_label, inspiLinks: a.inspi_links },
+      { title: a.title, code: a.code, wave: a.wave, month: a.month, concept: a.concept, angle: a.angle, inspiLabel: a.inspi_label, inspiLinks: a.inspi_links, destinationUrl: a.destination_url },
       { media: await ingest(a.replace_media), addMedia: await ingest(a.add_media), markFixed: a.mark_fixed, note: a.note });
     return { ok: true, creative_id: item.id, status: item.stage === "client" ? "Sur le tableau du client" : "Chez le consultant (pas visible du client)" };
   }));
